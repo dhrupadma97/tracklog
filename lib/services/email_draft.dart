@@ -110,12 +110,13 @@ class EmailDraft {
         ..style.opacity = '0';
       html.document.body!.append(holder);
 
-      final range = html.document.createRange()..selectNodeContents(holder);
       final selection = html.window.getSelection();
       if (selection == null) return false;
-      selection
-        ..removeAllRanges()
-        ..addRange(range);
+      // selectAllChildren does in one call what createRange()..selectNodeContents()
+      // plus removeAllRanges()/addRange() did. Unlike createRange it also exists on
+      // universal_html's VM-side document, so this file compiles for the test
+      // target — which never runs this code, but does have to build it.
+      selection.selectAllChildren(holder);
 
       final ok = html.document.execCommand('copy');
       selection.removeAllRanges();
