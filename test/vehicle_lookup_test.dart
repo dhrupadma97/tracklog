@@ -127,4 +127,74 @@ void main() {
     expect(back.specs, ['1.5 L turbo', '7-speed DCT']);
     expect(back.details, ['Engine: 1.5 L']);
   });
+
+  _generationTests();
+}
+
+/// A page covering two generations and an EV, shaped like "Tata Sierra".
+const _sierra = r"""
+{{Infobox automobile
+| manufacturer = [[Tata Motors]]
+| production = 1991–2003<br>2025–present
+| class = [[Mid-size SUV]] (1991-2003)<br>[[Subcompact crossover SUV]] (2025-Present)
+}}
+The '''Tata Sierra''' is an SUV.
+==First generation (1991)==
+{{Infobox automobile
+| production = 1991–2001
+| engine = 2.0 L ''483 DL'' [[Straight-four engine|I4]]
+| transmission = 5-speed [[Manual transmission|manual]]
+}}
+== Second generation (2025) ==
+{{Infobox automobile
+| production = November 2025–present
+| engine = 1.5&nbsp;L ''Hyperion'' T-GDi I4
+| transmission = 6-speed manual
+}}
+== Sierra EV ==
+The all-electric Sierra EV launched in India on 30 June 2026, priced from {{INRConvert|18.79|l}}. It is offered with 63 kWh and 75 kWh battery options in rear-wheel-drive or dual-motor all-wheel-drive configurations, built on Tata's Gen 2 Acti.ev platform. Claimed MIDC range is up to 665 km.
+== Safety ==
+""";
+
+void _generationTests() {
+  test('"Sierra EV 2026" is the new EV, not the 1991 SUV', () {
+    final f = VehicleLookupService.fromArticle(
+        query: 'TATA SIERRA EV 2026', wikitext: _sierra, title: 'Tata Sierra',
+        description: '', extract: '');
+    expect(f.powertrain, 'bev');
+    expect(f.vehicleType, 'Battery Electric Subcompact crossover SUV');
+    expect(f.specs, ['63 / 75 kWh', 'RWD / dual-motor AWD', 'up to 665 km (MIDC)']);
+    expect(f.details, contains('Platform: Gen 2 Acti.ev'));
+    expect(f.details, contains('Launched: 30 June 2026'));
+    expect(f.summary, contains('₹18.79 lakh'));
+  });
+
+  test('the year picks the generation', () {
+    final now = VehicleLookupService.fromArticle(
+        query: 'Tata Sierra 2026', wikitext: _sierra, title: 'Tata Sierra',
+        description: '', extract: '');
+    expect(now.specs.first, '1.5 L Hyperion T-GDi I4');
+    expect(now.vehicleType, 'Subcompact crossover SUV');
+    final old = VehicleLookupService.fromArticle(
+        query: 'Tata Sierra 1995', wikitext: _sierra, title: 'Tata Sierra',
+        description: '', extract: '');
+    expect(old.specs.first, '2.0 L 483 DL I4');
+    expect(old.vehicleType, 'Mid-size SUV');
+  });
+
+  test('with no year, the generation still in production', () {
+    final f = VehicleLookupService.fromArticle(
+        query: 'Tata Sierra', wikitext: _sierra, title: 'Tata Sierra',
+        description: '', extract: '');
+    expect(f.specs.first, '1.5 L Hyperion T-GDi I4');
+  });
+
+  test('an EV section pointing to its own article is followed', () {
+    const harrier = '== Tata Harrier.ev ==\n{{Main|Tata Harrier EV}}\nLaunched 2025.\n== Safety ==';
+    final s = VehicleLookupService.section(harrier, VehicleLookupService.wantsElectric);
+    expect(VehicleLookupService.mainArticle(s!), 'Tata Harrier EV');
+    expect(VehicleLookupService.wantsElectric('Tata Harrier.ev'), isTrue);
+    expect(VehicleLookupService.wantsElectric('Kia Sonet'), isFalse);
+    expect(VehicleLookupService.yearIn('TATA SIERRA EV 2026'), 2026);
+  });
 }
