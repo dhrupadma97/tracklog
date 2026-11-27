@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:ui';
 
@@ -65,6 +64,113 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   TimeOfDay _end    = TimeOfDay(hour: (TimeOfDay.now().hour + 1) % 24, minute: TimeOfDay.now().minute);
   String _status    = 'completed';
   bool _savingTrack = false;
+
+  /// Runs after the first on the same track and date, each with its own in
+  /// and out time (27 Nov 2026: "multiple entry option for the same track
+  /// for the same date"). Run 1 stays the start / end / hours fields above,
+  /// so a single run is entered exactly as before. Each run saves as its own
+  /// session, so it can be set against NATRAX's gate log run for run; the
+  /// day is priced as a whole either way.
+  final List<({TimeOfDay start, TimeOfDay end})> _moreRuns = [];
+
+  static int _minsOf(TimeOfDay s, TimeOfDay e) =>
+      TrackCostRules.minutesBetween(s.hour * 60 + s.minute, e.hour * 60 + e.minute);
+
+  /// Run 1's minutes: the hours and minutes boxes, which the start / end
+  /// pickers fill but which can also be typed.
+  int get _run1Mins =>
+      (int.tryParse(_hrsCtrl.text) ?? 0) * 60 + (int.tryParse(_minsCtrl.text) ?? 0);
+
+  /// Every run's minutes, run 1 first.
+  List<int> get _allRunMins =>
+      [_run1Mins, for (final r in _moreRuns) _minsOf(r.start, r.end)];
+
+  /// The whole entry: every run added up.
+  int get _entryMins => _allRunMins.fold(0, (a, b) => a + b);
+
+  /// What each run costs, in order, against what the day already carries.
+  /// Their sum is exactly what the whole entry costs, because each run's
+  /// price is the day's cost with it less the day's cost without it.
+  List<double> _runCosts() {
+    final track = _tracks.firstWhere((t) => t['code'] == _trackCode, orElse: () => _tracks.first);
+    final rate = track['rate'] as double;
+    final minHrs = track['minHrs'] as double;
+    final blockHrs = track['blockHrs'] as double?;
+    var sameM = _sameDayMinutes;
+    var sameC = _sameDayCost;
+    final out = <double>[];
+    for (final m in _allRunMins) {
+      double c;
+      if (m <= 0) {
+        c = 0;
+      } else if (blockHrs != null) {
+        c = TrackCostRules.exclusiveCost(
+              totalMinutes: sameM + m, blockPrice: rate, blockHours: blockHrs) -
+            sameC;
+        if (c < 0) c = 0;
+      } else {
+        c = TrackCostRules.marginalCost(
+          entryMinutes: m,
+          sameDayMinutes: sameM,
+          sameDayCost: sameC,
+          rate: rate,
+          minHours: minHrs,
+          siblingCeilHours: _siblingCeilHours,
+        );
+      }
+      out.add(c);
+      sameM += m;
+      sameC += c;
+    }
+    return out;
+  }
+
+  void _addRun() {
+    final last = _moreRuns.isEmpty ? _end : _moreRuns.last.end;
+    final startMin = (last.hour * 60 + last.minute + 15) % TrackCostRules.minutesInDay;
+    final endMin = (startMin + 30) % TrackCostRules.minutesInDay;
+    setState(() => _moreRuns.add((
+          start: TimeOfDay(hour: startMin ~/ 60, minute: startMin % 60),
+          end: TimeOfDay(hour: endMin ~/ 60, minute: endMin % 60),
+        )));
+    _recalcCost();
+  }
+
+  Future<void> _pickRunTime(int i, bool isStart) async {
+    final r = _moreRuns[i];
+    final p = await showTimePicker(
+      context: context,
+      initialTime: isStart ? r.start : r.end,
+      builder: (ctx, child) => Theme(
+        data: Theme.of(ctx).copyWith(colorScheme: const ColorScheme.dark(
+            primary: Color(0xFFFF9500), surface: Color(0xFF0A1025))),
+        child: child!,
+      ),
+    );
+    if (p == null) return;
+    setState(() => _moreRuns[i] =
+        isStart ? (start: p, end: r.end) : (start: r.start, end: p));
+    _recalcCost();
+  }
+
+  /// Two runs that overlap cannot both have happened on one track: the gate
+  /// logs one at a time. Returns a message naming them, or null.
+  String? _overlapProblem() {
+    final runs = <(int, int, int)>[
+      (1, _start.hour * 60 + _start.minute, _run1Mins),
+      for (var i = 0; i < _moreRuns.length; i++)
+        (i + 2, _moreRuns[i].start.hour * 60 + _moreRuns[i].start.minute,
+            _allRunMins[i + 1]),
+    ];
+    for (var a = 0; a < runs.length; a++) {
+      for (var b = a + 1; b < runs.length; b++) {
+        final (na, sa, ma) = runs[a];
+        final (nb, sb, mb) = runs[b];
+        if (sa < sb + mb && sb < sa + ma) return 'Run $na and run $nb overlap — check their times.';
+      }
+    }
+    return null;
+  }
 
   /// Already-booked minutes on the same track + date in the DB.
   /// Used to apply the minimum booking charge correctly across multiple entries.
@@ -469,9 +575,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   ///
   /// This ensures the minimum is only charged once per track per day.
   void _recalcCost() {
-    final hrs  = int.tryParse(_hrsCtrl.text)  ?? 0;
-    final mins = int.tryParse(_minsCtrl.text) ?? 0;
-    final entryMins = hrs * 60 + mins;
+    // Every run on the entry, priced together as one addition to the day.
+    final entryMins = _entryMins;
     if (entryMins <= 0) { _costCtrl.text = ''; return; }
 
     final track   = _tracks.firstWhere((t) => t['code'] == _trackCode, orElse: () => _tracks.first);
@@ -586,43 +691,74 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   Future<void> _saveTrackEntry() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
-    final hrs  = int.tryParse(_hrsCtrl.text)  ?? 0;
-    final mins = int.tryParse(_minsCtrl.text) ?? 0;
-    final totalMins = hrs * 60 + mins;
-    if (totalMins <= 0) { _snack('Duration must be > 0', error: true); return; }
-    // A typo in the hours box could otherwise bill a 99-hour session. The
-    // time pickers cannot produce this - it only comes from typing.
-    if (totalMins > TrackCostRules.minutesInDay) {
-      _snack('That is longer than a day - check the hours', error: true);
+    final runMins = _allRunMins;
+    for (var i = 0; i < runMins.length; i++) {
+      if (runMins[i] <= 0) {
+        _snack(runMins.length == 1 ? 'Duration must be > 0' : 'Run ${i + 1} has no duration',
+            error: true);
+        return;
+      }
+      // A typo in the hours box could otherwise bill a 99-hour session. The
+      // time pickers cannot produce this - it only comes from typing.
+      if (runMins[i] > TrackCostRules.minutesInDay) {
+        _snack('That is longer than a day - check the hours', error: true);
+        return;
+      }
+    }
+    final overlap = runMins.length > 1 ? _overlapProblem() : null;
+    if (overlap != null) {
+      _snack(overlap, error: true);
       return;
     }
-    final cost = double.tryParse(_costCtrl.text.replaceAll(',', '')) ?? 0.0;
+    // Each run's own price, in order; if the total was typed over, it is
+    // shared out in the same proportions so the runs still add up to it.
+    final computed = _runCosts();
+    final computedTotal = computed.fold<double>(0, (a, b) => a + b);
+    final entered = double.tryParse(_costCtrl.text.replaceAll(',', '')) ?? computedTotal;
+    final costs = <double>[
+      for (var i = 0; i < computed.length; i++)
+        (entered - computedTotal).abs() < 0.5
+            ? computed[i]
+            : (computedTotal > 0
+                ? computed[i] * entered / computedTotal
+                : (i == 0 ? entered : 0)),
+    ];
     setState(() => _savingTrack = true);
     try {
       final user = EngineerAuthService.instance.currentUser;
       if (user == null) throw Exception('Not signed in');
-      final startedAt = DateTime(_date.year, _date.month, _date.day, _start.hour, _start.minute);
-      final endedAt   = startedAt.add(Duration(minutes: totalMins));
       final track     = _tracks.firstWhere((t) => t['code'] == _trackCode);
-      final payload = {
-        'engineer_id':    user.id,
-        'track_code':     _trackCode,
-        'track_name':     _trackName,
-        'venue':          _venue.dbValue,
-        'vehicle_category':'below_3_5t',
-        'booking_type':   'standard',
-        'session_status': _status,
-        'started_at':     startedAt.toIso8601String(),
-        'ended_at':       endedAt.toIso8601String(),
-        'duration_minutes': totalMins,
-        'hourly_rate':    (track['rate'] as double),
-        'total_cost':     cost,
-        'project_name':   _trackProject,
-        'notes': 'Manual entry${_notesCtrl.text.isNotEmpty ? ' — ${_notesCtrl.text}' : ''}',
-      };
+      final starts = [_start, for (final r in _moreRuns) r.start];
+      final note = 'Manual entry${_notesCtrl.text.isNotEmpty ? ' — ${_notesCtrl.text}' : ''}';
+      final payloads = <Map<String, dynamic>>[
+        for (var i = 0; i < runMins.length; i++)
+          () {
+            final startedAt = DateTime(
+                _date.year, _date.month, _date.day, starts[i].hour, starts[i].minute);
+            return <String, dynamic>{
+              'engineer_id':    user.id,
+              'track_code':     _trackCode,
+              'track_name':     _trackName,
+              'venue':          _venue.dbValue,
+              'vehicle_category':'below_3_5t',
+              'booking_type':   'standard',
+              'session_status': _status,
+              'started_at':     startedAt.toIso8601String(),
+              'ended_at':       startedAt.add(Duration(minutes: runMins[i])).toIso8601String(),
+              'duration_minutes': runMins[i],
+              'hourly_rate':    (track['rate'] as double),
+              'total_cost':     double.parse(costs[i].toStringAsFixed(2)),
+              'project_name':   _trackProject,
+              'notes': note,
+            };
+          }(),
+      ];
       if (_isOnline) {
-        await SupabaseService.instance.client.from('engineer_sessions').insert(payload);
-        _snack('Track session saved to $_trackProject ✓');
+        // One insert for every run, so the day is never left half-entered.
+        await SupabaseService.instance.client.from('engineer_sessions').insert(payloads);
+        _snack(payloads.length == 1
+            ? 'Track session saved to $_trackProject ✓'
+            : '${payloads.length} runs on $_trackCode saved to $_trackProject ✓');
         // History holds whatever it read when it opened, so tell it to look
         // again. Fired after the insert returns, never before.
         SessionLogService.instance.changed();
@@ -630,10 +766,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
         _loadRecentEntries();
         _resetTrackForm();
       } else {
-        await OfflineQueueService.instance.enqueue(payload);
+        for (final p in payloads) {
+          await OfflineQueueService.instance.enqueue(p);
+        }
         _pendingCount = await OfflineQueueService.instance.getPendingCount();
         setState(() {});
-        _snack('Queued — will sync when online', warning: true);
+        _snack(payloads.length == 1
+            ? 'Queued — will sync when online'
+            : '${payloads.length} runs queued — will sync when online', warning: true);
       }
     } catch (_) {
       _snack('Failed to save. Try again.', error: true);
@@ -645,6 +785,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   void _resetTrackForm() {
     _notesCtrl.clear(); _hrsCtrl.clear(); _minsCtrl.clear(); _costCtrl.clear();
     setState(() {
+      _moreRuns.clear();
       _trackCode = 'T3W'; _trackName = 'T3 Wet Braking Track';
       _date = DateTime.now(); _status = 'completed';
       _start = TimeOfDay.now();
@@ -1988,13 +2129,80 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               DateFormat('dd MMM yyyy').format(_date), _pickDate)),
           const SizedBox(width: 8),
           Expanded(child: _timeTile(Icons.play_arrow_rounded,
-              'Start: ${_start.format(context)}', () => _pickTime(true))),
+              '${_moreRuns.isEmpty ? '' : 'Run 1 · '}Start: ${_start.format(context)}',
+              () => _pickTime(true))),
           const SizedBox(width: 8),
           Expanded(child: _timeTile(Icons.stop_rounded,
               'End: ${_end.format(context)}', () => _pickTime(false))),
         ]),
+        // Further runs on the same track and date, each with its own times.
+        for (var i = 0; i < _moreRuns.length; i++) ...[
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF00F3FF).withAlpha(10),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF00F3FF).withAlpha(40)),
+                ),
+                child: Text(
+                    'Run ${i + 2} · ${_fmtMins(_minsOf(_moreRuns[i].start, _moreRuns[i].end))}',
+                    style: GoogleFonts.spaceGrotesk(
+                        fontSize: 11.5, fontWeight: FontWeight.w700,
+                        color: const Color(0xFF00F3FF))),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: _timeTile(Icons.play_arrow_rounded,
+                'Start: ${_moreRuns[i].start.format(context)}', () => _pickRunTime(i, true))),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Row(children: [
+                Expanded(child: _timeTile(Icons.stop_rounded,
+                    'End: ${_moreRuns[i].end.format(context)}', () => _pickRunTime(i, false))),
+                IconButton(
+                  tooltip: 'Remove run ${i + 2}',
+                  onPressed: () {
+                    setState(() => _moreRuns.removeAt(i));
+                    _recalcCost();
+                  },
+                  icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFFFF6B6B)),
+                ),
+              ]),
+            ),
+          ]),
+        ],
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: _addRun,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF00F3FF),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              side: BorderSide(color: const Color(0xFF00F3FF).withAlpha(90)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            icon: const Icon(Icons.add_rounded, size: 16),
+            label: Text('Add another run on $_trackCode this day',
+                style: GoogleFonts.spaceGrotesk(fontSize: 12, fontWeight: FontWeight.w700)),
+          ),
+        ),
+        if (_moreRuns.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+                '${_moreRuns.length + 1} runs, ${_fmtMins(_entryMins)} in all. Each saves as its '
+                'own entry with its own times; the day is priced as a whole.',
+                style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: const Color(0xFF6B7490))),
+          ),
       ]));
   }
+
+  String _fmtMins(int m) => '${m ~/ 60}h ${m % 60}m';
 
   Widget _buildDurationCostCard() {
     return _card(
@@ -2007,6 +2215,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           const SizedBox(width: 10),
           Expanded(child: _numField(_minsCtrl, 'Minutes', 'min', (_) => _recalcCost())),
         ]),
+        if (_moreRuns.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+                'Hours and minutes are run 1. All ${_moreRuns.length + 1} runs: '
+                '${_fmtMins(_entryMins)}.',
+                style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: const Color(0xFF6B7490))),
+          ),
         const SizedBox(height: 10),
         TextFormField(
           controller: _costCtrl,
@@ -2014,7 +2230,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           style: GoogleFonts.spaceGrotesk(fontSize: 14, fontWeight: FontWeight.w700,
               color: const Color(0xFF4CAF50)),
           decoration: InputDecoration(
-            labelText: 'Total Cost (excl. GST)',
+            labelText: _moreRuns.isEmpty
+                ? 'Total Cost (excl. GST)'
+                : 'Total Cost (excl. GST) — all ${_moreRuns.length + 1} runs',
             prefixText: '₹ ',
             prefixStyle: GoogleFonts.spaceGrotesk(
                 fontSize: 14, color: const Color(0xFF4CAF50), fontWeight: FontWeight.w700),
@@ -2297,9 +2515,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     final track = _tracks.firstWhere((t) => t['code'] == _trackCode, orElse: () => _tracks.first);
     final rate = track['rate'] as double;
 
-    final hrs = int.tryParse(_hrsCtrl.text) ?? 0;
-    final mins = int.tryParse(_minsCtrl.text) ?? 0;
-    final entryMins = hrs * 60 + mins;
+    final entryMins = _entryMins;
     final dayTotalMins = _sameDayMinutes + entryMins;
 
     // Rounding is applied to the day total, not per entry. 'Already satisfied'
@@ -2357,9 +2573,18 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           const SizedBox(height: 8),
           _receiptRow('Date', DateFormat('dd MMM yyyy').format(_date)),
           const SizedBox(height: 8),
-          _receiptRow('Time Slot', '${_start.format(context)} - ${_end.format(context)}'),
+          _receiptRow(
+              _moreRuns.isEmpty ? 'Time Slot' : 'Time Slots',
+              [
+                '${_start.format(context)} - ${_end.format(context)}',
+                for (final r in _moreRuns) '${r.start.format(context)} - ${r.end.format(context)}',
+              ].join('\n')),
           const SizedBox(height: 8),
-          _receiptRow('Duration Entered', '${hrs}h ${mins}m'),
+          _receiptRow(
+              'Duration Entered',
+              _moreRuns.isEmpty
+                  ? _fmtMins(entryMins)
+                  : '${_fmtMins(entryMins)} (${_moreRuns.length + 1} runs)'),
 
           // Show how much has already been logged today on this track.
           if (_sameDayMinutes > 0) ...[
