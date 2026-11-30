@@ -1,7 +1,7 @@
 name: tracklog
 description: A new Flutter project.
 publish_to: none
-version: 1.59.0+74
+version: 1.59.1+75
 
 environment:
   sdk: '>=3.5.0 <4.0.0'

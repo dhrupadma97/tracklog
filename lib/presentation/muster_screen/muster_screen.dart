@@ -847,8 +847,11 @@ class _MusterScreenState extends State<MusterScreen> {
               ..._runBanner(
                 kind: kind,
                 po: po,
-                onExtend: (runStart) => setSheet(() {
-                  date = runStart;
+                // From the day after the stretch ended, not its first day:
+                // starting at the first day re-saved days already recorded
+                // (and could overwrite their programme with the sheet's).
+                onExtend: (dayAfter) => setSheet(() {
+                  date = dayAfter;
                   stillRunning = true;
                   endDate = null;
                 }),
@@ -1807,7 +1810,8 @@ class _MusterScreenState extends State<MusterScreen> {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => onExtend(run.from),
+                onPressed: () => onExtend(
+                    DateTime(run.to.year, run.to.month, run.to.day + 1)),
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: colour.withAlpha(140)),
                   padding: const EdgeInsets.symmetric(vertical: 10),
@@ -2073,6 +2077,20 @@ class _MusterScreenState extends State<MusterScreen> {
 
   static String _key(DateTime d) => d.toIso8601String().split('T').first;
 
+  /// Head count already recorded per day on [po], manpower only.
+  Map<String, int> _recordedOn(String po) => {
+        for (final d in _days)
+          if (d.kind == MusterKind.manpower && d.poNumber.trim() == po.trim())
+            _key(d.date): d.headCount,
+      };
+
+  /// '18 Nov' or '18 Nov – 23 Nov' for a sorted list of 'YYYY-MM-DD' days.
+  static String _span(List<String> days) {
+    if (days.isEmpty) return 'none';
+    String f(String k) => DateFormat('d MMM').format(DateTime.parse(k));
+    return days.length == 1 ? f(days.first) : '${f(days.first)} – ${f(days.last)}';
+  }
+
   /// The PO to roll onto once [po] is used up: the next manpower PO in force
   /// with days left, other than [po].
   String? _nextAfter(String po) => MusterService.instance
@@ -2084,15 +2102,18 @@ class _MusterScreenState extends State<MusterScreen> {
   Future<List<(String, Set<String>)>?> _planRollover(
       String po, Set<String> days, int headCount) async {
     final p = _positionFor(po);
-    final need = days.length * (headCount <= 0 ? 0 : headCount);
-    if (p == null || !p.isComplete || headCount <= 0 || need <= p.daysLeft) {
-      return [(po, days)];
-    }
-    final sorted = days.toList()..sort();
+    if (p == null || !p.isComplete || headCount <= 0) return [(po, days)];
+    final split = MusterService.splitBooking(
+      days: days,
+      headCount: headCount,
+      daysLeft: p.daysLeft,
+      recordedOnPo: _recordedOn(po),
+    );
+    if (split.rest.isEmpty) return [(po, days)];
+    final fit = split.fits.length;
+    final first = {...split.again, ...split.fits};
+    final rest = split.rest.toSet();
     final left = p.daysLeft < 0 ? 0 : p.daysLeft;
-    final fit = (left / headCount).floor().clamp(0, sorted.length);
-    final first = sorted.take(fit).toSet();
-    final rest = sorted.skip(fit).toSet();
     final next = _nextAfter(po);
     final nextPos = next == null ? null : _positionFor(next);
     final nextUnset = nextPos != null && !nextPos.isComplete;
@@ -2106,9 +2127,11 @@ class _MusterScreenState extends State<MusterScreen> {
             style: GoogleFonts.spaceGrotesk(
                 color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
         content: Text(
-            'You are booking ${d(sorted.length)}${headCount > 1 ? ' × $headCount people' : ''}. '
-            '${fit == 0 ? 'None fit' : '${d(fit)} fit'} on PO $po.\n\n'
-            '${next == null ? 'There is no next manpower PO with days left. Add it in the PO Tracker, or set its days there, and the rest can go on it.' : 'The rest (${d(rest.length)}) can go on PO $next, the next one in force.${nextUnset ? ' Its contracted days are not set yet: set them in the PO Tracker (Edit on its card).' : ''}'}',
+            'You are booking ${d(fit + rest.length)} not yet recorded'
+            '${headCount > 1 ? ' × $headCount people' : ''}.\n'
+            '${fit == 0 ? 'None fit on PO $po.' : 'Fit on PO $po: ${_span(split.fits)} (${d(fit)}).'}\n'
+            'Past its last day: ${_span(split.rest)} (${d(rest.length)}).\n\n'
+            '${next == null ? 'There is no next manpower PO with days left. Add it in the PO Tracker, or set its days there, and the rest can go on it.' : 'The rest can go on PO $next, the next one in force.${nextUnset ? ' Its contracted days are not set yet: set them in the PO Tracker (Edit on its card).' : ''}'}',
             style: GoogleFonts.spaceGrotesk(color: Colors.white70, fontSize: 13, height: 1.5)),
         actions: [
           TextButton(
@@ -2150,6 +2173,11 @@ class _MusterScreenState extends State<MusterScreen> {
     String? notes,
   }) async {
     final done = <String>[];
+    // Counted before saving: the save reloads the register underneath us.
+    final already = {
+      for (final (po, days) in plan)
+        po: days.where(_recordedOn(po).containsKey).length,
+    };
     try {
       for (final (po, days) in plan) {
         if (days.isEmpty) continue;
@@ -2164,7 +2192,12 @@ class _MusterScreenState extends State<MusterScreen> {
           kind: MusterKind.manpower,
           onlyDays: days,
         );
-        done.add('$n day${n == 1 ? '' : 's'} on PO $po');
+        // A day already on the PO was corrected, not added — say so, or a
+        // re-save reads as new days that the PO count then fails to show.
+        final again = already[po] ?? 0;
+        final fresh = n - again;
+        done.add('$fresh new day${fresh == 1 ? '' : 's'}'
+            '${again > 0 ? ' ($again already there, updated)' : ''} on PO $po');
       }
       _snack(done.isEmpty
           ? 'Nothing recorded - no days are ticked.'
