@@ -885,6 +885,34 @@ class MusterService extends ChangeNotifier {
   ///
   /// Returns null when every PO is exhausted or none carries a day count —
   /// the caller must say so rather than silently pick one.
+  /// How a manpower booking splits when the PO is nearly used up.
+  ///
+  /// [days] are the dates being saved ('YYYY-MM-DD'); [recordedOnPo] is the
+  /// head count already on this PO per date. A date already recorded here is
+  /// a correction, not new usage — re-saving it only moves the count by the
+  /// change in head count. That distinction is the whole point: on 30 Nov
+  /// 2026 "Extend to today" sent the full stretch from 11 Nov, the split
+  /// counted the five days already recorded as new, and "the 4 days that fit"
+  /// turned out to be 11–16 Nov saved over themselves. Nothing new landed and
+  /// the PO still showed 4 days left.
+  ///
+  /// [fits] are the new dates that stay on this PO, earliest first; [rest]
+  /// the new dates past its last day. [again] stays on this PO regardless.
+  static ({Set<String> again, List<String> fits, List<String> rest}) splitBooking({
+    required Set<String> days,
+    required int headCount,
+    required double daysLeft,
+    required Map<String, int> recordedOnPo,
+  }) {
+    final again = days.where(recordedOnPo.containsKey).toSet();
+    final fresh = days.difference(again).toList()..sort();
+    if (headCount <= 0) return (again: again, fits: fresh, rest: const []);
+    final extra = again.fold<int>(0, (s, d) => s + headCount - recordedOnPo[d]!);
+    final room = (daysLeft < 0 ? 0.0 : daysLeft) - extra;
+    final fit = room <= 0 ? 0 : (room / headCount).floor().clamp(0, fresh.length);
+    return (again: again, fits: fresh.take(fit).toList(), rest: fresh.skip(fit).toList());
+  }
+
   String? nextManpowerPo(List<ManpowerPosition> positions) {
     final usable = positions.where((p) => !p.isExhausted).toList()
       ..sort((a, b) {

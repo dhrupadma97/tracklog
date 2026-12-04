@@ -847,8 +847,11 @@ class _MusterScreenState extends State<MusterScreen> {
               ..._runBanner(
                 kind: kind,
                 po: po,
-                onExtend: (runStart) => setSheet(() {
-                  date = runStart;
+                // From the day after the stretch ended, not its first day:
+                // starting at the first day re-saved days already recorded
+                // (and could overwrite their programme with the sheet's).
+                onExtend: (dayAfter) => setSheet(() {
+                  date = dayAfter;
                   stillRunning = true;
                   endDate = null;
                 }),
@@ -1173,6 +1176,24 @@ class _MusterScreenState extends State<MusterScreen> {
                                       chosen: chosenDays,
                                       touched: daysTouched),
                             );
+                            return;
+                          }
+                          // New manpower days: if they run past the PO's last
+                          // day, the rest rolls onto the next PO (30 Nov 2026,
+                          // "if PO is done need to update upcoming PO").
+                          if (existing == null && kind == MusterKind.manpower) {
+                            final days = rangeEnd == null
+                                ? <String>{_key(DateTime(date.year, date.month, date.day))}
+                                : _seedDays(
+                                    from: date,
+                                    to: rangeEnd,
+                                    kind: kind,
+                                    chosen: chosenDays,
+                                    touched: daysTouched);
+                            final plan = await _planRollover(po, days, count);
+                            if (plan == null) return; // cancelled
+                            await _saveManpowerPlan(plan,
+                                headCount: count, projectName: project, notes: note);
                             return;
                           }
                           if (rangeEnd == null) {
@@ -1789,7 +1810,8 @@ class _MusterScreenState extends State<MusterScreen> {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => onExtend(run.from),
+                onPressed: () => onExtend(
+                    DateTime(run.to.year, run.to.month, run.to.day + 1)),
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: colour.withAlpha(140)),
                   padding: const EdgeInsets.symmetric(vertical: 10),
@@ -2050,6 +2072,156 @@ class _MusterScreenState extends State<MusterScreen> {
       }
     } catch (e) {
       _snack('Could not remove: $e', error: true);
+    }
+  }
+
+  static String _key(DateTime d) => d.toIso8601String().split('T').first;
+
+  /// Head count already recorded per day on [po], manpower only.
+  Map<String, int> _recordedOn(String po) => {
+        for (final d in _days)
+          if (d.kind == MusterKind.manpower && d.poNumber.trim() == po.trim())
+            _key(d.date): d.headCount,
+      };
+
+  /// '18 Nov' or '18 Nov – 23 Nov' for a sorted list of 'YYYY-MM-DD' days.
+  static String _span(List<String> days) {
+    if (days.isEmpty) return 'none';
+    String f(String k) => DateFormat('d MMM').format(DateTime.parse(k));
+    return days.length == 1 ? f(days.first) : '${f(days.first)} – ${f(days.last)}';
+  }
+
+  /// The PO to roll onto once [po] is used up: the next manpower PO in force
+  /// with days left, other than [po].
+  String? _nextAfter(String po) => MusterService.instance
+      .nextManpowerPo(_positions.where((p) => p.poNumber != po).toList());
+
+  /// Which days go on which PO. When the booking fits, all on [po]. When it
+  /// runs past the PO's last day, asks: put the rest on the next PO, put
+  /// everything on this one anyway, or stop. Null when cancelled.
+  Future<List<(String, Set<String>)>?> _planRollover(
+      String po, Set<String> days, int headCount) async {
+    final p = _positionFor(po);
+    if (p == null || !p.isComplete || headCount <= 0) return [(po, days)];
+    final split = MusterService.splitBooking(
+      days: days,
+      headCount: headCount,
+      daysLeft: p.daysLeft,
+      recordedOnPo: _recordedOn(po),
+    );
+    if (split.rest.isEmpty) return [(po, days)];
+    final fit = split.fits.length;
+    final first = {...split.again, ...split.fits};
+    final rest = split.rest.toSet();
+    final left = p.daysLeft < 0 ? 0 : p.daysLeft;
+    final next = _nextAfter(po);
+    final nextPos = next == null ? null : _positionFor(next);
+    final nextUnset = nextPos != null && !nextPos.isComplete;
+    String d(int n) => '$n day${n == 1 ? '' : 's'}';
+
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF0A1025),
+        title: Text('PO $po has ${d(left.round())} left',
+            style: GoogleFonts.spaceGrotesk(
+                color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
+        content: Text(
+            'You are booking ${d(fit + rest.length)} not yet recorded'
+            '${headCount > 1 ? ' × $headCount people' : ''}.\n'
+            '${fit == 0 ? 'None fit on PO $po.' : 'Fit on PO $po: ${_span(split.fits)} (${d(fit)}).'}\n'
+            'Past its last day: ${_span(split.rest)} (${d(rest.length)}).\n\n'
+            '${next == null ? 'There is no next manpower PO with days left. Add it in the PO Tracker, or set its days there, and the rest can go on it.' : 'The rest can go on PO $next, the next one in force.${nextUnset ? ' Its contracted days are not set yet: set them in the PO Tracker (Edit on its card).' : ''}'}',
+            style: GoogleFonts.spaceGrotesk(color: Colors.white70, fontSize: 13, height: 1.5)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Cancel', style: GoogleFonts.spaceGrotesk(color: _muted))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'all'),
+              child: Text('All on $po anyway',
+                  style: GoogleFonts.spaceGrotesk(color: _amber))),
+          if (next != null)
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, 'split'),
+                child: Text('${fit == 0 ? 'All' : '${d(fit)} on $po, rest'} on $next',
+                    style: GoogleFonts.spaceGrotesk(
+                        color: _teal, fontWeight: FontWeight.w800)))
+          else if (fit > 0)
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, 'fit'),
+                child: Text('Only the ${d(fit)} that fit',
+                    style: GoogleFonts.spaceGrotesk(
+                        color: _teal, fontWeight: FontWeight.w800))),
+        ],
+      ),
+    );
+    return switch (choice) {
+      'all' => [(po, days)],
+      'split' => [(po, first), (next!, rest)],
+      'fit' => [(po, first)],
+      _ => null,
+    };
+  }
+
+  /// Saves manpower days PO by PO, then says plainly what was recorded where
+  /// — or, if it failed, shows the reason in a box that stays until read.
+  Future<void> _saveManpowerPlan(
+    List<(String, Set<String>)> plan, {
+    required int headCount,
+    String? projectName,
+    String? notes,
+  }) async {
+    final done = <String>[];
+    // Counted before saving: the save reloads the register underneath us.
+    final already = {
+      for (final (po, days) in plan)
+        po: days.where(_recordedOn(po).containsKey).length,
+    };
+    try {
+      for (final (po, days) in plan) {
+        if (days.isEmpty) continue;
+        final sorted = days.toList()..sort();
+        final n = await MusterService.instance.saveRange(
+          from: DateTime.parse(sorted.first),
+          to: DateTime.parse(sorted.last),
+          headCount: headCount,
+          poNumber: po,
+          projectName: projectName,
+          notes: notes,
+          kind: MusterKind.manpower,
+          onlyDays: days,
+        );
+        // A day already on the PO was corrected, not added — say so, or a
+        // re-save reads as new days that the PO count then fails to show.
+        final again = already[po] ?? 0;
+        final fresh = n - again;
+        done.add('$fresh new day${fresh == 1 ? '' : 's'}'
+            '${again > 0 ? ' ($again already there, updated)' : ''} on PO $po');
+      }
+      _snack(done.isEmpty
+          ? 'Nothing recorded - no days are ticked.'
+          : 'Recorded ${done.join(' and ')}');
+    } catch (e) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF0A1025),
+          title: Text('Not saved',
+              style: GoogleFonts.spaceGrotesk(
+                  color: _red, fontSize: 16, fontWeight: FontWeight.w800)),
+          content: Text(
+              '${done.isEmpty ? 'Nothing was recorded.' : 'Recorded ${done.join(' and ')}, then it stopped.'}\n\n'
+              'The database said: $e',
+              style: GoogleFonts.spaceGrotesk(color: Colors.white70, fontSize: 12.5, height: 1.5)),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('OK', style: GoogleFonts.spaceGrotesk(color: _teal))),
+          ],
+        ),
+      );
     }
   }
 

@@ -560,6 +560,225 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
     if (created != null) _loadData();
   }
 
+  /// Edit a PO already on file (30 Nov 2026: "if PO is done need to update
+  /// upcoming PO"). The tracker could only add POs, so an upcoming manpower
+  /// PO entered without its days could never be given them, and the muster
+  /// had nothing to roll onto. The PO number is the key and stays fixed.
+  Future<void> _showEditPoDialog(Map<String, dynamic> po) async {
+    final number = (po['po_number'] as String? ?? '').trim();
+    String txt(Object? v) => v == null ? '' : '$v';
+    String numTxt(Object? v) {
+      final d = (v as num?)?.toDouble();
+      if (d == null) return '';
+      return d == d.roundToDouble() ? d.toStringAsFixed(0) : d.toString();
+    }
+
+    final vendor = TextEditingController(text: txt(po['vendor_name']));
+    final desc = TextEditingController(text: txt(po['description']));
+    final value = TextEditingController(text: numTxt(po['total_po_value']));
+    final tax = TextEditingController(text: numTxt(po['tax_amount']));
+    final days = TextEditingController(text: numTxt(po['manpower_days']));
+    final opening = TextEditingController(text: numTxt(po['manpower_days_opening']));
+    final issuedBy = TextEditingController(text: txt(po['issued_by']));
+    var category = (po['category'] as String?) ?? 'other';
+    var status = (po['po_status'] as String?) ?? 'active';
+    DateTime? validFrom = DateTime.tryParse(txt(po['valid_from']));
+    DateTime? delivery = DateTime.tryParse(txt(po['delivery_date']));
+    String? error;
+    var saving = false;
+    double? n(TextEditingController c) =>
+        c.text.trim().isEmpty ? null : double.tryParse(c.text.replaceAll(RegExp(r'[^0-9.\-]'), ''));
+
+    InputDecoration deco(String label, {String? hint, String? suffix}) => InputDecoration(
+          labelText: label,
+          hintText: hint,
+          suffixText: suffix,
+          labelStyle: const TextStyle(color: Colors.white70),
+          hintStyle: const TextStyle(color: Colors.white30),
+          enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
+        );
+    const ts = TextStyle(color: Colors.white);
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
+        final v = n(value) ?? 0, d = n(days) ?? 0;
+        final perDay = category == 'manpower' && d > 0 ? v / d : null;
+        Future<void> pickDate(bool isFrom) async {
+          final p = await showDatePicker(
+            context: ctx,
+            initialDate: (isFrom ? validFrom : delivery) ?? DateTime.now(),
+            firstDate: DateTime(2024),
+            lastDate: DateTime(2030),
+          );
+          if (p != null) setLocal(() => isFrom ? validFrom = p : delivery = p);
+        }
+
+        String fmt(DateTime? d) => d == null ? 'not set' : DateFormat('d MMM yyyy').format(d);
+        return AlertDialog(
+          scrollable: true,
+          backgroundColor: const Color(0xFF0A1025),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: AppTheme.primary.withAlpha(50)),
+          ),
+          title: Text('Edit PO $number',
+              style: GoogleFonts.spaceGrotesk(color: Colors.white, fontWeight: FontWeight.bold)),
+          content: SizedBox(
+            width: 460,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              DropdownButtonFormField<String>(
+                initialValue: const ['track_booking', 'manpower', 'workshop', 'instrumentation', 'other']
+                        .contains(category)
+                    ? category
+                    : 'other',
+                isExpanded: true,
+                dropdownColor: const Color(0xFF0A1025),
+                style: ts,
+                decoration: deco('What does this PO cover?'),
+                items: const [
+                  DropdownMenuItem(value: 'track_booking', child: Text('Track & workshop')),
+                  DropdownMenuItem(value: 'manpower', child: Text('Manpower')),
+                  DropdownMenuItem(value: 'workshop', child: Text('Workshop')),
+                  DropdownMenuItem(value: 'instrumentation', child: Text('Instrumentation')),
+                  DropdownMenuItem(value: 'other', child: Text('Other')),
+                ],
+                onChanged: (x) => setLocal(() => category = x ?? category),
+              ),
+              DropdownButtonFormField<String>(
+                initialValue: const ['active', 'upcoming', 'used', 'closed'].contains(status) ? status : 'active',
+                isExpanded: true,
+                dropdownColor: const Color(0xFF0A1025),
+                style: ts,
+                decoration: deco('Status'),
+                items: const [
+                  DropdownMenuItem(value: 'active', child: Text('Active — can be booked against')),
+                  DropdownMenuItem(value: 'upcoming', child: Text('Upcoming — not yet live')),
+                  DropdownMenuItem(value: 'used', child: Text('Used — fully consumed')),
+                  DropdownMenuItem(value: 'closed', child: Text('Closed')),
+                ],
+                onChanged: (x) => setLocal(() => status = x ?? status),
+              ),
+              TextField(controller: vendor, style: ts, decoration: deco('Vendor')),
+              TextField(controller: desc, style: ts, maxLines: 3, minLines: 1, decoration: deco('Description')),
+              Row(children: [
+                Expanded(
+                  child: TextField(
+                      controller: value, style: ts, decoration: deco('Value before GST', suffix: '₹'),
+                      onChanged: (_) => setLocal(() {})),
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: TextField(controller: tax, style: ts, decoration: deco('GST amount', hint: '0 for SEZ'))),
+              ]),
+              if (category == 'manpower') ...[
+                Row(children: [
+                  Expanded(
+                    child: TextField(
+                        controller: days, style: ts, decoration: deco('Contracted man-days'),
+                        onChanged: (_) => setLocal(() {})),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                        controller: opening, style: ts,
+                        decoration: deco('Worked before the muster', hint: '0')),
+                  ),
+                ]),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                      perDay == null
+                          ? 'Set the contracted days so the muster can count what is left.'
+                          : 'Day rate ₹${_formatAmount(perDay)} — value ÷ days.',
+                      style: GoogleFonts.spaceGrotesk(color: const Color(0xFF8A94B0), fontSize: 11)),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () => pickDate(true),
+                    icon: const Icon(Icons.event, size: 15),
+                    label: Text('In force from: ${fmt(validFrom)}', style: GoogleFonts.spaceGrotesk(fontSize: 12)),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () => pickDate(false),
+                    icon: const Icon(Icons.event_busy, size: 15),
+                    label: Text('Due: ${fmt(delivery)}', style: GoogleFonts.spaceGrotesk(fontSize: 12)),
+                  ),
+                ),
+              ]),
+              TextField(controller: issuedBy, style: ts, decoration: deco('Issued by', hint: 'GTCI or Goodyear SATL')),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(error!, style: GoogleFonts.spaceGrotesk(color: Colors.redAccent, fontSize: 12)),
+                ),
+            ]),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(ctx, false),
+              child: Text('Cancel', style: GoogleFonts.spaceGrotesk(color: Colors.white54)),
+            ),
+            TextButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      setLocal(() {
+                        saving = true;
+                        error = null;
+                      });
+                      try {
+                        final rows = await SupabaseService.instance.client.from('po_trackers').update({
+                          'vendor_name': vendor.text.trim(),
+                          'description': desc.text.trim(),
+                          'category': category,
+                          'po_status': status,
+                          'total_po_value': n(value) ?? 0,
+                          'tax_amount': n(tax) ?? 0,
+                          'manpower_days': category == 'manpower' ? n(days) : po['manpower_days'],
+                          'manpower_days_opening':
+                              category == 'manpower' ? (n(opening) ?? 0) : (po['manpower_days_opening'] ?? 0),
+                          'valid_from': validFrom?.toIso8601String().split('T').first,
+                          'delivery_date': delivery?.toIso8601String().split('T').first,
+                          'issued_by': issuedBy.text.trim().isEmpty ? po['issued_by'] : issuedBy.text.trim(),
+                        }).eq('po_number', number).select('po_number');
+                        // Row security drops a blocked update without an
+                        // error — no row back means nothing was changed.
+                        if ((rows as List).isEmpty) {
+                          setLocal(() {
+                            saving = false;
+                            error = 'Not saved — this account is not allowed to change POs.';
+                          });
+                          return;
+                        }
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } catch (e) {
+                        setLocal(() {
+                          saving = false;
+                          error = 'Not saved: $e';
+                        });
+                      }
+                    },
+              child: Text('Save',
+                  style: GoogleFonts.spaceGrotesk(color: AppTheme.primary, fontWeight: FontWeight.w800)),
+            ),
+          ],
+        );
+      }),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('PO $number updated', style: GoogleFonts.spaceGrotesk()),
+        behavior: SnackBarBehavior.floating,
+      ));
+      await _loadData();
+    }
+  }
+
   Future<void> _showAddPoDialog() async {
     final formKey = GlobalKey<FormState>();
     // Controllers rather than onSaved, so attaching the PO document can fill
@@ -1705,6 +1924,15 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                         ),
                       ],
                     ),
+                  const SizedBox(width: 6),
+                  // A PO's details change after it is added — an upcoming
+                  // manpower PO gets its days once it is in force.
+                  IconButton(
+                    tooltip: 'Edit this PO',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _showEditPoDialog(po),
+                    icon: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF8A94B0)),
+                  ),
                 ],
               ),
               const SizedBox(height: 10),

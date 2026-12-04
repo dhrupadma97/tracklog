@@ -329,4 +329,39 @@ void exclusiveBookings() {
       expect(exclusive, greaterThan(hourly));
     });
   });
+
+  // Manual Entry's several runs on one track and day (27 Nov 2026): each run
+  // saves with its own marginal price, taken in order, and those prices must
+  // add up to the price of the runs entered as one block.
+  group('several runs on one day', () {
+    double sequential(List<int> runs,
+        {int sameM = 0, double sameC = 0, double sibling = 0, double rate = 21000, double minH = 2}) {
+      var m = sameM, c = sameC, total = 0.0;
+      for (final r in runs) {
+        final cost = TrackCostRules.marginalCost(
+            entryMinutes: r, sameDayMinutes: m, sameDayCost: c,
+            rate: rate, minHours: minH, siblingCeilHours: sibling);
+        total += cost;
+        m += r;
+        c += cost;
+      }
+      return total;
+    }
+
+    test('three short runs cost the same as one run of their total', () {
+      final block = TrackCostRules.marginalCost(
+          entryMinutes: 20 + 35 + 25, sameDayMinutes: 0, sameDayCost: 0,
+          rate: 21000, minHours: 2);
+      expect(sequential([20, 35, 25]), block);
+      // 80 minutes: two hours by the floor, not three hours by three entries.
+      expect(block, 42000);
+    });
+
+    test('on top of what the day already carries', () {
+      final block = TrackCostRules.marginalCost(
+          entryMinutes: 50 + 70, sameDayMinutes: 47, sameDayCost: 42000,
+          rate: 21000, minHours: 2);
+      expect(sequential([50, 70], sameM: 47, sameC: 42000), block);
+    });
+  });
 }
