@@ -38,6 +38,61 @@ class _NatraxService {
   const _NatraxService(this.code, this.name, this.unit, this.rate, this.inputType);
 }
 
+/// A charge NATRAX have billed that is not on the S01-S16 rate card.
+///
+/// [_ManualEntryScreenState._services] is a `const` list compiled into the
+/// bundle, so the first time NATRAX bill something new there is no way to log
+/// it until the app ships again. Bisleri water was the last one: it sat on the
+/// utilisation sheets with no rate against it until an invoice line settled
+/// what it cost, and it then needed a code change, a release and a version
+/// bump to become enterable.
+///
+/// A custom charge is the SAME row in `session_additional_services` - name,
+/// quantity and rate - with those three typed by hand instead of read off the
+/// card. Nothing downstream needs teaching about it: the fifteen screens and
+/// reports that read that table already treat `service_name` as free text.
+///
+/// Deliberately not written to `additional_services_catalog`. That table
+/// exists and is seeded, but nothing in the app reads it and `authenticated`
+/// holds SELECT on it only, so a write would be refused. Making the catalogue
+/// live is a separate piece of work.
+class _CustomCharge {
+  final nameCtrl = TextEditingController();
+  final qtyCtrl  = TextEditingController();
+  final rateCtrl = TextEditingController();
+  final noteCtrl = TextEditingController();
+
+  String get name => nameCtrl.text.trim();
+  String get note => noteCtrl.text.trim();
+  double get qty  => double.tryParse(qtyCtrl.text.replaceAll(',', '').trim()) ?? 0;
+  double get rate => double.tryParse(rateCtrl.text.replaceAll(',', '').trim()) ?? 0;
+
+  /// What the screen shows. `total_cost` on the row is
+  /// `GENERATED ALWAYS AS (quantity * rate) STORED`, so the database works the
+  /// figure out itself - this has to be that same product and nothing else, or
+  /// the receipt and the invoice disagree.
+  double get total => qty * rate;
+
+  /// Ready to save. A charge with no name cannot be matched to an invoice
+  /// line months later, and one at zero quantity or zero rate adds nothing.
+  bool get isComplete => name.isNotEmpty && qty > 0 && rate > 0;
+
+  /// Typed into, but not finished. The save is blocked on these rather than
+  /// quietly dropping them: a half-filled row is money somebody meant to log,
+  /// and silently losing it is how a month comes up short.
+  bool get isStarted =>
+      name.isNotEmpty ||
+      qtyCtrl.text.trim().isNotEmpty ||
+      rateCtrl.text.trim().isNotEmpty;
+
+  void dispose() {
+    nameCtrl.dispose();
+    qtyCtrl.dispose();
+    rateCtrl.dispose();
+    noteCtrl.dispose();
+  }
+}
+
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 class ManualEntryScreen extends StatefulWidget {
@@ -212,6 +267,11 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   String _svcProject = 'Mahindra EV PoC';
   bool _savingSvc = false;
 
+  /// Charges typed by hand because they are not on the rate card. See
+  /// [_CustomCharge]. Empty until somebody adds one, so the tab looks exactly
+  /// as it did before for anyone who never needs this.
+  final List<_CustomCharge> _customCharges = [];
+
   // ── Offline / connectivity ────────────────────────────────────────────────
   bool _isOnline = true;
   int _pendingCount = 0;
@@ -309,6 +369,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     for (final c in _kwhControllers.values)  c.dispose();
     for (final c in _tonsControllers.values) c.dispose();
     for (final c in _bagsControllers.values) c.dispose();
+    for (final c in _customCharges) c.dispose();
     super.dispose();
   }
 
@@ -834,10 +895,78 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     }
   }
 
-  double get _svcGrandTotal => _services.fold(0.0, (sum, s) => sum + _calcServiceTotal(s));
+  /// Every custom charge that is ready to save.
+  List<_CustomCharge> get _readyCustomCharges =>
+      _customCharges.where((c) => c.isComplete).toList();
+
+  /// True while any custom charge has been typed into but not finished. The
+  /// save button refuses on this instead of dropping the row.
+  bool get _hasUnfinishedCustomCharge =>
+      _customCharges.any((c) => c.isStarted && !c.isComplete);
+
+  double get _customChargesTotal =>
+      _readyCustomCharges.fold(0.0, (sum, c) => sum + c.total);
+
+  /// Rate-card services plus hand-typed charges. Every figure on the tab -
+  /// the header summary, the receipt subtotal, the grand total and the amount
+  /// on the save button - reads this one getter, so a custom charge counts
+  /// everywhere the moment it is complete.
+  double get _svcGrandTotal =>
+      _services.fold(0.0, (sum, s) => sum + _calcServiceTotal(s)) +
+      _customChargesTotal;
 
   List<_NatraxService> get _selectedServices =>
       _services.where((s) => _isServiceSelected(s)).toList();
+
+  /// How many lines will be saved, of both kinds.
+  int get _selectedLineCount =>
+      _selectedServices.length + _readyCustomCharges.length;
+
+  /// Both kinds of line reduced to what the receipt prints.
+  List<({String name, String qtyDesc, double total, bool custom})>
+      get _receiptLines => [
+            for (final s in _selectedServices)
+              (
+                name: s.name,
+                qtyDesc: _serviceQtyDesc(s),
+                total: _calcServiceTotal(s),
+                custom: false,
+              ),
+            for (final c in _readyCustomCharges)
+              (
+                name: c.name,
+                qtyDesc: '${_qtyText(c.qty)} × ₹${_qtyText(c.rate)}',
+                total: c.total,
+                custom: true,
+              ),
+          ];
+
+  /// Drops a trailing `.0` so 3 reads as "3" and 7.5 still reads as "7.5".
+  String _qtyText(double v) =>
+      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toString();
+
+  /// How a rate-card service's quantity reads on the receipt.
+  String _serviceQtyDesc(_NatraxService s) {
+    switch (s.inputType) {
+      case ServiceInputType.perQty:
+        return 'Qty: ${_svcQty[s.code]}';
+      case ServiceInputType.perDay:
+        final days = _svcOutDate[s.code]!
+                .difference(_svcInDate[s.code]!)
+                .inDays +
+            1;
+        if (s.code == 'S13') return '${_svcQty[s.code] ?? 1} bags × $days days';
+        return '$days Days';
+      case ServiceInputType.evCharger:
+        return '${_svcKwh[s.code]?.toStringAsFixed(1)} kWh';
+      case ServiceInputType.deadWeight:
+        final days = _svcOutDate[s.code]!
+                .difference(_svcInDate[s.code]!)
+                .inDays +
+            1;
+        return '${_svcTons[s.code]}T × $days days';
+    }
+  }
 
   /// Refresh the Excel backup as soon as an entry is saved.
   ///
@@ -865,7 +994,15 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   }
 
   Future<void> _saveServices() async {
-    if (_selectedServices.isEmpty) { _snack('Select at least one service', error: true); return; }
+    // Checked before the empty test: a part-typed charge with nothing else on
+    // the tab would otherwise report "select at least one service", which is
+    // not what is wrong with it.
+    if (_hasUnfinishedCustomCharge) {
+      _snack('Finish the custom charge — it needs a name, a quantity and a rate',
+          error: true);
+      return;
+    }
+    if (_selectedLineCount == 0) { _snack('Select at least one service', error: true); return; }
     setState(() => _savingSvc = true);
     try {
       final user = EngineerAuthService.instance.currentUser;
@@ -951,6 +1088,21 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           'notes':        notes,
         };
       }).toList();
+      // Hand-typed charges go in as ordinary service lines. `quantity` carries
+      // the full billable amount exactly as above, because the database is
+      // what multiplies -- the sand bag rule applies to these too.
+      //
+      // The note is stamped "Custom charge" so a reconciliation can tell a
+      // typed line from a rate-card one without guessing from the name.
+      svcRows.addAll(_readyCustomCharges.map((c) => {
+            'session_id':   sessionId,
+            'service_name': c.name,
+            'quantity':     c.qty,
+            'rate':         c.rate,
+            'notes':        c.note.isEmpty
+                ? 'Custom charge'
+                : 'Custom charge · ${c.note}',
+          }));
       // The container session is created BEFORE the lines that give it
       // meaning, so a failed insert leaves an empty MISC session behind. It
       // then counts as a session on History for ever, at zero cost, with
@@ -978,7 +1130,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
         }
         rethrow;
       }
-      _snack('${_selectedServices.length} services saved ✓ · ${_inr.format(_svcGrandTotal)}');
+      final savedCount = _selectedLineCount;
+      _snack('$savedCount ${savedCount == 1 ? 'line' : 'lines'} saved ✓ · ${_inr.format(_svcGrandTotal)}');
       SessionLogService.instance.changed();
       _loadRecentEntries();
       _backUpAfterEntry();
@@ -988,6 +1141,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
         for (final c in _kwhControllers.values)  c.clear();
         for (final c in _tonsControllers.values) c.clear();
         for (final c in _bagsControllers.values) c.clear();
+        for (final c in _customCharges) c.dispose();
+        _customCharges.clear();
       });
     } catch (e) {
       _snack('Failed: ${e.toString()}', error: true);
@@ -1354,8 +1509,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                     child: ListView.builder(
                       padding: const EdgeInsets.only(bottom: 40),
                       physics: const BouncingScrollPhysics(),
-                      itemCount: _services.length,
-                      itemBuilder: (_, i) => _buildServiceRow(_services[i]),
+                      itemCount: _serviceListCount,
+                      itemBuilder: (_, i) => _buildServiceListItem(i),
                     ),
                   ),
                 ],
@@ -1380,8 +1535,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               child: ListView.builder(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 120),
                 physics: const BouncingScrollPhysics(),
-                itemCount: _services.length,
-                itemBuilder: (_, i) => _buildServiceRow(_services[i]),
+                itemCount: _serviceListCount,
+                itemBuilder: (_, i) => _buildServiceListItem(i),
               ),
             ),
             _buildServicesSubmitButton(inCard: false),
@@ -1452,6 +1607,230 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             ServiceInputType.deadWeight=> _buildDeadWeightInput(s),
           },
         ]),
+      ),
+    );
+  }
+
+  // ── The services list: rate card, then custom charges, then "add" ─────────
+
+  int get _serviceListCount =>
+      _services.length + _customCharges.length + 1;
+
+  Widget _buildServiceListItem(int i) {
+    if (i < _services.length) return _buildServiceRow(_services[i]);
+    final ci = i - _services.length;
+    if (ci < _customCharges.length) return _buildCustomChargeRow(ci);
+    return _buildAddCustomChargeButton();
+  }
+
+  // ── Custom charge rows ────────────────────────────────────────────────────
+
+  /// Blue, so a typed charge is never mistaken at a glance for a rate-card
+  /// line. Orange is the card, green the EV charger, purple dead weight.
+  static const _customAccent = Color(0xFF38BDF8);
+
+  void _addCustomCharge() {
+    setState(() => _customCharges.add(_CustomCharge()));
+  }
+
+  void _removeCustomCharge(int index) {
+    final c = _customCharges.removeAt(index);
+    setState(() {});
+    // Disposed after the frame that takes its fields out of the tree. Doing it
+    // inline pulls the controller out from under a TextField that is still
+    // mounted for this build, which throws.
+    WidgetsBinding.instance.addPostFrameCallback((_) => c.dispose());
+  }
+
+  Widget _buildCustomChargeRow(int index) {
+    final c = _customCharges[index];
+    final complete = c.isComplete;
+    final started  = c.isStarted;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: complete
+              ? _customAccent.withAlpha(15)
+              : const Color(0xFF0A1025).withAlpha(180),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: complete
+                ? _customAccent.withAlpha(120)
+                : started
+                    ? const Color(0xFFFF9500).withAlpha(120)
+                    : Colors.white.withAlpha(10),
+            width: complete || started ? 1.5 : 1,
+          ),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.edit_note_rounded, size: 16, color: _customAccent),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text('Custom charge ${index + 1}',
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: complete ? Colors.white : Colors.white70)),
+            ),
+            if (complete)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF4CAF50).withAlpha(25),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFF4CAF50).withAlpha(60)),
+                ),
+                child: Text(_inr.format(c.total),
+                    style: GoogleFonts.spaceGrotesk(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: const Color(0xFF4CAF50))),
+              ),
+            const SizedBox(width: 6),
+            GestureDetector(
+              onTap: () => _removeCustomCharge(index),
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: Colors.white.withAlpha(10),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.white.withAlpha(20)),
+                ),
+                child: const Icon(Icons.delete_outline_rounded,
+                    size: 16, color: Colors.white54),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 12),
+          _customField(c.nameCtrl, 'What NATRAX call it',
+              hint: 'e.g. Bisleri Water 20L'),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+                child: _customField(c.qtyCtrl, 'Quantity', number: true)),
+            const SizedBox(width: 10),
+            Expanded(
+                child: _customField(c.rateCtrl, 'Rate each',
+                    number: true, prefix: '₹')),
+          ]),
+          const SizedBox(height: 10),
+          _customField(c.noteCtrl, 'Note (optional)',
+              hint: 'invoice number, dates, anything to find it by'),
+          if (started && !complete) ...[
+            const SizedBox(height: 10),
+            Row(children: [
+              const Icon(Icons.info_outline_rounded,
+                  size: 13, color: Color(0xFFFF9500)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Needs a name, a quantity and a rate before it can be saved',
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 10, color: const Color(0xFFFF9500)),
+                ),
+              ),
+            ]),
+          ],
+          if (complete) ...[
+            const SizedBox(height: 10),
+            Text(
+              '${_qtyText(c.qty)} × ₹${_qtyText(c.rate)} = ${_inr.format(c.total)}',
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 10, color: const Color(0xFF6B7490)),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _customField(TextEditingController ctrl, String label,
+      {bool number = false, String? prefix, String? hint}) {
+    return TextField(
+      controller: ctrl,
+      keyboardType:
+          number ? const TextInputType.numberWithOptions(decimal: true) : null,
+      style: GoogleFonts.spaceGrotesk(
+          fontSize: 13, color: const Color(0xFFdfe2f0)),
+      onChanged: (_) => setState(() {}),
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        prefixText: prefix,
+        prefixStyle: GoogleFonts.spaceGrotesk(
+            fontSize: 13, color: const Color(0xFFdfe2f0)),
+        labelStyle: GoogleFonts.spaceGrotesk(
+            color: const Color(0xFF6B7490), fontSize: 12),
+        hintStyle: GoogleFonts.spaceGrotesk(
+            color: const Color(0xFF4A5470), fontSize: 11),
+        filled: true,
+        fillColor: Colors.white.withAlpha(5),
+        isDense: true,
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.white.withAlpha(15))),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.white.withAlpha(15))),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: _customAccent, width: 1.5)),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      ),
+    );
+  }
+
+  Widget _buildAddCustomChargeButton() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: GestureDetector(
+        onTap: _addCustomCharge,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0A1025).withAlpha(120),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _customAccent.withAlpha(70)),
+          ),
+          child: Row(children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: _customAccent.withAlpha(30),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: _customAccent.withAlpha(80)),
+              ),
+              child: const Icon(Icons.add_rounded, size: 16, color: _customAccent),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Add a custom charge',
+                      style: GoogleFonts.spaceGrotesk(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: _customAccent)),
+                  const SizedBox(height: 2),
+                  Text('For anything NATRAX bill that is not on the list above',
+                      style: GoogleFonts.spaceGrotesk(
+                          fontSize: 10, color: const Color(0xFF6B7490))),
+                ],
+              ),
+            ),
+          ]),
+        ),
       ),
     );
   }
@@ -2891,7 +3270,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             )),
           )),
         ]),
-        if (showSelectedSummary && _selectedServices.isNotEmpty) ...[
+        if (showSelectedSummary && _selectedLineCount > 0) ...[
           const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(10),
@@ -2901,7 +3280,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               border: Border.all(color: const Color(0xFF4CAF50).withAlpha(60)),
             ),
             child: Row(children: [
-              Text('${_selectedServices.length} services selected',
+              Text('$_selectedLineCount ${_selectedLineCount == 1 ? 'line' : 'lines'} selected',
                   style: GoogleFonts.spaceGrotesk(color: const Color(0xFF4CAF50), fontSize: 11)),
               const Spacer(),
               Text(_inr.format(_svcGrandTotal),
@@ -2919,7 +3298,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     // Nil-rated — see the note on the single-entry receipt above.
     final gst = grandTotal * BillingBaseline.currentGstRate;
     final totalCost = grandTotal * (1 + BillingBaseline.currentGstRate);
-    final selected = _selectedServices;
+    final lines = _receiptLines;
 
     return _card(
       accentColor: const Color(0xFFFF9500),
@@ -2970,12 +3349,12 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           ),
           const SizedBox(height: 8),
           
-          if (selected.isEmpty) ...[
+          if (lines.isEmpty) ...[
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 24),
               child: Center(
                 child: Text(
-                  'No services selected.\nSelect items from the left list.',
+                  'No services selected.\nSelect items from the left list,\nor add a custom charge.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.spaceGrotesk(
                     fontSize: 11,
@@ -2989,35 +3368,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               constraints: const BoxConstraints(maxHeight: 180),
               child: ListView.builder(
                 shrinkWrap: true,
-                itemCount: selected.length,
+                itemCount: lines.length,
                 physics: const BouncingScrollPhysics(),
                 itemBuilder: (context, idx) {
-                  final s = selected[idx];
-                  final total = _calcServiceTotal(s);
-                  String qtyDesc = '';
-                  switch (s.inputType) {
-                    case ServiceInputType.perQty:
-                      qtyDesc = 'Qty: ${_svcQty[s.code]}';
-                      break;
-                    case ServiceInputType.perDay:
-                      final inD = _svcInDate[s.code]!;
-                      final outD = _svcOutDate[s.code]!;
-                      final days = outD.difference(inD).inDays + 1;
-                      qtyDesc = '$days Days';
-                      if (s.code == 'S13') {
-                        qtyDesc = '${_svcQty[s.code] ?? 1} bags × $days days';
-                      }
-                      break;
-                    case ServiceInputType.evCharger:
-                      qtyDesc = '${_svcKwh[s.code]?.toStringAsFixed(1)} kWh';
-                      break;
-                    case ServiceInputType.deadWeight:
-                      final inD = _svcInDate[s.code]!;
-                      final outD = _svcOutDate[s.code]!;
-                      final days = outD.difference(inD).inDays + 1;
-                      qtyDesc = '${_svcTons[s.code]}T × $days days';
-                      break;
-                  }
+                  final line = lines[idx];
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Row(
@@ -3028,13 +3382,39 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                s.name,
-                                style: GoogleFonts.spaceGrotesk(fontSize: 10, color: Colors.white70, fontWeight: FontWeight.w600),
-                                overflow: TextOverflow.ellipsis,
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      line.name,
+                                      style: GoogleFonts.spaceGrotesk(fontSize: 10, color: Colors.white70, fontWeight: FontWeight.w600),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  // Marks the line as hand-typed rather than
+                                  // off the rate card, matching the "Custom
+                                  // charge" stamp the note carries into the
+                                  // database.
+                                  if (line.custom) ...[
+                                    const SizedBox(width: 5),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: _customAccent.withAlpha(30),
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: _customAccent.withAlpha(70)),
+                                      ),
+                                      child: Text(
+                                        'CUSTOM',
+                                        style: GoogleFonts.spaceGrotesk(fontSize: 7, fontWeight: FontWeight.w800, color: _customAccent),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                               Text(
-                                qtyDesc,
+                                line.qtyDesc,
                                 style: GoogleFonts.spaceGrotesk(fontSize: 9, color: const Color(0xFF6B7490)),
                               ),
                             ],
@@ -3042,7 +3422,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          _inr.format(total),
+                          _inr.format(line.total),
                           style: GoogleFonts.spaceGrotesk(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w700),
                         ),
                       ],
@@ -3134,10 +3514,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   }
 
   Widget _buildServicesSubmitButton({bool inCard = false}) {
+    // A half-typed custom charge blocks the save. Said on the button rather
+    // than only in a snack after the press, so the reason is on screen while
+    // the row that needs finishing is still in front of them.
+    final blocked = _hasUnfinishedCustomCharge;
+    final nothingToSave = _selectedLineCount == 0;
     final btn = ElevatedButton.icon(
-      onPressed: (_savingSvc || _selectedServices.isEmpty) ? null : _saveServices,
+      onPressed:
+          (_savingSvc || blocked || nothingToSave) ? null : _saveServices,
       style: ElevatedButton.styleFrom(
-        backgroundColor: _selectedServices.isEmpty
+        backgroundColor: (blocked || nothingToSave)
             ? Colors.white.withAlpha(15) : const Color(0xFFFF9500),
         foregroundColor: Colors.black,
         padding: const EdgeInsets.symmetric(vertical: 16),
@@ -3151,9 +3537,11 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       label: Text(
         _savingSvc
             ? 'Saving...'
-            : _selectedServices.isEmpty
-                ? 'Select services above'
-                : 'Save ${_selectedServices.length} Service${_selectedServices.length == 1 ? '' : 's'} · ${_inr.format(_svcGrandTotal)}',
+            : blocked
+                ? 'Finish the custom charge'
+                : nothingToSave
+                    ? 'Select services above'
+                    : 'Save $_selectedLineCount Line${_selectedLineCount == 1 ? '' : 's'} · ${_inr.format(_svcGrandTotal)}',
         style: GoogleFonts.spaceGrotesk(fontSize: 13, fontWeight: FontWeight.w800),
       ),
     );
