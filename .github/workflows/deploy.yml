@@ -212,6 +212,14 @@ jobs:
           projectId: sightlinevalidation
 
   build-apk:
+    # Manual only. Mobile is parked (Dec 2026), and this job had been failing
+    # on every push to main for weeks -- which turned the whole run red and
+    # hid the fact that `build`, `deploy` and `deploy-firebase` were all
+    # succeeding. A deploy that always looks broken is a deploy nobody checks.
+    #
+    # Kept rather than deleted: `workflow_dispatch` still builds an APK on
+    # demand, so picking mobile back up is one click, not a revert.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
