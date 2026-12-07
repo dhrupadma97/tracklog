@@ -83,6 +83,69 @@ void main() {
     });
   });
 
+  group('a cost somebody typed', () {
+    const typed = 'Manual entry — cost typed in (card ₹15000/hr) — T7 Curve';
+
+    test('is left alone instead of being restated from the rate card', () {
+      final priced = DayEntriesService.priceDay([
+        _run('a', 'T7', '08:00', 180, cost: 115798, notes: typed),
+      ]);
+      expect(priced.containsKey('a'), isFalse);
+    });
+
+    test('takes the rest of its own code with it', () {
+      // Half a code's day priced by hand and half by the card would add up
+      // to neither, so the whole code stands down.
+      final priced = DayEntriesService.priceDay([
+        _run('a', 'T7', '08:00', 180, cost: 115798, notes: typed),
+        _run('b', 'T7', '14:00', 60),
+      ]);
+      expect(priced.containsKey('a'), isFalse);
+      expect(priced.containsKey('b'), isFalse);
+    });
+
+    test('still counts towards the floor its sibling surface shares', () {
+      // The regression this guards: drop a typed T3 Wet run out of the day
+      // and T3 Dry stops seeing wet's hour, so it pays the two-hour floor a
+      // second time — exactly the double-billing INV/26-27/205 settled.
+      final priced = DayEntriesService.priceDay([
+        _run('w', 'T3W', '09:00', 30, cost: 99000,
+            notes: 'Manual entry — cost typed in (card ₹63000/hr)'),
+        _run('d', 'T3D', '11:00', 20),
+      ]);
+      expect(priced.containsKey('w'), isFalse);
+      expect(priced['d'], NatraxRateCard.rateFor('T3D'));
+    });
+
+    test('is recognised wherever it sits in the note', () {
+      expect(DayEntriesService.costWasTyped(typed), isTrue);
+      expect(DayEntriesService.costWasTyped('Manual entry — brake test'), isFalse);
+      expect(DayEntriesService.costWasTyped(null), isFalse);
+    });
+
+    test('is hidden from the comment box', () {
+      expect(DayEntriesService.commentOf(typed), 'T7 Curve');
+      expect(
+          DayEntriesService.commentOf('Manual entry — cost typed in (card ₹15000/hr)'),
+          '');
+    });
+
+    test('survives an edit to the comment', () {
+      // Losing the marker here would let the very next reprice overwrite the
+      // typed cost — the bug the marker exists to stop.
+      final after = DayEntriesService.notesWith(typed, 'T7 Curve, second run');
+      expect(DayEntriesService.costWasTyped(after), isTrue);
+      expect(DayEntriesService.commentOf(after), 'T7 Curve, second run');
+      expect(after.startsWith(DayEntriesService.manualPrefix), isTrue);
+    });
+
+    test('survives the comment being cleared', () {
+      final after = DayEntriesService.notesWith(typed, '');
+      expect(DayEntriesService.costWasTyped(after), isTrue);
+      expect(DayEntriesService.commentOf(after), '');
+    });
+  });
+
   test('clock times wrap past midnight', () {
     final e = _run('a', 'T16', '23:30', 45);
     expect(e.timeLabel, '23:30–00:15');
