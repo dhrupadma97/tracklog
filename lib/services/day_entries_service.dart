@@ -84,8 +84,30 @@ class DayEntriesService {
   /// keep it, or the entry would vanish from the list it can be deleted from.
   static const manualPrefix = 'Manual entry';
 
-  /// The part of `notes` a person wrote, without Manual Entry's prefix.
-  static String commentOf(String? notes) {
+  /// Marks a row whose cost the engineer typed instead of taking the rate
+  /// card's figure — a charge NATRAX billed that the card does not carry.
+  ///
+  /// It lives in `notes` because `engineer_sessions` has no column for it and
+  /// adding one needs a migration nobody here can run. Everything that reads
+  /// or rewrites the note has to carry it through, which is why [commentOf]
+  /// hides it and [notesWith] puts it back.
+  static const typedCostMark = 'cost typed in';
+
+  /// True when this row's cost was typed, so the rate card must not restate it.
+  static bool costWasTyped(String? notes) =>
+      (notes ?? '').toLowerCase().contains(typedCostMark);
+
+  /// The whole typed-cost segment of a note, e.g.
+  /// `cost typed in (card ₹15000/hr)`, or null when the row has none.
+  static String? _typedSegment(String? notes) {
+    final rest = _afterPrefix(notes);
+    if (!rest.toLowerCase().startsWith(typedCostMark)) return null;
+    final cut = rest.indexOf(' — ');
+    return (cut < 0 ? rest : rest.substring(0, cut)).trim();
+  }
+
+  /// What follows `Manual entry` and its dash, or the note as it stands.
+  static String _afterPrefix(String? notes) {
     final n = (notes ?? '').trim();
     if (!n.startsWith(manualPrefix)) return n;
     var rest = n.substring(manualPrefix.length).trim();
@@ -95,13 +117,27 @@ class DayEntriesService {
     return rest;
   }
 
-  /// [comment] written back, keeping the prefix if the row had it.
+  /// The part of `notes` a person wrote, without Manual Entry's prefix or the
+  /// typed-cost marker — neither is a comment, and showing them in the edit
+  /// box invites someone to delete them.
+  static String commentOf(String? notes) {
+    var rest = _afterPrefix(notes);
+    if (rest.toLowerCase().startsWith(typedCostMark)) {
+      final cut = rest.indexOf(' — ');
+      rest = cut < 0 ? '' : rest.substring(cut + 3).trim();
+    }
+    return rest;
+  }
+
+  /// [comment] written back, keeping the prefix and the typed-cost marker if
+  /// the row had them. Dropping the marker here would let the next reprice
+  /// overwrite a hand-set cost — the exact bug this marker exists to stop.
   static String notesWith(String? oldNotes, String comment) {
     final c = comment.trim();
-    if ((oldNotes ?? '').trim().startsWith(manualPrefix)) {
-      return c.isEmpty ? manualPrefix : '$manualPrefix — $c';
-    }
-    return c;
+    if (!(oldNotes ?? '').trim().startsWith(manualPrefix)) return c;
+    final typed = _typedSegment(oldNotes);
+    final head = typed == null ? manualPrefix : '$manualPrefix — $typed';
+    return c.isEmpty ? head : '$head — $c';
   }
 
   /// What each run of one programme's day costs, by id.
@@ -125,8 +161,23 @@ class DayEntriesService {
     };
     final hours = NatraxRateCard.billableForDay(standardMinutes);
 
+    // Codes whose day holds a cost somebody typed. A typed figure is a
+    // statement about what NATRAX actually billed; this function only knows
+    // the rate card, so it has no standing to restate any part of that code's
+    // day and leaves the lot alone.
+    //
+    // Their minutes stay in [standardMinutes] above on purpose. Dropping them
+    // would shrink the day the OTHER surface rounds against — a typed T3 Wet
+    // run would make T3 Dry pay the two-hour floor a second time, which is
+    // the double-billing INV/26-27/205 settled.
+    final typedCodes = <String>{
+      for (final r in runs)
+        if (costWasTyped(r.notes)) r.code,
+    };
+
     final out = <String, double>{};
     byCode.forEach((code, list) {
+      if (typedCodes.contains(code)) return;
       final mins = list.fold<int>(0, (s, r) => s + r.minutes);
       final money = NatraxRateCard.isExclusive(code)
           ? NatraxRateCard.exclusiveCost(code, mins / 60.0)
@@ -259,7 +310,10 @@ class DayEntriesService {
       'duration_minutes': minutes,
       'project_name': project,
       'notes': notesWith(e.notes, comment),
-      if (rate > 0) 'hourly_rate': rate,
+      // A typed row's rate was derived from the typed total so the two agree
+      // on the invoice. Putting the card rate back would leave the row saying
+      // 3 h at one price and a total at another.
+      if (rate > 0 && !costWasTyped(e.notes)) 'hourly_rate': rate,
     }).eq('id', e.id);
 
     // The edited row still carries its old cost when these read the day, so

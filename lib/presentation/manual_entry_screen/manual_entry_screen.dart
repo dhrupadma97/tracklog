@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/app_export.dart';
 import '../../services/billing_baseline.dart';
+import '../../services/day_entries_service.dart';
 import '../../services/engineer_auth_service.dart';
 import '../../services/excel_backup_downloader.dart';
 import '../../services/offline_queue_service.dart';
@@ -112,6 +113,22 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   final _hrsCtrl    = TextEditingController();
   final _minsCtrl   = TextEditingController();
   final _costCtrl   = TextEditingController();
+
+  /// True once the engineer has typed into the cost box themselves.
+  ///
+  /// Without this the box is write-only from the app's side: [_recalcCost]
+  /// assigns to it unconditionally, so a typed figure lasted only until the
+  /// next recalculation — a keystroke in Hours, a time pick, a change of
+  /// track or date, or, worst of all, the same-day lookup landing from the
+  /// server a second later with nobody touching the screen. A charge NATRAX
+  /// billed outside the rate card (T7 Curve, a one-off trial) therefore
+  /// sometimes saved and sometimes silently reverted to the computed price.
+  ///
+  /// Set from the field's `onChanged`, which only fires for real keystrokes —
+  /// assigning to a TextEditingController does not trigger it, so the app
+  /// cannot mistake its own writes for the engineer's.
+  bool _costEdited = false;
+
   String _trackCode = 'T3W';
   String _trackName = 'T3 Wet Braking Track';
   DateTime _date    = DateTime.now();
@@ -636,6 +653,11 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   ///
   /// This ensures the minimum is only charged once per track per day.
   void _recalcCost() {
+    // A typed cost belongs to the engineer, not to this function. Bail out
+    // before touching the box, including the clear below — losing a typed
+    // figure because the duration was briefly empty is the same bug.
+    if (_costEdited) return;
+
     // Every run on the entry, priced together as one addition to the day.
     final entryMins = _entryMins;
     if (entryMins <= 0) { _costCtrl.text = ''; return; }
@@ -776,6 +798,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     final computed = _runCosts();
     final computedTotal = computed.fold<double>(0, (a, b) => a + b);
     final entered = double.tryParse(_costCtrl.text.replaceAll(',', '')) ?? computedTotal;
+    // Typed AND different. Typing the card's own figure back in changes no
+    // money, so marking that row would only stop future repricing for nothing.
+    final costTyped = _costEdited && (entered - computedTotal).abs() >= 0.5;
     final costs = <double>[
       for (var i = 0; i < computed.length; i++)
         (entered - computedTotal).abs() < 0.5
@@ -790,7 +815,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       if (user == null) throw Exception('Not signed in');
       final track     = _tracks.firstWhere((t) => t['code'] == _trackCode);
       final starts = [_start, for (final r in _moreRuns) r.start];
-      final note = 'Manual entry${_notesCtrl.text.isNotEmpty ? ' — ${_notesCtrl.text}' : ''}';
+      final cardRate = track['rate'] as double;
+      // The marker has to sit between the prefix and the comment: Manual
+      // Entry finds its own rows by `notes ILIKE 'Manual entry%'`, and
+      // DayEntriesService.commentOf/notesWith hide and restore this segment.
+      final typedMark = costTyped
+          ? ' — ${DayEntriesService.typedCostMark} '
+              '(card ₹${cardRate.toStringAsFixed(0)}/hr)'
+          : '';
+      final note = 'Manual entry$typedMark'
+          '${_notesCtrl.text.isNotEmpty ? ' — ${_notesCtrl.text}' : ''}';
       final payloads = <Map<String, dynamic>>[
         for (var i = 0; i < runMins.length; i++)
           () {
@@ -807,7 +841,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               'started_at':     startedAt.toIso8601String(),
               'ended_at':       startedAt.add(Duration(minutes: runMins[i])).toIso8601String(),
               'duration_minutes': runMins[i],
-              'hourly_rate':    (track['rate'] as double),
+              // A typed total gets the rate that reproduces it from this run's
+              // own duration, so the row is consistent with itself. The card
+              // rate is kept in the note instead. Otherwise the Excel backup
+              // and the month export print 3 h at ₹15,000 beside a total of
+              // ₹1,15,798, and whoever checks it against the invoice calls it
+              // an error. runMins[i] > 0 is enforced above.
+              'hourly_rate': costTyped
+                  ? double.parse(
+                      (costs[i] / (runMins[i] / 60.0)).toStringAsFixed(2))
+                  : cardRate,
               'total_cost':     double.parse(costs[i].toStringAsFixed(2)),
               'project_name':   _trackProject,
               'notes': note,
@@ -846,6 +889,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   void _resetTrackForm() {
     _notesCtrl.clear(); _hrsCtrl.clear(); _minsCtrl.clear(); _costCtrl.clear();
     setState(() {
+      // The next entry starts on the rate card again. Carrying the flag over
+      // would freeze the cost box at the figure the last entry happened to
+      // leave in it.
+      _costEdited = false;
       _moreRuns.clear();
       _trackCode = 'T3W'; _trackName = 'T3 Wet Braking Track';
       _date = DateTime.now(); _status = 'completed';
@@ -1401,6 +1448,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   // ── Track Session tab ─────────────────────────────────────────────────────
 
   double get _trackBaseCost => double.tryParse(_costCtrl.text.replaceAll(',', '')) ?? 0.0;
+
+  /// What the rate card makes of this entry, ignoring anything typed.
+  double get _computedTrackCost =>
+      _runCosts().fold<double>(0, (a, b) => a + b);
+
+  /// Hand the cost box back to the rate card.
+  void _useCalculatedCost() {
+    setState(() => _costEdited = false);
+    _recalcCost();
+  }
 
   Widget _buildTrackTab(bool isWide) {
     if (isWide) {
@@ -2603,31 +2660,94 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                 style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: const Color(0xFF6B7490))),
           ),
         const SizedBox(height: 10),
-        TextFormField(
-          controller: _costCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          style: GoogleFonts.spaceGrotesk(fontSize: 14, fontWeight: FontWeight.w700,
-              color: const Color(0xFF4CAF50)),
-          decoration: InputDecoration(
-            labelText: _moreRuns.isEmpty
-                ? 'Total Cost (excl. GST)'
-                : 'Total Cost (excl. GST) — all ${_moreRuns.length + 1} runs',
-            prefixText: '₹ ',
-            prefixStyle: GoogleFonts.spaceGrotesk(
-                fontSize: 14, color: const Color(0xFF4CAF50), fontWeight: FontWeight.w700),
-            hintText: 'Auto-calculated',
-            filled: true, fillColor: Colors.white.withAlpha(5),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Color(0xFF4CAF50), width: 1.5)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-          ),
-          validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
-        ),
+        // Amber once typed: the figure is the engineer's, not NATRAX's rate
+        // card, and at reconciliation that difference is the whole point.
+        Builder(builder: (_) {
+          final c = _costEdited ? _typedCostAccent : const Color(0xFF4CAF50);
+          return TextFormField(
+            controller: _costCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            // Only a real keystroke reaches here; assigning to the controller
+            // in _recalcCost does not. That is what makes the flag trustworthy.
+            onChanged: (_) {
+              if (!_costEdited) setState(() => _costEdited = true);
+            },
+            style: GoogleFonts.spaceGrotesk(fontSize: 14, fontWeight: FontWeight.w700,
+                color: c),
+            decoration: InputDecoration(
+              labelText: _costEdited
+                  ? 'Total Cost — typed in, not the rate card'
+                  : (_moreRuns.isEmpty
+                      ? 'Total Cost (excl. GST)'
+                      : 'Total Cost (excl. GST) — all ${_moreRuns.length + 1} runs'),
+              labelStyle: _costEdited
+                  ? GoogleFonts.spaceGrotesk(fontSize: 12, color: c)
+                  : null,
+              prefixText: '₹ ',
+              prefixStyle: GoogleFonts.spaceGrotesk(
+                  fontSize: 14, color: c, fontWeight: FontWeight.w700),
+              hintText: 'Auto-calculated',
+              filled: true, fillColor: Colors.white.withAlpha(5),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: Colors.white.withAlpha(15))),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(
+                      color: _costEdited ? c.withAlpha(120) : Colors.white.withAlpha(15))),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: c, width: 1.5)),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            ),
+            validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
+          );
+        }),
+        if (_costEdited) _buildTypedCostNotice(),
       ]));
+  }
+
+  static const _typedCostAccent = Color(0xFFFFB547);
+
+  /// Says plainly that the number on screen is the engineer's, and offers the
+  /// rate card back in one tap. Shown only once the box has been typed in.
+  Widget _buildTypedCostNotice() {
+    final card = _computedTrackCost;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: _typedCostAccent.withAlpha(20),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: _typedCostAccent.withAlpha(70)),
+        ),
+        child: Row(children: [
+          const Icon(Icons.edit_note_rounded, color: _typedCostAccent, size: 15),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+                'Your figure — it will be saved as it stands and will not be '
+                'recalculated. $_trackCode on the rate card comes to '
+                '${_inr.format(card)}.',
+                style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10, height: 1.4, color: _typedCostAccent)),
+          ),
+          const SizedBox(width: 6),
+          TextButton(
+            onPressed: _useCalculatedCost,
+            style: TextButton.styleFrom(
+              foregroundColor: _typedCostAccent,
+              minimumSize: const Size(0, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              side: BorderSide(color: _typedCostAccent.withAlpha(110)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text('Use rate card',
+                style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10.5, fontWeight: FontWeight.w700)),
+          ),
+        ]),
+      ),
+    );
   }
 
   Widget _buildStatusNotesCard() {
@@ -2982,11 +3102,17 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           ],
 
           const SizedBox(height: 8),
+          // With a typed total the card rate is no longer what this session
+          // works out at, and showing it alone makes the receipt contradict
+          // its own subtotal. Both are shown, each labelled.
           _receiptRow(
-              'Hourly Rate',
+              _costEdited ? 'Rate (your figure)' : 'Hourly Rate',
               _venue.ratesPending
                   ? '— not recorded'
-                  : '₹${rate.toStringAsFixed(0)}/hr'),
+                  : (_costEdited && entryMins > 0
+                      ? '₹${(baseCost / (entryMins / 60.0)).toStringAsFixed(0)}/hr'
+                        '  ·  card ₹${rate.toStringAsFixed(0)}'
+                      : '₹${rate.toStringAsFixed(0)}/hr')),
 
           // A venue with no rate card would otherwise price every session at
           // zero, which reads as billed rather than unpriced.
