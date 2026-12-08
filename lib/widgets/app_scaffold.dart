@@ -166,15 +166,21 @@ class _WideScaffoldState extends State<_WideScaffold> {
       ));
     }
 
-    // 7. Instruments
+    // 7. Updates, then Instruments
     //
-    // Updates (branch 7) and Trends (branch 8) are hidden from the web rail
-    // for now. Only the nav entries are gone: both routes still exist and both
-    // screens still build, so restoring them is putting these two _NavItems
-    // back — deleting the screens would make that a rewrite instead.
-    // Mobile still lists them; see app_navigation.dart.
+    // Updates (branch 7) is back on the web rail (7 Dec 2026): it now carries
+    // the NATRAX mail log and each utilisation sheet's reconciliation, next
+    // to the project posts. Trends (branch 8) stays hidden from the web rail;
+    // its route still exists and the screen still builds, so restoring it is
+    // putting its _NavItem back. Mobile lists both; see app_navigation.dart.
     if (kIsWeb) {
       items.addAll([
+        const _NavItem(
+          icon: Icons.campaign_outlined,
+          activeIcon: Icons.campaign,
+          label: 'Updates',
+          branch: 7,
+        ),
         const _NavItem(
           icon: Icons.precision_manufacturing_outlined,
           activeIcon: Icons.precision_manufacturing,

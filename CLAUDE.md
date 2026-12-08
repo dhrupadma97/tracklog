@@ -15,11 +15,12 @@
 - Admin tab is shown ONLY to `userRole == 'manager'` (fixed from inverted bug)
 - Web sidebar (`app_scaffold.dart`) and mobile bottom nav (`app_navigation.dart`)
   are two separate lists and drift apart easily — add a tab to both. Web shows:
-  Projects, Analyser, Manual Entry, Settings, Admin (if manager), Instruments,
-  Test Cases, PO Tracker, Muster, Reconcile. No Session, Gates, Tracks or
-  History tabs on web — Tracks (12 Nov 2026) and History (13 Nov 2026) were
-  hidden on request; their routes and the mobile tabs remain. The rail
-  scrolls, so a long list is never cut off.
+  Projects, Analyser, Manual Entry, Settings, Admin (if manager), Updates,
+  Instruments, Test Cases, PO Tracker, Muster, Reconcile. No Session, Gates,
+  Tracks, History or Trends tabs on web — Tracks (12 Nov 2026) and History
+  (13 Nov 2026) were hidden on request; their routes and the mobile tabs
+  remain. Updates came back to the web rail on 7 Dec 2026 for the NATRAX mail
+  log (below). The rail scrolls, so a long list is never cut off.
 - PO Tracker is split into Manpower POs and Track & Workshop POs, and carries
   the days used / left per manpower PO (moved from the Muster, 13 Nov 2026).
   The Muster is the day record only: manpower, workshop, dead weight, and
@@ -90,6 +91,35 @@ Only Mahindra EV PoC has a hardcoded `BillingBaseline`. Every other programme
 costs live from what is logged — sessions for track time, `session_additional_
 services` for other costs, the muster for manpower days. POs are a shared pool
 and are deliberately not project-scoped.
+
+## NATRAX mail automation (7 Dec 2026)
+Unattended, on the owner's PC, hourly via Task Scheduler. Nothing to click.
+- `tools/outlook/Get-NatraxMail.ps1` — classic Outlook over COM (the owner
+  uses NEW Outlook day to day, which has no COM; the script starts classic in
+  the background and `Logon()`s with the default profile, no prompt). Takes
+  every email whose sender is `@natrax.in` from Inbox + subfolders and saves
+  `mail.json`, `mail.msg` and attachments to `GYProjects\NATRAX Inbox\` —
+  OUTSIDE the repo; never commit it.
+- `tool/natrax_ingest.dart` — pure Dart, reuses `NatraxUtilisationSheet`,
+  `NatraxReconciler`, `NatraxInvoiceParser`. A sheet is saved to
+  `recon_months` exactly like the Reconcile upload, then reconciled against
+  what the team entered; concerns = open lines NATRAX bill above us, lines
+  only on their sheet, overcharge vs their gate log, not-ours/unplaced
+  vehicles. Lines where NATRAX bill less are counted, not raised (standing
+  rule). A SETTLED month's sheet is never overwritten. Every email gets a
+  row in `natrax_mails`, shown on Updates → NATRAX Mail. Its Supabase
+  reads/writes mirror `ReconciliationService` (which needs supabase_flutter
+  and cannot be imported) — change both together.
+- `tools/outlook/Invoke-NatraxAutomation.ps1` — runs both, then emails the
+  owner (only) a report per sheet/invoice, and for concerns leaves a reply to
+  NATRAX in Outlook **Drafts**. It never sends to NATRAX by itself.
+- Sign-in: the owner's TrackLog login, DPAPI-encrypted by
+  `Set-TrackLogLogin.ps1` in `%LOCALAPPDATA%\TrackLog`. Never in the repo.
+- `Register-NatraxTask.ps1` creates the scheduled task.
+- Invoices are read and reported ("already recorded" / "NOT yet recorded")
+  but not yet auto-recorded: `natrax_invoices.project_name` is NOT NULL and a
+  NATRAX invoice spans programmes, so which project to file it under is
+  still the owner's call.
 
 ## Supabase Edge Functions needed
 - `send-report-email` — must accept: `recipientEmail`, `recipientName`, `ccEmails[]`, `subject`, `htmlBody`, `reportType`
