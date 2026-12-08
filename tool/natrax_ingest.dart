@@ -119,6 +119,11 @@ Future<_Result> _processMail(Directory dir, Map<String, dynamic> mail) async {
   final subject = (mail['subject'] as String?) ?? '';
   final attachments = ((mail['attachments'] as List?) ?? const [])
       .cast<Map<String, dynamic>>();
+  // Mail the owner SENT to NATRAX (Sent Items, 8 Dec 2026) is logged so the
+  // conversation reads both ways, but its attachments are never read: a sheet
+  // sent back with our workshop days added would otherwise be saved over
+  // NATRAX's own sheet for that month.
+  final sent = (mail['direction'] as String?) == 'sent';
 
   var kind = 'general';
   var status = 'logged';
@@ -127,7 +132,7 @@ Future<_Result> _processMail(Directory dir, Map<String, dynamic> mail) async {
   final concerns = <Map<String, dynamic>>[];
   final html = StringBuffer();
 
-  for (final a in attachments) {
+  for (final a in sent ? const <Map<String, dynamic>>[] : attachments) {
     final name = (a['saved_as'] as String?) ?? (a['file_name'] as String? ?? '');
     final file = File('${dir.path}${Platform.pathSeparator}$name');
     if (!file.existsSync()) continue;

@@ -45,6 +45,19 @@ Task Scheduler (hourly, while signed in)        Register-NatraxTask.ps1
 - **Matching**: sender address ends in `@natrax.in` (subdomains too). Inbox
   and all subfolders. Internal (`EX`) senders are skipped before any Exchange
   lookup — that is what keeps a run to seconds.
+- **Folder sync**: background classic Outlook downloads the Inbox and little
+  else. Every scanned folder (and Sent Items) is flagged
+  `InAppFolderSyncObject = $true` and `SyncObjects.AppFolders.Start()` runs
+  before the scan. Before 8 Dec 2026 the rule-filled "NATRAX updates"
+  subfolder never came down on hourly runs — 7 NATRAX emails, the October
+  sheet and a bill among them, were missed. The offline cache holds
+  about two months, so nothing older than that can be collected.
+- **Your own emails**: Sent Items items with a `@natrax.in` address in To/CC
+  are saved too (`direction = 'sent'` in mail.json, folder prefix `SENT_`,
+  log prefix `SENT`; `-NoSent` turns it off). The ingest logs them as
+  `general` and never reads their attachments, so a sheet sent back to
+  NATRAX is never saved over theirs. The page tells them apart by the sender
+  domain (`NatraxMail.isSent`); `natrax_mails` has no direction column.
 - **Saved per email**: `<yyyy-MM>\<yyyyMMdd-HHmm>_<subject>\mail.json`,
   `mail.msg`, attachments; `.state.json` (EntryIDs) stops repeats;
   `processed.json` / `notified.json` mark the later stages done. Square
@@ -72,10 +85,13 @@ Invoices are read and reported, not filed into `natrax_invoices`:
 ## Debugging "an email didn't show up"
 
 1. `GYProjects\NATRAX Inbox\run.log` — did the collector see it? Sender
-   really `@natrax.in`? Older than `-DaysBack` (7)?
+   really `@natrax.in`? Older than `-DaysBack` (7)? In a folder outside the
+   Inbox (only Inbox + subfolders and Sent Items are scanned)?
 2. Its folder: `processed.json` present? `status` / `summary` say why.
 3. Updates → NATRAX Mail empty with "not set up yet" = migration
    `20261207090000_natrax_mails.sql` not run.
 4. `Get-ScheduledTask 'TrackLog NATRAX mail' | Get-ScheduledTaskInfo` —
    LastTaskResult 0? 4 = no login stored, 2/3 = Outlook would not start or
-   connect.
+   connect. 2 with `0x80080005` in run.log = another script held classic
+   Outlook open at that moment (seen 8 Dec 2026, 14:00); the next run
+   recovers on its own.

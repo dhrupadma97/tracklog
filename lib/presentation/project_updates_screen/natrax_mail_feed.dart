@@ -84,6 +84,16 @@ class NatraxMail {
   bool get hasConcerns => status == 'concerns';
   String get sender => fromName.trim().isEmpty ? fromEmail : fromName.trim();
 
+  static final _natrax = RegExp(r'@([a-z0-9-]+\.)*natrax\.in$', caseSensitive: false);
+
+  /// One of ours to NATRAX, from Sent Items (8 Dec 2026). The table has no
+  /// direction column: every row is NATRAX mail, so a sender who is not
+  /// @natrax.in is us.
+  bool get isSent => fromEmail.trim().isNotEmpty && !_natrax.hasMatch(fromEmail.trim());
+
+  /// "You" for our own emails, the sender's name otherwise.
+  String get who => isSent ? 'You' : sender;
+
   /// Replies and forwards only add [EXT] / RE: / FW: in front, so the bare
   /// subject is what ties a conversation together.
   String get threadKey => NatraxText.cleanSubject(subject).toLowerCase();
@@ -289,9 +299,11 @@ class NatraxThread {
     final seen = <String>{};
     return [
       for (final m in mails)
-        if (seen.add(m.sender.toLowerCase())) m.sender,
+        if (seen.add(m.who.toLowerCase())) m.who,
     ];
   }
+
+  bool get hasSent => mails.any((m) => m.isSent);
 
   static List<NatraxThread> group(Iterable<NatraxMail> mails) {
     final sorted = [...mails]
@@ -353,6 +365,273 @@ class NatraxAttention {
     }
     return NatraxAttention._(concerns, unrecorded, docs.length);
   }
+}
+
+// ─── Comments ─────────────────────────────────────────────────────────────────
+
+/// A comment on one item in "Needs your attention" (8 Dec 2026).
+///
+/// Saved as an ordinary month note on Reconcile — recon_notes, kind 'note' —
+/// with the item's label in brackets in front:
+///   "[Some vehicle — not ours] Asked NATRAX to take it off the bill"
+/// so it reads in that month's notes on Reconcile too, and nothing new had to
+/// be set up in the database. Append-only, like every Reconcile note.
+class NatraxComment {
+  final String id;
+  final String month;
+  final String label;
+  final String text;
+  final String? by;
+  final DateTime at;
+
+  const NatraxComment({
+    required this.id,
+    required this.month,
+    required this.label,
+    required this.text,
+    required this.by,
+    required this.at,
+  });
+
+  String get key => '$month|$label';
+
+  static final _tagged = RegExp(r'^\[([^\]\n]+)\]\s+([\s\S]+)$');
+
+  /// Null for a note that is not tied to an item (a plain Reconcile note).
+  static NatraxComment? tryParse(Map<String, dynamic> r) {
+    final m = _tagged.firstMatch(('${r['note'] ?? ''}').trim());
+    if (m == null) return null;
+    return NatraxComment(
+      id: '${r['id']}',
+      month: '${r['month']}',
+      label: m[1]!.trim(),
+      text: m[2]!.trim(),
+      by: r['created_by'] as String?,
+      at: DateTime.tryParse('${r['created_at']}')?.toLocal() ?? DateTime.now(),
+    );
+  }
+}
+
+/// Where one item's comments live: a month's notes, under a label.
+class CommentTarget {
+  final String month; // yyyy-MM
+  final String label;
+  const CommentTarget(this.month, this.label);
+
+  String get key => '$month|$label';
+  String tag(String text) => '[$label] ${text.trim()}';
+
+  String get monthName {
+    final d = DateTime.tryParse('$month-01');
+    return d == null ? month : DateFormat('MMMM yyyy').format(d);
+  }
+
+  static String _monthOf(DateTime d) => DateFormat('yyyy-MM').format(d);
+
+  /// A concern: its own title, filed under the month of the sheet.
+  static CommentTarget? forConcern(NatraxConcern c) {
+    final title = '${c.concern['title'] ?? ''}'.replaceAll(RegExp(r'[\[\]\n]'), '').trim();
+    if (title.isEmpty) return null;
+    return CommentTarget(c.mail.month ?? _monthOf(c.mail.receivedAt), title);
+  }
+
+  /// An invoice or credit note: by its number, so the comment follows the
+  /// document even if NATRAX send it again.
+  static CommentTarget? forDoc(String line, NatraxMail m) {
+    final inv = RegExp(r'INV/[\w-]+/\d+').firstMatch(line)?[0];
+    if (inv == null) return null;
+    final label =
+        line.startsWith('Credit note') ? 'Credit note on $inv' : 'Invoice $inv';
+    return CommentTarget(m.month ?? _monthOf(m.receivedAt), label);
+  }
+}
+
+class NatraxCommentService {
+  NatraxCommentService._();
+  static final instance = NatraxCommentService._();
+
+  /// Every item comment in [months], keyed by [CommentTarget.key], oldest
+  /// first. Empty on any error: comments are extra, never a reason to fail
+  /// the page.
+  Future<Map<String, List<NatraxComment>>> forMonths(Set<String> months) async {
+    if (months.isEmpty) return const {};
+    try {
+      final rows = await SupabaseService.instance.client
+          .from('recon_notes')
+          .select('id, month, note, created_at, created_by')
+          .inFilter('month', months.toList())
+          .eq('kind', 'note')
+          .order('created_at');
+      final out = <String, List<NatraxComment>>{};
+      for (final r in (rows as List).cast<Map<String, dynamic>>()) {
+        final c = NatraxComment.tryParse(r);
+        if (c != null) out.putIfAbsent(c.key, () => []).add(c);
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Same insert as the Reconcile tab's own "Add" (ReconciliationService.
+  /// addNote), so author and kind match notes written there.
+  Future<void> add(CommentTarget t, String text) async {
+    if (text.trim().isEmpty) return;
+    final u = SupabaseService.instance.client.auth.currentUser;
+    await SupabaseService.instance.client.from('recon_notes').insert({
+      'month': t.month,
+      'note': t.tag(text),
+      'kind': 'note',
+      'created_by': u?.email ?? u?.id,
+    });
+  }
+
+  /// Every month a comment could be filed under for these mails.
+  static Set<String> monthsFor(Iterable<NatraxMail> mails) => {
+        for (final m in mails) m.month ?? DateFormat('yyyy-MM').format(m.receivedAt),
+      };
+}
+
+typedef NatraxMention = ({NatraxMail mail, String text});
+
+/// What you already said about an item in your own emails to NATRAX: the
+/// sentences of your sent mail that name it. A plain text match, so it is
+/// shown as "mentioned in your email", never as an answer.
+class NatraxMentions {
+  NatraxMentions._();
+
+  static const _months = [
+    'jan', 'feb', 'mar', 'apr', 'may', 'jun',
+    'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+  ];
+  static const _monthNames = [
+    'january', 'february', 'march', 'april', 'may', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december',
+  ];
+
+  /// "8 Sep", "8th Sept", "08-Sep", "08/09", "8.9.2026".
+  static String _datePattern(DateTime d) {
+    final mon = _months[d.month - 1];
+    final long = _monthNames[d.month - 1];
+    final sept = d.month == 9 ? '|sept' : '';
+    return r'\b0?' '${d.day}' r'(?:st|nd|rd|th)?[\s\-./]*(?:' '$long|$mon$sept|0?${d.month}' r')\b';
+  }
+
+  /// A concern: a vehicle billed that is not ours by its name or booking
+  /// number; a track or service line by its date.
+  static RegExp? forConcern(Map<String, dynamic> c) {
+    final parts = <String>[];
+    final kind = '${c['stance'] ?? c['kind'] ?? ''}';
+    if (kind == 'notOurs') {
+      final name = '${c['title'] ?? ''}'.split(' — ').first.trim();
+      if (name.length >= 3) parts.add(r'\b' '${RegExp.escape(name)}' r'\b');
+      for (final m in RegExp(r'\d{4,}').allMatches('${c['subtitle'] ?? ''}')) {
+        final n = m[0]!.replaceFirst(RegExp(r'^0+'), '');
+        if (n.length >= 3) parts.add(r'\b0*' '$n' r'\b');
+      }
+    } else {
+      final d = DateTime.tryParse('${c['date'] ?? ''}');
+      if (d != null) parts.add(_datePattern(d));
+    }
+    return parts.isEmpty ? null : RegExp(parts.join('|'), caseSensitive: false);
+  }
+
+  /// An invoice or credit note, by its number next to "invoice" / "bill" /
+  /// "INV" (a bare "123" would also hit rupee amounts).
+  static RegExp? forDoc(String line) {
+    final m = RegExp(r'INV/([\w-]+)/(\d+)').firstMatch(line);
+    if (m == null) return null;
+    final fy = RegExp.escape(m[1]!), no = m[2]!;
+    // find() matches one sentence at a time, so no full-stop guard here —
+    // "invoice no. 123" has to match.
+    final parts = [
+      r'INV\W*' '$fy' r'\W*' '$no' r'\b',
+      r'\b(?:invoice|inv|bill)\b[^\n]{0,25}?\b' '$no' r'\b',
+      if (line.startsWith('Credit note'))
+        r'\bcredit\b[^\n]{0,40}?\b' '$no' r'\b',
+    ];
+    return RegExp(parts.join('|'), caseSensitive: false);
+  }
+
+  /// Your sentences that match, newest email first; at most [max].
+  static List<NatraxMention> find(
+      Iterable<NatraxMail> mails, RegExp? pattern, {int max = 3}) {
+    if (pattern == null) return const [];
+    final sent = [for (final m in mails) if (m.isSent) m]
+      ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
+    final out = <NatraxMention>[];
+    for (final m in sent) {
+      final body = NatraxText.cleanBody(m.body);
+      for (final s in body.split(RegExp(r'(?<=[.!?])\s+|\n+'))) {
+        final t = s.trim();
+        if (t.isEmpty || !pattern.hasMatch(t)) continue;
+        out.add((mail: m, text: t.length > 260 ? '${t.substring(0, 257)}…' : t));
+        if (out.length >= max) return out;
+      }
+    }
+    return out;
+  }
+
+  /// Your replies in the conversation an item came from: each of your emails
+  /// in that thread sent after NATRAX first wrote in it (so "please share the
+  /// sheet" chasers before it don't count), oldest first. Real replies name a
+  /// bill or sheet in the subject, rarely by number in the body — on 8 Dec
+  /// 2026 [find] matched none of 26 sent emails, while the replies on the
+  /// bill in question held the whole objection.
+  static List<NatraxMention> replies(Iterable<NatraxMail> mails, NatraxMail source) {
+    final key = source.threadKey;
+    final thread = [for (final m in mails) if (m.threadKey == key) m];
+    final natrax = [for (final m in thread) if (!m.isSent) m.receivedAt]..sort();
+    if (natrax.isEmpty) return const [];
+    final out = [
+      for (final m in thread)
+        if (m.isSent && m.receivedAt.isAfter(natrax.first)) (mail: m, text: gist(m.body)),
+    ]
+      ..removeWhere((r) => r.text.isEmpty)
+      ..sort((a, b) => a.mail.receivedAt.compareTo(b.mail.receivedAt));
+    return out;
+  }
+
+  static final _signOff = RegExp(
+      r'^(?:(?:(?:best|kind|warm|with)\s+)?regards|thanks?(?:\s*(?:&|and)\s*regards)?'
+      r'|thank\s+you|cheers)[\s,.!]*$|^sent from\b',
+      caseSensitive: false);
+  static final _greeting = RegExp(
+      r'^(?:hi|hello|dear|respected|good\s+(?:morning|afternoon|evening))\b',
+      caseSensitive: false);
+
+  /// What you wrote, on one line: greeting, sign-off and everything after it
+  /// (signature), bullets and fragments such as table cells ("Track hours
+  /// (T9)", "12 Hrs") left out — a line stays if it has five words or
+  /// ends like a sentence. If nothing else is left, the short lines are kept
+  /// ("Not ours" is an answer).
+  static String gist(String body) {
+    final kept = <String>[], all = <String>[];
+    for (final raw in NatraxText.cleanBody(body).split('\n')) {
+      final l = raw.trim().replaceFirst(RegExp(r'^[*•·\-–]+\s*'), '');
+      if (_signOff.hasMatch(l)) break;
+      if (l.isEmpty || RegExp(r'^[_\-=*.\d\s]+$').hasMatch(l)) continue;
+      if (_greeting.hasMatch(l) && (l.length < 25 || RegExp(r'[,!:]\s*$').hasMatch(l))) continue;
+      all.add(l);
+      final words = l.split(RegExp(r'\s+')).length;
+      if (words >= 5 || (words >= 2 && RegExp(r'[.?!:]$').hasMatch(l))) kept.add(l);
+    }
+    return (kept.isNotEmpty ? kept : all).join(' ');
+  }
+}
+
+/// What the comment boxes need: the comments loaded, who "you" are, and how
+/// to save one. [onAdd] null = read-only (no box to write in).
+class NatraxComments {
+  final Map<String, List<NatraxComment>> byKey;
+  final String? me;
+  final Future<bool> Function(CommentTarget target, String text)? onAdd;
+
+  const NatraxComments({this.byKey = const {}, this.me, this.onAdd});
+
+  static const none = NatraxComments();
+
+  List<NatraxComment> of(CommentTarget t) => byKey[t.key] ?? const [];
 }
 
 // ─── Look ─────────────────────────────────────────────────────────────────────
@@ -419,7 +698,7 @@ Widget _money(String text, TextStyle base, {Color? money}) {
 
 // ─── The feed ─────────────────────────────────────────────────────────────────
 
-enum _Filter { all, concerns, invoices, sheets, other }
+enum _Filter { all, concerns, invoices, sheets, sent, other }
 
 extension _FilterX on _Filter {
   String get label => switch (this) {
@@ -427,6 +706,7 @@ extension _FilterX on _Filter {
         _Filter.concerns => 'Concerns',
         _Filter.invoices => 'Invoices',
         _Filter.sheets => 'Sheets',
+        _Filter.sent => 'Sent by you',
         _Filter.other => 'Other mail',
       };
   Color get color => switch (this) {
@@ -434,6 +714,7 @@ extension _FilterX on _Filter {
         _Filter.concerns => _C.red,
         _Filter.invoices => _C.blue,
         _Filter.sheets => _C.green,
+        _Filter.sent => const Color(0xFF7DD3FC),
         _Filter.other => _C.soft,
       };
   bool test(NatraxMail m) => switch (this) {
@@ -441,7 +722,8 @@ extension _FilterX on _Filter {
         _Filter.concerns => m.hasConcerns,
         _Filter.invoices => m.kind == 'invoice',
         _Filter.sheets => m.kind == 'utilisation',
-        _Filter.other => m.kind == 'general',
+        _Filter.sent => m.isSent,
+        _Filter.other => m.kind == 'general' && !m.isSent,
       };
 }
 
@@ -453,6 +735,7 @@ class NatraxMailFeed extends StatefulWidget {
   final bool loading;
   final bool tableMissing;
   final VoidCallback? onOpenReconcile;
+  final NatraxComments comments;
 
   const NatraxMailFeed({
     super.key,
@@ -460,6 +743,7 @@ class NatraxMailFeed extends StatefulWidget {
     this.loading = false,
     this.tableMissing = false,
     this.onOpenReconcile,
+    this.comments = NatraxComments.none,
   });
 
   @override
@@ -508,7 +792,11 @@ class _NatraxMailFeedState extends State<NatraxMailFeed> {
       if (!attention.isEmpty) ...[
         const SizedBox(height: 16),
         _AttentionPanel(
-            attention: attention, onOpenReconcile: widget.onOpenReconcile),
+          attention: attention,
+          onOpenReconcile: widget.onOpenReconcile,
+          mails: mails,
+          comments: widget.comments,
+        ),
       ],
       const SizedBox(height: 24),
       _toolbar(mails),
@@ -674,8 +962,13 @@ class _Overview extends StatelessWidget {
   Widget build(BuildContext context) {
     final sorted = [...mails]
       ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
-    final latest = sorted.first;
-    final senders = {for (final m in mails) m.fromEmail.toLowerCase()}.length;
+    // "Latest" means the latest word from NATRAX, not our own reply.
+    final latest = sorted.firstWhere((m) => !m.isSent, orElse: () => sorted.first);
+    final sent = mails.where((m) => m.isSent).length;
+    final senders = {
+      for (final m in mails)
+        if (!m.isSent) m.fromEmail.toLowerCase(),
+    }.length;
     final concerns = attention.concerns.length;
     final unrecorded = attention.unrecorded.length;
 
@@ -685,8 +978,10 @@ class _Overview extends StatelessWidget {
         color: _C.cyan,
         value: '${mails.length}',
         label: 'EMAILS LOGGED',
-        sub: 'since ${_dayMonth.format(sorted.last.receivedAt)} · '
-            '${_plural(senders, 'sender')}',
+        sub: sent > 0
+            ? '${mails.length - sent} from NATRAX · $sent from you'
+            : 'since ${_dayMonth.format(sorted.last.receivedAt)} · '
+                '${_plural(senders, 'sender')}',
       ),
       _StatTile(
         icon: concerns > 0 ? Icons.flag_rounded : Icons.verified_rounded,
@@ -712,8 +1007,8 @@ class _Overview extends StatelessWidget {
         icon: Icons.schedule_rounded,
         color: _C.purple,
         value: _dayMonth.format(latest.receivedAt),
-        label: 'LATEST EMAIL',
-        sub: latest.sender,
+        label: latest.isSent ? 'LATEST EMAIL' : 'LATEST FROM NATRAX',
+        sub: latest.who,
       ),
     ];
 
@@ -811,13 +1106,40 @@ class _StatTile extends StatelessWidget {
 class _AttentionPanel extends StatelessWidget {
   final NatraxAttention attention;
   final VoidCallback? onOpenReconcile;
-  const _AttentionPanel({required this.attention, this.onOpenReconcile});
+  final List<NatraxMail> mails; // for "in your email" lines
+  final NatraxComments comments;
+  const _AttentionPanel({
+    required this.attention,
+    this.onOpenReconcile,
+    required this.mails,
+    required this.comments,
+  });
 
   @override
   Widget build(BuildContext context) {
     final a = attention;
     final tone = a.concerns.isNotEmpty ? _C.red : _C.amber;
     final count = a.concerns.length + a.unrecorded.length;
+    // Your replies show once per conversation, under the item from its
+    // earliest email — the one they answered (a bill re-sent later in the
+    // thread does not take them).
+    final owner = <String, String>{};
+    final firstAt = <String, DateTime>{};
+    void claim(String item, NatraxMail m) {
+      final k = m.threadKey;
+      final at = firstAt[k];
+      if (at == null || m.receivedAt.isBefore(at)) {
+        firstAt[k] = m.receivedAt;
+        owner[k] = item;
+      }
+    }
+
+    for (final (i, c) in a.concerns.indexed) {
+      claim('c$i', c.mail);
+    }
+    for (final (i, d) in a.unrecorded.indexed) {
+      claim('d$i', d.mail);
+    }
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -881,16 +1203,30 @@ class _AttentionPanel extends StatelessWidget {
           ]);
         }),
         const SizedBox(height: 14),
-        for (final c in a.concerns)
+        for (final (i, c) in a.concerns.indexed)
           _ConcernTile(
             concern: c.concern,
             source: 'From ${_sheetMonth(c.mail)} · emailed '
                 '${_dayMonth.format(c.mail.receivedAt)} by ${c.mail.sender}',
+            footer: _notes(
+              CommentTarget.forConcern(c),
+              NatraxMentions.forConcern(c.concern),
+              c.mail,
+              'YOUR REPLIES ON ${_sheetMonth(c.mail).toUpperCase()}',
+              withReplies: owner[c.mail.threadKey] == 'c$i',
+            ),
           ),
-        for (final d in a.unrecorded)
+        for (final (i, d) in a.unrecorded.indexed)
           _DocLine(
             line: d.line,
             source: 'Emailed ${_dayMonth.format(d.mail.receivedAt)} by ${d.mail.sender}',
+            footer: _notes(
+              CommentTarget.forDoc(d.line, d.mail),
+              NatraxMentions.forDoc(d.line),
+              d.mail,
+              'YOUR REPLIES ON THIS BILL',
+              withReplies: owner[d.mail.threadKey] == 'd$i',
+            ),
           ),
         if (onOpenReconcile != null) ...[
           const SizedBox(height: 6),
@@ -917,13 +1253,274 @@ class _AttentionPanel extends StatelessWidget {
     final d = DateTime.tryParse('${m.month}-01');
     return d == null ? 'NATRAX\'s sheet' : 'the ${DateFormat('MMMM yyyy').format(d)} sheet';
   }
+
+  /// Your replies in the item's conversation (if this item carries them),
+  /// then any other sentence of yours naming the item.
+  Widget _notes(CommentTarget? target, RegExp? pattern, NatraxMail source,
+      String repliesLabel, {required bool withReplies}) {
+    final replies =
+        withReplies ? NatraxMentions.replies(mails, source) : const <NatraxMention>[];
+    final shown = {for (final r in replies) r.mail.id};
+    return _ItemNotes(
+      target: target,
+      replies: replies,
+      repliesLabel: repliesLabel,
+      mentions: [
+        for (final m in NatraxMentions.find(mails, pattern, max: 6))
+          if (!shown.contains(m.mail.id)) m,
+      ].take(3).toList(),
+      comments: comments,
+    );
+  }
+}
+
+/// Under one attention item: what your own emails already said about it,
+/// your comments, and a box to add one.
+class _ItemNotes extends StatefulWidget {
+  final CommentTarget? target;
+  final List<NatraxMention> replies; // your replies in this conversation
+  final String repliesLabel;
+  final List<NatraxMention> mentions; // other sentences of yours naming it
+  final NatraxComments comments;
+  const _ItemNotes({
+    required this.target,
+    this.replies = const [],
+    this.repliesLabel = 'YOUR REPLIES',
+    required this.mentions,
+    required this.comments,
+  });
+
+  @override
+  State<_ItemNotes> createState() => _ItemNotesState();
+}
+
+class _ItemNotesState extends State<_ItemNotes> {
+  final _ctrl = TextEditingController();
+  bool _writing = false;
+  bool _saving = false;
+  bool _full = false; // replies shown in full, not clipped to 3 lines
+
+  static const _clip = 3;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final t = widget.target;
+    final add = widget.comments.onAdd;
+    final text = _ctrl.text.trim();
+    if (t == null || add == null || text.isEmpty || _saving) return;
+    setState(() => _saving = true);
+    final ok = await add(t, text);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (ok) {
+        _ctrl.clear();
+        _writing = false;
+      }
+    });
+  }
+
+  Widget _row({
+    required IconData icon,
+    required Color color,
+    required String head,
+    required String text,
+    bool quote = false,
+    int? maxLines, // clipped with "…"; null = all of it, selectable
+  }) =>
+      Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+        decoration: BoxDecoration(
+          color: color.withAlpha(14),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: color.withAlpha(50)),
+        ),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 14, color: color),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(head, style: _t(10.5, w: FontWeight.w700, c: color)),
+              const SizedBox(height: 3),
+              Builder(builder: (_) {
+                final s = quote ? '“$text”' : text;
+                final style = _t(12.5, c: _C.text, h: 1.45).copyWith(
+                    fontStyle: quote ? FontStyle.italic : FontStyle.normal);
+                return maxLines == null
+                    ? SelectableText(s, style: style)
+                    : Text(s, style: style, maxLines: maxLines, overflow: TextOverflow.ellipsis);
+              }),
+            ]),
+          ),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.target;
+    final c = widget.comments;
+    final list = t == null ? const <NatraxComment>[] : c.of(t);
+    final canAdd = t != null && c.onAdd != null;
+    final replies = widget.replies;
+    if (replies.isEmpty && widget.mentions.isEmpty && list.isEmpty && !canAdd) {
+      return const SizedBox.shrink();
+    }
+    final me = c.me?.toLowerCase();
+    // Worth a toggle only if some reply is long enough to be clipped.
+    final clipped = replies.any((r) => r.text.length > 140);
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SizedBox(height: 10),
+      Container(height: 1, color: Colors.white.withAlpha(16)),
+      const SizedBox(height: 10),
+      if (replies.isNotEmpty) ...[
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text('${widget.repliesLabel} · ${replies.length}',
+              style: _t(10.5, w: FontWeight.w800, c: _C.cyan.withAlpha(200))),
+        ),
+        for (final r in replies)
+          _row(
+            icon: Icons.reply_rounded,
+            color: _C.cyan,
+            head: 'YOU · ${_dayMonth.format(r.mail.receivedAt)}',
+            text: r.text,
+            maxLines: _full ? null : _clip,
+          ),
+        if (clipped)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _full = !_full),
+              style: TextButton.styleFrom(
+                foregroundColor: _C.cyan,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: Icon(_full ? Icons.unfold_less_rounded : Icons.unfold_more_rounded, size: 16),
+              label: Text(_full ? 'Show less' : 'Show full replies',
+                  style: _t(12, w: FontWeight.w700, c: _C.cyan)),
+            ),
+          ),
+        if (clipped) const SizedBox(height: 4),
+      ],
+      for (final m in widget.mentions)
+        _row(
+          icon: Icons.outbox_rounded,
+          color: _C.cyan,
+          head: 'IN YOUR EMAIL · ${_dayMonth.format(m.mail.receivedAt)}',
+          text: m.text,
+          quote: true,
+        ),
+      for (final n in list)
+        _row(
+          icon: Icons.chat_bubble_outline_rounded,
+          color: _C.purple,
+          head: '${n.by == null ? 'COMMENT' : (n.by!.toLowerCase() == me ? 'YOU' : n.by!)}'
+              ' · ${DateFormat('d MMM, HH:mm').format(n.at)}',
+          text: n.text,
+        ),
+      if (canAdd && !_writing)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => setState(() => _writing = true),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFFD8B4FE),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: const Icon(Icons.add_comment_outlined, size: 16),
+            label: Text(list.isEmpty ? 'Add a comment' : 'Add another comment',
+                style: _t(12, w: FontWeight.w700, c: const Color(0xFFD8B4FE))),
+          ),
+        ),
+      if (canAdd && _writing) ...[
+        TextField(
+          controller: _ctrl,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 4,
+          keyboardType: TextInputType.text,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _save(),
+          style: _t(13),
+          cursorColor: _C.purple,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Your comment — e.g. "Asked NATRAX to take this off"',
+            hintStyle: _t(12.5, c: _C.muted),
+            filled: true,
+            fillColor: Colors.black.withAlpha(60),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: _C.purple.withAlpha(90)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: _C.purple),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton.icon(
+              onPressed: _saving ? null : _save,
+              style: FilledButton.styleFrom(
+                backgroundColor: _C.purple,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                minimumSize: Size.zero,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: _saving
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.check_rounded, size: 16),
+              label: Text('Save', style: _t(12.5, w: FontWeight.w700, c: Colors.white)),
+            ),
+            TextButton(
+              onPressed: _saving
+                  ? null
+                  : () => setState(() {
+                        _writing = false;
+                        _ctrl.clear();
+                      }),
+              child: Text('Cancel', style: _t(12.5, c: _C.soft)),
+            ),
+            Text('Also kept in the ${t.monthName} notes on Reconcile.',
+                style: _t(10.5, c: _C.muted)),
+          ],
+        ),
+      ],
+    ]);
+  }
 }
 
 /// One line NATRAX bill above us, with their figure against ours.
 class _ConcernTile extends StatelessWidget {
   final Map<String, dynamic> concern;
   final String? source;
-  const _ConcernTile({required this.concern, this.source});
+  final Widget? footer; // your emails and comments, on the attention panel
+  const _ConcernTile({required this.concern, this.source, this.footer});
 
   @override
   Widget build(BuildContext context) {
@@ -1022,6 +1619,8 @@ class _ConcernTile extends StatelessWidget {
             child: Text(source!, style: _t(10.5, c: _C.muted)),
           ),
         ],
+        if (footer != null)
+          Padding(padding: const EdgeInsets.only(left: 28), child: footer!),
       ]),
     );
   }
@@ -1032,7 +1631,8 @@ class _ConcernTile extends StatelessWidget {
 class _DocLine extends StatelessWidget {
   final String line;
   final String? source;
-  const _DocLine({required this.line, this.source});
+  final Widget? footer; // your emails and comments, on the attention panel
+  const _DocLine({required this.line, this.source, this.footer});
 
   @override
   Widget build(BuildContext context) {
@@ -1062,21 +1662,25 @@ class _DocLine extends StatelessWidget {
           color: color,
           icon: held ? Icons.check_rounded : Icons.close_rounded,
         );
-        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(credit ? Icons.currency_exchange_rounded : Icons.receipt_long_rounded,
-              size: 18, color: color),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              _money(text, _t(12.5, c: _C.text, h: 1.45)),
-              if (source != null) ...[
-                const SizedBox(height: 4),
-                Text(source!, style: _t(10.5, c: _C.muted)),
-              ],
-              if (narrow) ...[const SizedBox(height: 8), pill],
-            ]),
-          ),
-          if (!narrow) ...[const SizedBox(width: 10), pill],
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(credit ? Icons.currency_exchange_rounded : Icons.receipt_long_rounded,
+                size: 18, color: color),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                _money(text, _t(12.5, c: _C.text, h: 1.45)),
+                if (source != null) ...[
+                  const SizedBox(height: 4),
+                  Text(source!, style: _t(10.5, c: _C.muted)),
+                ],
+                if (narrow) ...[const SizedBox(height: 8), pill],
+              ]),
+            ),
+            if (!narrow) ...[const SizedBox(width: 10), pill],
+          ]),
+          if (footer != null)
+            Padding(padding: const EdgeInsets.only(left: 28), child: footer!),
         ]);
       }),
     );
@@ -1440,12 +2044,21 @@ class _NatraxThreadCardState extends State<NatraxThreadCard> {
   Widget _preview(NatraxMail m) {
     final text = NatraxText.cleanBody(m.body).replaceAll(RegExp(r'\s+'), ' ');
     if (text.isEmpty) return const SizedBox.shrink();
+    final base = _t(12.5, c: _C.soft, h: 1.45);
     return Padding(
       padding: const EdgeInsets.only(top: 10, left: 50),
-      child: Text(text,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: _t(12.5, c: _C.soft, h: 1.45)),
+      child: Text.rich(
+        TextSpan(style: base, children: [
+          if (m.isSent)
+            TextSpan(
+                text: 'You: ',
+                style: base.copyWith(
+                    fontWeight: FontWeight.w700, color: const Color(0xFF7DD3FC))),
+          TextSpan(text: text),
+        ]),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
     );
   }
 
@@ -1564,13 +2177,16 @@ class _MessageTile extends StatelessWidget {
     String people(List<String> l) =>
         l.length <= 2 ? l.join(', ') : '${l.take(2).join(', ')} +${l.length - 2}';
 
+    const sky = Color(0xFF7DD3FC);
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.black.withAlpha(55),
+        // Our own emails tinted, so the two sides of a thread read apart.
+        color: m.isSent ? sky.withAlpha(14) : Colors.black.withAlpha(55),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _C.line.withAlpha(30)),
+        border: Border.all(
+            color: m.isSent ? sky.withAlpha(60) : _C.line.withAlpha(30)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
@@ -1578,7 +2194,17 @@ class _MessageTile extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(m.sender, style: _t(13, w: FontWeight.w700, c: Colors.white)),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(m.who, style: _t(13, w: FontWeight.w700, c: Colors.white)),
+                  if (m.isSent)
+                    const _Pill(
+                        label: 'SENT BY YOU', color: sky, icon: Icons.outbox_rounded),
+                ],
+              ),
               Text(m.fromEmail,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

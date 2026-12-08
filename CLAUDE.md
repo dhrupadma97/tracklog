@@ -99,7 +99,9 @@ Unattended, on the owner's PC, hourly via Task Scheduler. Nothing to click.
   the background and `Logon()`s with the default profile, no prompt). Takes
   every email whose sender is `@natrax.in` from Inbox + subfolders and saves
   `mail.json`, `mail.msg` and attachments to `GYProjects\NATRAX Inbox\` —
-  OUTSIDE the repo; never commit it.
+  OUTSIDE the repo; never commit it. Each scanned folder is flagged for
+  sync first: background Outlook otherwise skipped the rule-filled
+  "NATRAX updates" subfolder (7 emails missed until 8 Dec 2026).
 - `tool/natrax_ingest.dart` — pure Dart, reuses `NatraxUtilisationSheet`,
   `NatraxReconciler`, `NatraxInvoiceParser`. A sheet is saved to
   `recon_months` exactly like the Reconcile upload, then reconciled against
@@ -124,6 +126,16 @@ Unattended, on the owner's PC, hourly via Task Scheduler. Nothing to click.
   drifts. Newest email wins: a re-sent sheet replaces an earlier one's
   concerns for that month. The panel is a snapshot from when each email
   arrived; it does not re-check Reconcile.
+- The owner's own emails to NATRAX come from Sent Items (8 Dec 2026) and show
+  in the conversations as "Sent by you". Under each attention item: "Your
+  replies" (their emails in that item's conversation after NATRAX first
+  wrote in it, once per conversation, under the item from its earliest
+  email), any other sentence of theirs naming the item, and a comment box.
+  Real replies name a bill or sheet in the subject, rarely by number in the
+  body, so the conversation is the match — a text match alone found nothing.
+  Comments are rows in `recon_notes` (`kind = 'note'`, text tagged
+  `[item label] …`, month = the sheet's month), so they also show in that
+  month's notes on Reconcile; no new table.
 - Sign-in: the owner's TrackLog login, DPAPI-encrypted by
   `Set-TrackLogLogin.ps1` in `%LOCALAPPDATA%\TrackLog`. Never in the repo.
 - `Register-NatraxTask.ps1` creates the scheduled task.

@@ -12,7 +12,11 @@
 
   An email counts as NATRAX when the sender's address ends in @natrax.in
   (subdomains such as @mail.natrax.in count too). Inbox and all its subfolders
-  are searched, so mail moved by rules is still found.
+  are searched, so mail moved by rules is still found; each is flagged for
+  sync, as background Outlook would otherwise not download the subfolders.
+  Your own emails TO a
+  @natrax.in address are taken from Sent Items as well (direction = sent),
+  unless -NoSent.
 
   For each NATRAX email received in the last -DaysBack days it writes:
 
@@ -54,6 +58,12 @@ param(
 
   # Top-level folders to search (subfolders are included).
   [string[]]$Folders = @('Inbox'),
+
+  # Leave out Sent Items. By default your own emails TO @natrax.in are saved
+  # too (direction = sent in mail.json), so the Updates tab shows both sides
+  # of a conversation and what you already told NATRAX. The ingest logs them
+  # but never reads their attachments.
+  [switch]$NoSent,
 
   # Default: GYProjects\NATRAX Inbox (outside the repo).
   [string]$OutDir = '',
@@ -182,50 +192,96 @@ function Get-SafeName([string]$s, [int]$max) {
   $s
 }
 
+# ── Folder sync ────────────────────────────────────────────────────────────
+# Classic Outlook running in the background downloads the Inbox and little
+# else unless asked. On 8 Dec 2026 Sent Items held 0 emails, and the "NATRAX
+# updates" subfolder (filled by a rule) had not come down on any hourly run:
+# seven NATRAX emails in it, a usage sheet and a bill among
+# them, were missed until a long session synced it. Flagging each folder for
+# "application folder" sync (kept in the profile) and starting that sync
+# brings them down, newest first; whatever has not arrived when the counts
+# settle is picked up by a later run.
+$scanFolders = @(foreach ($p in $Folders) { Get-AllFolders (Resolve-Folder $p) })
+$sentFolder = if (-not $NoSent) { $ns.GetDefaultFolder(5) }   # olFolderSentMail
+$syncFolders = @($scanFolders) + @($sentFolder | Where-Object { $_ })
+try {
+  foreach ($f in $syncFolders) { if (-not $f.InAppFolderSyncObject) { $f.InAppFolderSyncObject = $true } }
+  $ns.SyncObjects.AppFolders.Start()
+} catch { Write-Log "Note: could not start the folder sync ($($_.Exception.Message))." }
+$last = -1; $settle = (Get-Date).AddMinutes(1)
+while ((Get-Date) -lt $settle) {
+  $now = ($syncFolders | ForEach-Object { $_.Items.Count } | Measure-Object -Sum).Sum
+  if ($now -eq $last) { break }
+  $last = $now; Start-Sleep 10
+}
+if (-not $NoSent) {
+  # Your own address, from the profile's account list (local, no server
+  # round trip — the Exchange lookup has come back empty on scheduled runs).
+  $myAddress = try {
+    @($ns.Accounts) | ForEach-Object { [string]$_.SmtpAddress } |
+      Where-Object { $_ -match '@' } | Select-Object -First 1
+  } catch { $null }
+}
+
 # ── Scan ───────────────────────────────────────────────────────────────────
 $cutoff = (Get-Date).AddDays(-$DaysBack)
 $mailsCsv = Join-Path $OutDir 'mails.csv'
 $attCsv = Join-Path $OutDir 'attachments.csv'
 $matched = 0; $savedMails = 0; $savedAtts = 0; $skippedSeen = 0
 
-Write-Log ("Run start: sender @{0}{1}, last {2} day(s), folders: {3} (+subfolders){4}" -f `
+Write-Log ("Run start: sender @{0}{1}, last {2} day(s), folders: {3} (+subfolders){4}{5}" -f `
   $SenderDomain, $(if ($IncludeRecipients) { ' or in To/CC' }), $DaysBack,
-  ($Folders -join ', '), $(if ($DryRun) { '  [DRY RUN]' }))
+  ($Folders -join ', '), $(if (-not $NoSent) { " + Sent Items (to @$SenderDomain, $($sentFolder.Items.Count) synced)" }),
+  $(if ($DryRun) { '  [DRY RUN]' }))
 
-$allFolders = foreach ($p in $Folders) { Get-AllFolders (Resolve-Folder $p) }
+$scan = @(foreach ($f in $scanFolders) { [pscustomobject]@{ Folder = $f; Sent = $false } })
+if (-not $NoSent) { $scan += [pscustomobject]@{ Folder = $sentFolder; Sent = $true } }
 
-foreach ($folder in $allFolders) {
+foreach ($entry in $scan) {
+  $folder = $entry.Folder
+  $isSent = $entry.Sent
   $items = $folder.Items
-  $items.Sort('[ReceivedTime]', $true)      # newest first, so we can stop early
+  # Newest first, so we can stop early.
+  $items.Sort($(if ($isSent) { '[SentOn]' } else { '[ReceivedTime]' }), $true)
 
   foreach ($mail in $items) {
     if ($mail.Class -ne 43) { continue }      # olMail only (skip invites, receipts)
-    if ($mail.ReceivedTime -lt $cutoff) { break }
+    $when = if ($isSent) { [datetime]$mail.SentOn } else { [datetime]$mail.ReceivedTime }
+    if ($when -lt $cutoff) { break }
 
-    # Cheapest test first: external senders carry their SMTP address directly,
-    # so most non-NATRAX mail is rejected without any Exchange lookups.
-    # Recipients are resolved only for mail that is kept (or might be).
-    # Internal Goodyear senders are Exchange ('EX') entries; resolving each to
-    # SMTP is a slow server round trip, and none of them is @natrax.in. Only
-    # resolve one that at least mentions NATRAX.
-    if ($mail.SenderEmailType -eq 'EX' -and -not $IncludeRecipients -and
-        "$($mail.SenderEmailAddress) $($mail.SenderName)" -notmatch 'natrax') { continue }
-    $from = Get-SenderSmtp $mail
-    $isNatrax = ($from -match $domainRx)
-    if (-not $isNatrax -and -not $IncludeRecipients) { continue }
-    $to = @(Get-Recipients $mail 1)
-    $cc = @(Get-Recipients $mail 2)
-    if (-not $isNatrax) {
-      $isNatrax = [bool](@($to + $cc) | Where-Object { $_.email -match $domainRx })
+    if ($isSent) {
+      # Your own email: kept when a @natrax.in address is in To or CC.
+      # External recipients resolve from the item itself, no server lookup.
+      $from = if ($myAddress) { $myAddress } else { Get-SenderSmtp $mail }
+      $to = @(Get-Recipients $mail 1)
+      $cc = @(Get-Recipients $mail 2)
+      if (-not (@($to + $cc) | Where-Object { $_.email -match $domainRx })) { continue }
+    } else {
+      # Cheapest test first: external senders carry their SMTP address directly,
+      # so most non-NATRAX mail is rejected without any Exchange lookups.
+      # Recipients are resolved only for mail that is kept (or might be).
+      # Internal Goodyear senders are Exchange ('EX') entries; resolving each to
+      # SMTP is a slow server round trip, and none of them is @natrax.in. Only
+      # resolve one that at least mentions NATRAX.
+      if ($mail.SenderEmailType -eq 'EX' -and -not $IncludeRecipients -and
+          "$($mail.SenderEmailAddress) $($mail.SenderName)" -notmatch 'natrax') { continue }
+      $from = Get-SenderSmtp $mail
+      $isNatrax = ($from -match $domainRx)
+      if (-not $isNatrax -and -not $IncludeRecipients) { continue }
+      $to = @(Get-Recipients $mail 1)
+      $cc = @(Get-Recipients $mail 2)
+      if (-not $isNatrax) {
+        $isNatrax = [bool](@($to + $cc) | Where-Object { $_.email -match $domainRx })
+      }
+      if (-not $isNatrax) { continue }
     }
-    if (-not $isNatrax) { continue }
 
     $matched++
-    $received = [datetime]$mail.ReceivedTime
+    $received = $when
     $atts = @($mail.Attachments | Where-Object { -not (Test-InlineImage $_) })
 
-    Write-Log ("MAIL  {0:yyyy-MM-dd HH:mm}  [{1}]  from {2} <{3}>" -f `
-      $received, $folder.Name, $mail.SenderName, $from)
+    Write-Log ("{0}  {1:yyyy-MM-dd HH:mm}  [{2}]  from {3} <{4}>" -f `
+      $(if ($isSent) { 'SENT' } else { 'MAIL' }), $received, $folder.Name, $mail.SenderName, $from)
     Write-Log ("      Subject: {0}" -f $mail.Subject)
     Write-Log ("      To: {0}" -f (($to | ForEach-Object { $_.email }) -join '; '))
     if ($cc.Count) { Write-Log ("      CC: {0}" -f (($cc | ForEach-Object { $_.email }) -join '; ')) }
@@ -237,7 +293,8 @@ foreach ($folder in $allFolders) {
     if ($DryRun) { continue }
 
     # ── Save this email ──
-    $dir = Join-Path $OutDir ('{0:yyyy-MM}\{0:yyyyMMdd-HHmm}_{1}' -f $received, (Get-SafeName $mail.Subject 50))
+    $dir = Join-Path $OutDir ('{0:yyyy-MM}\{0:yyyyMMdd-HHmm}_{1}{2}' -f $received,
+      $(if ($isSent) { 'SENT_' } else { '' }), (Get-SafeName $mail.Subject 50))
     if (Test-Path -LiteralPath $dir) { $dir = "$dir-$(Get-Random -Maximum 9999)" }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
@@ -265,6 +322,7 @@ foreach ($folder in $allFolders) {
 
     [ordered]@{
       entry_id        = $mail.EntryID
+      direction       = $(if ($isSent) { 'sent' } else { 'received' })
       conversation    = $mail.ConversationTopic
       folder          = $folder.FolderPath
       received_at     = $received.ToString('s')

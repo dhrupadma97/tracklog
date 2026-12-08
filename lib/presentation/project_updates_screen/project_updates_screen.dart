@@ -98,6 +98,7 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
   bool _natraxView = false;
   List<NatraxMail> _mails = const [];
   bool _mailsLoading = true;
+  Map<String, List<NatraxComment>> _comments = const {};
 
   /// Wide web windows: keep lines readable rather than stretching cards
   /// across the whole screen.
@@ -116,12 +117,43 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
   Future<void> _loadMails() async {
     if (mounted) setState(() => _mailsLoading = true);
     final mails = await NatraxMailService.instance.list();
+    final comments = await NatraxCommentService.instance
+        .forMonths(NatraxCommentService.monthsFor(mails));
     if (mounted) {
       setState(() {
         _mails = mails;
+        _comments = comments;
         _mailsLoading = false;
       });
     }
+  }
+
+  /// A comment on an attention item, saved as that month's Reconcile note.
+  Future<bool> _addComment(CommentTarget target, String text) async {
+    try {
+      await NatraxCommentService.instance.add(target, text);
+      final comments = await NatraxCommentService.instance
+          .forMonths(NatraxCommentService.monthsFor(_mails));
+      if (mounted) setState(() => _comments = comments);
+      _toast('Comment saved — also in the ${target.monthName} notes on Reconcile.');
+      return true;
+    } catch (e) {
+      final s = e.toString();
+      _toast(s.contains('42501') || s.contains('row-level security')
+          ? 'Couldn\'t save — only TrackLog owners can add comments.'
+          : 'Couldn\'t save the comment — check your connection and try again.',
+          error: true);
+      return false;
+    }
+  }
+
+  void _toast(String msg, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg, style: GoogleFonts.spaceGrotesk(fontSize: 13)),
+      backgroundColor: error ? const Color(0xFF7F1D1D) : const Color(0xFF0F3D3A),
+      behavior: SnackBarBehavior.floating,
+    ));
   }
 
   Widget _w(Widget child) => Center(
@@ -231,6 +263,12 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
                                 loading: _mailsLoading,
                                 tableMissing: NatraxMailService.instance.tableMissing,
                                 onOpenReconcile: () => context.go(AppRoutes.reconcile),
+                                comments: NatraxComments(
+                                  byKey: _comments,
+                                  me: SupabaseService
+                                      .instance.client.auth.currentUser?.email,
+                                  onAdd: _addComment,
+                                ),
                               ),
                             )),
                           )
