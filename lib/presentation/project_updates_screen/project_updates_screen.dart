@@ -1,10 +1,12 @@
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../routes/app_routes.dart';
 import '../../services/email_report_service.dart';
 import '../../services/engineer_auth_service.dart';
 import '../../services/project_manager.dart';
@@ -95,6 +97,11 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
   // of them. Account-wide, so it ignores the active project.
   bool _natraxView = false;
   List<NatraxMail> _mails = const [];
+  bool _mailsLoading = true;
+
+  /// Wide web windows: keep lines readable rather than stretching cards
+  /// across the whole screen.
+  static const double _maxWidth = 1100;
 
   @override
   void initState() {
@@ -107,9 +114,22 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
   }
 
   Future<void> _loadMails() async {
+    if (mounted) setState(() => _mailsLoading = true);
     final mails = await NatraxMailService.instance.list();
-    if (mounted) setState(() => _mails = mails);
+    if (mounted) {
+      setState(() {
+        _mails = mails;
+        _mailsLoading = false;
+      });
+    }
   }
+
+  Widget _w(Widget child) => Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _maxWidth),
+          child: child,
+        ),
+      );
 
   @override
   void dispose() {
@@ -193,34 +213,42 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
             ),
             _isLoading
                 ? const Center(child: CircularProgressIndicator(color: AppTheme.primary))
-                : CustomScrollView(
-                    slivers: [
-                      SliverToBoxAdapter(child: _buildHeader()),
-                      SliverToBoxAdapter(child: _buildViewToggle()),
-                      if (_natraxView) ...[
-                        if (_mails.isEmpty)
-                          SliverFillRemaining(child: _buildMailEmpty())
-                        else
-                          SliverList(
-                            delegate: SliverChildBuilderDelegate(
-                              (_, i) => NatraxMailCard(mail: _mails[i]),
-                              childCount: _mails.length,
+                : RefreshIndicator(
+                    color: AppTheme.primary,
+                    backgroundColor: const Color(0xFF0A1025),
+                    onRefresh: _natraxView ? _loadMails : _loadUpdates,
+                    child: CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        SliverToBoxAdapter(child: _w(_buildHeader())),
+                        SliverToBoxAdapter(child: _w(_buildViewToggle())),
+                        if (_natraxView)
+                          SliverToBoxAdapter(
+                            child: _w(Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 20),
+                              child: NatraxMailFeed(
+                                mails: _mails,
+                                loading: _mailsLoading,
+                                tableMissing: NatraxMailService.instance.tableMissing,
+                                onOpenReconcile: () => context.go(AppRoutes.reconcile),
+                              ),
+                            )),
+                          )
+                        else ...[
+                          SliverToBoxAdapter(child: _w(_buildFilterRow())),
+                          if (_filtered.isEmpty)
+                            SliverFillRemaining(child: _buildEmpty())
+                          else
+                            SliverList(
+                              delegate: SliverChildBuilderDelegate(
+                                (_, i) => _w(_buildUpdateCard(_filtered[i])),
+                                childCount: _filtered.length,
+                              ),
                             ),
-                          ),
-                      ] else ...[
-                        SliverToBoxAdapter(child: _buildFilterRow()),
-                        if (_filtered.isEmpty)
-                          SliverFillRemaining(child: _buildEmpty())
-                        else
-                          SliverList(
-                            delegate: SliverChildBuilderDelegate(
-                              (_, i) => _buildUpdateCard(_filtered[i]),
-                              childCount: _filtered.length,
-                            ),
-                          ),
+                        ],
+                        const SliverToBoxAdapter(child: SizedBox(height: 120)),
                       ],
-                      const SliverToBoxAdapter(child: SizedBox(height: 120)),
-                    ],
+                    ),
                   ),
           ],
         ),
@@ -246,43 +274,58 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
                   ]),
                 ),
               if (kIsWeb) const SizedBox(height: 8),
-              Text('Project Updates',
-                  style: GoogleFonts.spaceGrotesk(
-                      fontSize: 24, fontWeight: FontWeight.w800, color: Colors.white)),
               Row(children: [
-                Text('$_activeProject · ', style: GoogleFonts.spaceGrotesk(fontSize: 12, color: const Color(0xFF6B7490))),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primary.withAlpha(30),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppTheme.primary.withAlpha(80)),
-                  ),
-                  child: Text('${_updates.length} posts',
+                Flexible(
+                  child: Text(_natraxView ? 'NATRAX Mail' : 'Project Updates',
+                      overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.spaceGrotesk(
-                          fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.primary)),
+                          fontSize: 24, fontWeight: FontWeight.w800, color: Colors.white)),
                 ),
+                if (_natraxView) ...[
+                  const SizedBox(width: 10),
+                  _autoPill(),
+                ],
               ]),
+              if (_natraxView)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                      'Every email from @natrax.in — sheets checked against what '
+                      'the team entered.',
+                      style: GoogleFonts.spaceGrotesk(
+                          fontSize: 12, color: const Color(0xFF94A3B8))),
+                )
+              else
+                Row(children: [
+                  Text('$_activeProject · ', style: GoogleFonts.spaceGrotesk(fontSize: 12, color: const Color(0xFF6B7490))),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withAlpha(30),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppTheme.primary.withAlpha(80)),
+                    ),
+                    child: Text('${_updates.length} posts',
+                        style: GoogleFonts.spaceGrotesk(
+                            fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.primary)),
+                  ),
+                ]),
             ]),
           ),
-          // Subscribers button
-          GestureDetector(
-            onTap: _showSubscribersSheet,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0A1025).withAlpha(180),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF849495).withAlpha(100)),
-              ),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.group_outlined, color: Color(0xFF6B7490), size: 18),
-                const SizedBox(width: 6),
-                Text('Subscribers',
-                    style: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 12)),
-              ]),
+          // Subscribers belong to project posts; the mail log gets Refresh.
+          if (_natraxView)
+            _headerButton(
+              icon: Icons.refresh_rounded,
+              label: 'Refresh',
+              busy: _mailsLoading,
+              onTap: _mailsLoading ? null : _loadMails,
+            )
+          else
+            _headerButton(
+              icon: Icons.group_outlined,
+              label: 'Subscribers',
+              onTap: _showSubscribersSheet,
             ),
-          ),
           const SizedBox(width: 12),
           Image.asset(
             'assets/images/goodyear_sightline_logo.png',
@@ -295,11 +338,75 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
     );
   }
 
+  Widget _autoPill() => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: AppTheme.success.withAlpha(28),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: AppTheme.success.withAlpha(110)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: AppTheme.success,
+              shape: BoxShape.circle,
+              boxShadow: [BoxShadow(color: AppTheme.success.withAlpha(160), blurRadius: 6)],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text('AUTOMATIC',
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1,
+                  color: AppTheme.success)),
+        ]),
+      );
+
+  Widget _headerButton({
+    required IconData icon,
+    required String label,
+    VoidCallback? onTap,
+    bool busy = false,
+  }) {
+    return Material(
+      color: const Color(0xFF0A1025).withAlpha(180),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFF849495).withAlpha(100)),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            busy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: AppTheme.primary),
+                  )
+                : Icon(icon, color: const Color(0xFFA8B0C8), size: 18),
+            const SizedBox(width: 6),
+            Text(label,
+                style: GoogleFonts.spaceGrotesk(
+                    color: const Color(0xFFA8B0C8), fontSize: 12)),
+          ]),
+        ),
+      ),
+    );
+  }
+
   /// Project posts | NATRAX mail. The mail side's count shows open concerns
   /// so they are seen without switching.
   Widget _buildViewToggle() {
-    final concerns = _mails.where((m) => m.hasConcerns).length;
-    Widget seg(String label, bool natrax, {String? badge}) {
+    final concerns = NatraxAttention.from(_mails).concerns.length;
+    Widget seg(String label, IconData icon, bool natrax, {String? badge}) {
       final selected = _natraxView == natrax;
       return Expanded(
         child: GestureDetector(
@@ -309,14 +416,23 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
           },
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(vertical: 9),
+            padding: const EdgeInsets.symmetric(vertical: 10),
             decoration: BoxDecoration(
-              color: selected ? AppTheme.primary.withAlpha(36) : Colors.transparent,
+              gradient: selected
+                  ? LinearGradient(colors: [
+                      AppTheme.primary.withAlpha(50),
+                      AppTheme.primary.withAlpha(18),
+                    ])
+                  : null,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                   color: selected ? AppTheme.primary.withAlpha(120) : Colors.transparent),
             ),
             child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon,
+                  size: 16,
+                  color: selected ? AppTheme.primary : const Color(0xFFA8B0C8)),
+              const SizedBox(width: 7),
               Text(label,
                   style: GoogleFonts.spaceGrotesk(
                       fontSize: 12.5,
@@ -353,36 +469,12 @@ class _ProjectUpdatesScreenState extends State<ProjectUpdatesScreen> {
           border: Border.all(color: const Color(0xFF849495).withAlpha(70)),
         ),
         child: Row(children: [
-          seg('Project Updates', false),
-          seg('NATRAX Mail', true,
+          seg('Project Updates', Icons.campaign_rounded, false),
+          seg('NATRAX Mail', Icons.mark_email_unread_rounded, true,
               badge: concerns > 0 ? '$concerns concern${concerns == 1 ? '' : 's'}' : null),
         ]),
       ),
     );
-  }
-
-  Widget _buildMailEmpty() {
-    final missing = NatraxMailService.instance.tableMissing;
-    return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-      const Icon(Icons.mark_email_unread_outlined, color: Color(0xFF6B7490), size: 40),
-      const SizedBox(height: 12),
-      Text(missing ? 'NATRAX mail log not set up yet' : 'No NATRAX mail yet',
-          style: GoogleFonts.spaceGrotesk(
-              fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white)),
-      const SizedBox(height: 6),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 40),
-        child: Text(
-          missing
-              ? 'Run supabase/migrations/20261207090000_natrax_mails.sql in the '
-                  'Supabase SQL editor.'
-              : 'Emails from @natrax.in appear here automatically, with any '
-                  'utilisation sheet checked against what the team entered.',
-          textAlign: TextAlign.center,
-          style: GoogleFonts.spaceGrotesk(fontSize: 12, color: const Color(0xFF6B7490)),
-        ),
-      ),
-    ]);
   }
 
   Widget _buildFilterRow() {

@@ -94,7 +94,19 @@ if ($NoNotify) {
 # ── 3. Tell you: report email to yourself, draft reply to NATRAX ───────────
 $outlook = New-Object -ComObject Outlook.Application
 $ns = $outlook.GetNamespace('MAPI'); $ns.Logon('', '', $false, $false)
+# Your own address, for the report. GetExchangeUser() asks the server, and on
+# the scheduled runs of 8 Dec 2026 (10:28, 11:00) it came back empty with
+# Outlook connected and mail already collected. The profile's account list is
+# held locally, so it is the fallback. No marker is written before this point,
+# so a run that still cannot tell sends the reports on a later run.
 $me = try { $ns.CurrentUser.AddressEntry.GetExchangeUser().PrimarySmtpAddress } catch { $null }
+if (-not $me) {
+  $me = try {
+    @($ns.Accounts) | ForEach-Object { [string]$_.SmtpAddress } |
+      Where-Object { $_ -match '@' } | Select-Object -First 1
+  } catch { $null }
+  if ($me) { Write-Log "Own address taken from the Outlook account list: $me" }
+}
 if (-not $me) { Write-Log 'Could not tell your own address; no report email sent.'; exit $ingestExit }
 
 function ConvertTo-Html([string]$s) { [System.Net.WebUtility]::HtmlEncode($s) -replace "`n", '<br>' }

@@ -112,7 +112,18 @@ Unattended, on the owner's PC, hourly via Task Scheduler. Nothing to click.
   and cannot be imported) — change both together.
 - `tools/outlook/Invoke-NatraxAutomation.ps1` — runs both, then emails the
   owner (only) a report per sheet/invoice, and for concerns leaves a reply to
-  NATRAX in Outlook **Drafts**. It never sends to NATRAX by itself.
+  NATRAX in Outlook **Drafts**. It never sends to NATRAX by itself. The
+  owner's address comes from the Exchange lookup, falling back to Outlook's
+  local account list — the lookup came back empty on scheduled runs
+  (8 Dec 2026) and the reports were silently skipped.
+- Updates → NATRAX Mail (`natrax_mail_feed.dart`, redesigned 8 Dec 2026):
+  summary tiles, a "Needs your attention" panel, then emails folded into
+  conversations by month. It reads the sentences the ingest writes
+  ("NOT yet recorded in TrackLog", "NATRAX ₹x vs our record ₹y", "n matched,
+  m in our favour") — `test/natrax_mail_feed_test.dart` fails if that wording
+  drifts. Newest email wins: a re-sent sheet replaces an earlier one's
+  concerns for that month. The panel is a snapshot from when each email
+  arrived; it does not re-check Reconcile.
 - Sign-in: the owner's TrackLog login, DPAPI-encrypted by
   `Set-TrackLogLogin.ps1` in `%LOCALAPPDATA%\TrackLog`. Never in the repo.
 - `Register-NatraxTask.ps1` creates the scheduled task.
