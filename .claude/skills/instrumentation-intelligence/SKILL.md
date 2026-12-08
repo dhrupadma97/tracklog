@@ -40,6 +40,16 @@ for CANoe/CANape but a GL1000 logger can't join an FD bus") and **answer queries
 - **⚠ ADAS is NOT CAN FD** — Dhrupad 2026-07-18: TATA BETA CAN 3 (ADAS) is classic CAN. The FD
   demo value was synthetic and wrong. All three TATA BETA buses are CAN 2.0. Do not reintroduce
   FD example data without a real vehicle spec.
+- **CAN 3 · ADAS is out of the TATA BETA setup** (Dhrupad 2026-12-08: "avoid can3 ADAS") — not on
+  the schematic or in the bus list; ADAS pins 2/10 stay on the OBD pinout because they are on the
+  connector. A saved config loses an `adas_can` bus with no DBC on next open (`_retiredBusIds`);
+  one with a DBC attached is kept.
+- **Schematic reads left → right and is routed by `schematic_router.dart`** (Dhrupad 2026-12-08:
+  "make the schematic more easy understanding one and clear"). Five fixed columns; each wire has
+  its own port and lane; a bus feeding both loggers is ONE wire with a ● split; a crossing is a
+  break in the line; power is a ⚡ badge on the powered card, not a wire; a wire label shows only
+  if it says more than the two card names. `test/schematic_router_test.dart` holds the template
+  to one crossing and no wire through a card — move a card (its `y`) and run it.
 - **Animated OBD-II pinout per vehicle** — render the 16-pin OBD-II connector from each vehicle's
   `obdPinout`, glow/animate active pins by bus (CAN/LIN/power/ground). Data already exists
   (`tataBetaOBDPinout`).
@@ -133,6 +143,10 @@ feedback)*
   errors, `flutter build web --release` succeeds (~90s). Ignore the wasm dry-run / font warnings.
 - The Instruments UI is **login-gated** (router redirects to /login when signed out), so it can't be
   screenshotted without credentials — verify code via `flutter analyze` + build, not browser shots.
+  To see the schematic anyway: a throwaway entry point in `.dart_tool/` (git-ignored) that runs
+  `InstrumentationScreen(initialTab: 1)` in a MaterialApp, built with `flutter build web -t … -o
+  <Temp>`, served locally and shot with headless Edge (`--virtual-time-budget=25000`). It shows
+  the built-in template (no sign-in). Delete the entry point afterwards.
 - Firebase Hosting: `sightlinevalidation.web.app` (login-gated; Flutter renders to canvas, so
   browser screenshots time out and there's no DOM text to scrape). **Deploying:** firebase/node
   are NOT on PATH — run the cached standalone CLI:

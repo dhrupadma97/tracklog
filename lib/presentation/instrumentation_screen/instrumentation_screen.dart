@@ -5,6 +5,7 @@
 /// Validation; the base wiring (OBD → buses → logger/sensors) sits around them.
 
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:file_picker/file_picker.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -15,6 +16,7 @@ import '../../data/compatibility_engine.dart';
 import '../../data/schematic_repository.dart';
 import '../../data/dbc_parser.dart';
 import '../../services/engineer_auth_service.dart';
+import 'schematic_router.dart';
 
 // ─── Icon Mapper ────────────────────────────────────────────────────────────
 IconData _mapIcon(String name) {
@@ -71,7 +73,10 @@ Gradient get _tealPurpleGradient => const LinearGradient(
 //  INSTRUMENTATION SCREEN
 // ═════════════════════════════════════════════════════════════════════════════
 class InstrumentationScreen extends StatefulWidget {
-  const InstrumentationScreen({super.key});
+  const InstrumentationScreen({super.key, this.initialTab = 0});
+
+  /// 0 = Compatibility, 1 = Schematic.
+  final int initialTab;
 
   @override
   State<InstrumentationScreen> createState() => _InstrumentationScreenState();
@@ -84,7 +89,8 @@ class _InstrumentationScreenState extends State<InstrumentationScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(
+        length: 2, vsync: this, initialIndex: widget.initialTab.clamp(0, 1));
   }
 
   @override
@@ -1159,31 +1165,20 @@ class _SchematicTabState extends State<_SchematicTab>
   /// grouped by [schematicColumn] and spaced evenly down their column (ordered
   /// by [schematicRow] to reduce wire crossings). Computed each build, so the
   /// layout is always tidy regardless of any stored x/y.
-  Map<String, Offset> _layeredCenters(double w, double h) {
-    const topPad = 46.0; // room for the column headers
-    const botPad = 18.0;
-    final usableH = (h - topPad - botPad).clamp(80.0, h);
-    final colW = w / schematicColumnCount;
+  /// Card heights the built-in template was designed with, by node id. Used
+  /// for every config, so a config saved under an older layout still draws
+  /// the current one; a stored y only places a card the engineer added.
+  static final Map<String, double> _templateRows = {
+    for (final n in allVehicleProfiles.first.schematicNodes) n.id: n.y,
+  };
 
-    final byCol = <int, List<SchematicNode>>{};
-    for (final n in _profile.schematicNodes) {
-      byCol.putIfAbsent(schematicColumn(n), () => []).add(n);
-    }
-    final centers = <String, Offset>{};
-    byCol.forEach((col, list) {
-      list.sort((a, b) => schematicRow(a).compareTo(schematicRow(b)));
-      final k = list.length;
-      final cx = colW * (col + 0.5);
-      for (var i = 0; i < k; i++) {
-        final n = list[i];
-        // Honour the node's own height so a column can keep separate lanes —
-        // the vehicle-CAN run stays clear of the VBOX chain, instead of every
-        // column being spread evenly and dropping a node onto a passing wire.
-        final frac = (n.y > 0.0 && n.y < 1.0) ? n.y : (i + 0.5) / k;
-        centers[n.id] = Offset(cx, topPad + usableH * frac);
-      }
-    });
-    return centers;
+  /// Below this the cards would crowd each other and the wire lanes, so the
+  /// canvas keeps this size and scrolls instead (phones, narrow windows).
+  static const double _kMinCanvasW = 1000;
+  static const double _kMinCanvasH = 470;
+
+  Map<String, Offset> _layeredCenters(double w, double h) {
+    return layoutSchematic(_profile.schematicNodes, w, h, rows: _templateRows);
   }
 
   /// Column heading chips across the top of the canvas.
@@ -1359,6 +1354,7 @@ class _SchematicTabState extends State<_SchematicTab>
   /// undetected and leave the stored circuits stale forever.
   bool _isStale(InstrConfig c) {
     final template = allVehicleProfiles.first;
+    if (c.buses.any(_retiredBus)) return true;
     final catalogIds = instrumentCatalog.map((i) => i.id).toSet();
     if (c.nodes.any(
         (n) => n.instrumentId != null && !catalogIds.contains(n.instrumentId))) {
@@ -1394,7 +1390,17 @@ class _SchematicTabState extends State<_SchematicTab>
         )
     ];
     c.connections = [...template.schematicConnections];
+    c.buses.removeWhere(_retiredBus);
   }
+
+  /// Buses taken out of the standard setup. A saved config still listing one
+  /// is repaired with the wiring above, so the Compatibility tab stops
+  /// counting a bus the schematic no longer wires. Only while no DBC is
+  /// attached: a bus someone has given a DBC is theirs and stays. ADAS
+  /// (CAN 3) was dropped on request, 8 Dec 2026; its pins stay in the pinout.
+  static const _retiredBusIds = {'adas_can'};
+  static bool _retiredBus(VehicleBus b) =>
+      _retiredBusIds.contains(b.id) && b.dbcFile == null;
 
   void _toast(String msg) {
     if (!mounted) return;
@@ -1496,6 +1502,21 @@ class _SchematicTabState extends State<_SchematicTab>
             ),
           ),
         ),
+        if (!_showPinout)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(
+              'How to read: signals flow left → right. Each colour is one '
+              'wire; a ● is where it splits to two devices, and a break in a '
+              'line means it only crosses. ⚡ = powered from the Power '
+              'Breakout. Tap a box to light up its wires and see its details.',
+              style: GoogleFonts.spaceGrotesk(
+                fontSize: 10,
+                height: 1.35,
+                color: Colors.white54,
+              ),
+            ),
+          ),
         if (_cloudError != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
@@ -1534,137 +1555,197 @@ class _SchematicTabState extends State<_SchematicTab>
                   child: _showPinout
                       ? _ObdPinoutView(
                           pins: _profile.obdPinout, glow: _glowCtrl)
-                      : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final w = constraints.maxWidth;
-                      final h = constraints.maxHeight;
-                      // Clean layered layout: nodes are placed in fixed
-                      // left→right columns, computed each build (see
-                      // _layeredCenters), so the diagram is always tidy.
-                      final centers = _layeredCenters(w, h);
-                      return AnimatedBuilder(
-                        animation: _glowCtrl,
-                        builder: (context, _) {
-                          return Stack(
-                            children: [
-                              // Painted connections
-                              CustomPaint(
-                                size: Size(w, h),
-                                painter: _SchematicPainter(
-                                  nodes: _profile.schematicNodes,
-                                  connections:
-                                      _profile.schematicConnections,
-                                  centers: centers,
-                                  canvasWidth: w,
-                                  canvasHeight: h,
-                                  animValue: _glowCtrl.value,
-                                  selectedNodeId: _selectedNodeId,
-                                ),
-                              ),
-                              // Column headers along the top
-                              ..._columnHeaders(w),
-                              // Interactive node overlays
-                              ..._profile.schematicNodes.map((node) {
-                                final c = centers[node.id] ??
-                                    Offset(node.x * w, node.y * h);
-                                final nx = c.dx;
-                                final ny = c.dy;
-                                const nw = 116.0;
-                                const nh = 54.0;
-                                final isSel = _selectedNodeId == node.id ||
-                                    _linkFromId == node.id;
-                                final accent = _sectionAccent(node);
-                                return Positioned(
-                                  left: nx - nw / 2,
-                                  top: ny - nh / 2,
-                                  width: nw,
-                                  height: nh,
-                                  child: GestureDetector(
-                                    onTap: () =>
-                                        _onNodeTap(context, node),
-                                    child: AnimatedContainer(
-                                      duration: const Duration(
-                                          milliseconds: 200),
-                                      decoration: BoxDecoration(
-                                        borderRadius:
-                                            BorderRadius.circular(12),
-                                        color: isSel
-                                            ? accent.withAlpha(20)
-                                            : const Color(0xFF0A1025),
-                                        border: Border.all(
-                                          color: isSel
-                                              ? accent
-                                              : accent.withAlpha(75),
-                                          width: isSel ? 1.6 : 1.0,
-                                        ),
-                                        boxShadow: isSel
-                                            ? [
-                                                BoxShadow(
-                                                  color: accent
-                                                      .withAlpha(40),
-                                                  blurRadius: 16,
-                                                ),
-                                              ]
-                                            : null,
-                                      ),
-                                      child: Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
-                                          Icon(
-                                            _mapIcon(
-                                                node.nodeType.icon),
-                                            size: 14,
-                                            color: accent,
-                                          ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            node.label,
-                                            textAlign:
-                                                TextAlign.center,
-                                            maxLines: 1,
-                                            overflow:
-                                                TextOverflow.ellipsis,
-                                            style: GoogleFonts
-                                                .spaceGrotesk(
-                                              fontSize: 9,
-                                              fontWeight:
-                                                  FontWeight.w700,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                          if (node.sublabel != null)
-                                            Text(
-                                              node.sublabel!,
-                                              textAlign:
-                                                  TextAlign.center,
-                                              maxLines: 1,
-                                              overflow: TextOverflow
-                                                  .ellipsis,
-                                              style: GoogleFonts
-                                                  .spaceGrotesk(
-                                                fontSize: 7,
-                                                color: Colors.white38,
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }),
-                            ],
-                          );
-                        },
-                      );
-                    },
-                  ),
+                      : _schematicCanvas(),
                 ),
               ),
             ),
           ),
         ),
       ],
+    );
+  }
+
+  /// The wiring canvas. Cards sit in fixed left → right columns
+  /// ([_layeredCenters]); wires are routed once per layout by
+  /// [routeSchematic] and only the flow dots animate. Below
+  /// [_kMinCanvasW] × [_kMinCanvasH] the canvas scrolls rather than squashing.
+  Widget _schematicCanvas() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = math.max(constraints.maxWidth, _kMinCanvasW);
+        final h = math.max(constraints.maxHeight, _kMinCanvasH);
+        final nodes = _profile.schematicNodes;
+        final centers = _layeredCenters(w, h);
+        final routes = routeSchematic(
+          nodes: nodes,
+          connections: _profile.schematicConnections,
+          centers: centers,
+          columnOf: {for (final n in nodes) n.id: schematicColumn(n)},
+          colW: w / schematicColumnCount,
+        );
+        final cards = [
+          for (final n in nodes)
+            if (centers[n.id] != null)
+              Rect.fromCenter(
+                  center: centers[n.id]!,
+                  width: kSchematicNodeW,
+                  height: kSchematicNodeH),
+        ];
+        final canvas = SizedBox(
+          width: w,
+          height: h,
+          child: AnimatedBuilder(
+            animation: _glowCtrl,
+            builder: (context, _) {
+              return Stack(
+                children: [
+                  // Wires. A tap on empty canvas clears the highlight.
+                  GestureDetector(
+                    onTap: () {
+                      if (_selectedNodeId != null) {
+                        setState(() => _selectedNodeId = null);
+                      }
+                    },
+                    child: CustomPaint(
+                      size: Size(w, h),
+                      painter: _SchematicPainter(
+                        routes: routes,
+                        cards: cards,
+                        canvasWidth: w,
+                        canvasHeight: h,
+                        animValue: _glowCtrl.value,
+                        selectedNodeId: _selectedNodeId,
+                      ),
+                    ),
+                  ),
+                  ..._columnHeaders(w),
+                  for (final node in nodes)
+                    if (centers[node.id] != null)
+                      _schematicCard(node, centers[node.id]!, routes),
+                ],
+              );
+            },
+          ),
+        );
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SingleChildScrollView(child: canvas),
+        );
+      },
+    );
+  }
+
+  /// One card on the canvas. A bus card takes its bus colour, so the card and
+  /// its wires read as one thing; a powered card carries a ⚡ badge; while a
+  /// card is selected, cards it is not wired to fade back.
+  Widget _schematicCard(SchematicNode node, Offset c, SchematicRoutes routes) {
+    const nw = kSchematicNodeW;
+    const nh = kSchematicNodeH;
+    final sel = _selectedNodeId;
+    final isSel = sel == node.id || _linkFromId == node.id;
+    final outColors = {
+      for (final t in routes.trunks)
+        if (t.sourceId == node.id) t.color.toARGB32(),
+    };
+    final accent = node.nodeType == InstrumentCategory.connector &&
+            outColors.length == 1
+        ? Color(outColors.first)
+        : _sectionAccent(node);
+    final feeds = routes.powerFeeds[node.id];
+    final poweredBy = [
+      for (final e in routes.powerFeeds.entries)
+        if (e.value.contains(node.id)) e.key,
+    ];
+    final related = sel == null ||
+        sel == node.id ||
+        routes.trunks.any((t) => t.touches(sel) && t.touches(node.id)) ||
+        (feeds?.contains(sel) ?? false) ||
+        poweredBy.contains(sel);
+    String labelOf(String id) =>
+        _profile.schematicNodes.where((n) => n.id == id).firstOrNull?.label ?? id;
+    // First word only ("Raptor CAL" → "Raptor") so the line fits the card.
+    String shortOf(String id) => labelOf(id).split(' ').first;
+    final sublabel = (feeds != null && feeds.isNotEmpty)
+        ? 'Feeds ${feeds.map(shortOf).join(' · ')}'
+        : node.sublabel;
+
+    return Positioned(
+      left: c.dx - nw / 2,
+      top: c.dy - nh / 2,
+      width: nw,
+      height: nh,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: related ? 1 : 0.35,
+        child: GestureDetector(
+          onTap: () => _onNodeTap(context, node),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              color: isSel ? accent.withAlpha(24) : const Color(0xFF0A1025),
+              border: Border.all(
+                color: isSel ? accent : accent.withAlpha(110),
+                width: isSel ? 1.6 : 1.0,
+              ),
+              boxShadow: isSel
+                  ? [BoxShadow(color: accent.withAlpha(50), blurRadius: 16)]
+                  : null,
+            ),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(_mapIcon(node.nodeType.icon), size: 14, color: accent),
+                      const SizedBox(height: 2),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          node.label,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.spaceGrotesk(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      if (sublabel != null)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Text(
+                            sublabel,
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.spaceGrotesk(
+                              fontSize: 7.5,
+                              color: Colors.white54,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (poweredBy.isNotEmpty)
+                  Positioned(
+                    top: 4,
+                    right: 5,
+                    child: Tooltip(
+                      message: 'Powered from ${poweredBy.map(labelOf).join(', ')}',
+                      child: const Icon(Icons.bolt,
+                          size: 13, color: Color(kWirePowerColor)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -3126,10 +3207,39 @@ class _SchematicTabState extends State<_SchematicTab>
   /// CAN, so the old legend read "CAN 2.0A" for three different buses.
   List<Widget> _legendItems() {
     // Insertion-ordered so the legend follows the wiring order in the profile.
+    // Power feeds are badges on the canvas, not wires, so they get a ⚡ entry.
+    final byId = {for (final n in _profile.schematicNodes) n.id: n};
     final groups = <String, Color>{};
+    var power = false;
     for (final c in _profile.schematicConnections) {
+      if (isPowerFeed(c, byId)) {
+        power = true;
+        continue;
+      }
       groups.putIfAbsent(wireLegendKey(c), () => Color(wireColorValue(c)));
     }
+    final powerItem = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.bolt, size: 13, color: Color(kWirePowerColor)),
+        const SizedBox(width: 3),
+        Text(
+          'Power feed',
+          style: GoogleFonts.spaceGrotesk(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: const Color(kWirePowerColor),
+          ),
+        ),
+      ],
+    );
+    return [
+      ..._wireLegend(groups),
+      if (power) powerItem,
+    ];
+  }
+
+  List<Widget> _wireLegend(Map<String, Color> groups) {
     return groups.entries.map((e) {
       final color = e.value;
       return Padding(
@@ -3554,172 +3664,181 @@ class _WireLabel {
   const _WireLabel(this.text, this.anchor, this.color);
 }
 
+/// Draws the routes from [routeSchematic]: solid wires with an arrowhead at
+/// each target, a junction dot where a wire splits, a short break where one
+/// wire only crosses another, and a small dot travelling each wire in the
+/// direction of flow. With a card selected, its wires are lit and the rest
+/// fade back.
 class _SchematicPainter extends CustomPainter {
-  final List<SchematicNode> nodes;
-  final List<SchematicConnection> connections;
-  final Map<String, Offset> centers; // computed layered pixel positions
+  final SchematicRoutes routes;
+  final List<Rect> cards;
   final double canvasWidth;
   final double canvasHeight;
   final double animValue;
   final String? selectedNodeId;
 
   _SchematicPainter({
-    required this.nodes,
-    required this.connections,
-    required this.centers,
+    required this.routes,
+    required this.cards,
     required this.canvasWidth,
     required this.canvasHeight,
     required this.animValue,
     this.selectedNodeId,
   });
 
-  // Half the node-card width, so wires exit/enter at the card edge.
-  static const double _halfW = 58.0;
+  static const double _breakGap = 9;
+  static const Color _ink = Color(0xFF0A1025);
 
-  /// Null when the connection points at a node that no longer exists — such an
-  /// edge is skipped rather than crashing the canvas.
-  Offset? _nodeCenter(String nodeId) => centers[nodeId];
-
-  /// Orthogonal (right-angle) wire — the standard schematic look. Leaves the
-  /// side of the source facing the target, runs to a vertical channel between
-  /// the columns, then into the target. Parallel runs are fanned so they stay
-  /// countable.
-  Path _linkPath(Offset from, Offset to, int index) {
-    final sameColumn = (from.dx - to.dx).abs() < 1.0;
-    if (sameColumn) {
-      // Loop out the right edge and back — used for in-column links (e.g. IMU→VBOX).
-      final channel = from.dx + _halfW + 20 + (index % 3) * 9.0;
-      return Path()
-        ..moveTo(from.dx + _halfW, from.dy)
-        ..lineTo(channel, from.dy)
-        ..lineTo(channel, to.dy)
-        ..lineTo(to.dx + _halfW, to.dy);
-    }
-    final forward = to.dx > from.dx;
-    final p0 = Offset(from.dx + (forward ? _halfW : -_halfW), from.dy);
-    final p1 = Offset(to.dx + (forward ? -_halfW : _halfW), to.dy);
-    if ((p0.dy - p1.dy).abs() < 1.0) {
-      return Path()
-        ..moveTo(p0.dx, p0.dy)
-        ..lineTo(p1.dx, p1.dy);
-    }
-    // Vertical channel between the ports, fanned a little per-edge.
-    final spread = ((index % 5) - 2) * 7.0;
-    final midX = (p0.dx + p1.dx) / 2 + spread;
-    return Path()
-      ..moveTo(p0.dx, p0.dy)
-      ..lineTo(midX, p0.dy)
-      ..lineTo(midX, p1.dy)
-      ..lineTo(p1.dx, p1.dy);
-  }
+  bool _lit(SchematicTrunk t) =>
+      selectedNodeId == null || t.touches(selectedNodeId!);
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Node cards sit above this canvas as widgets, so a label placed under one
-    // would simply vanish. Treat them as blocked space.
-    final blocked = <Rect>[
-      for (final n in nodes)
-        if (centers[n.id] != null)
-          Rect.fromCenter(
-            center: centers[n.id]!,
-            width: 132,
-            height: 72,
-          ),
-    ];
-    final labels = <_WireLabel>[];
-    // Each distinct wire label is drawn only once — the parallel backbone
-    // repeats "CAN 1/2/3" (bus → GL2000 AND Raptor), which piled up in the
-    // centre of the canvas.
-    final seenLabels = <String>{};
-
-    for (var i = 0; i < connections.length; i++) {
-      final conn = connections[i];
-      final from = _nodeCenter(conn.fromNodeId);
-      final to = _nodeCenter(conn.toNodeId);
-      if (from == null || to == null) continue;
-      // Colour by bus identity — see wireColorValue(). Protocol-based colouring
-      // made every classic-CAN wire the same red.
-      final color = Color(wireColorValue(conn));
-
-      final path = _linkPath(from, to, i);
-
-      // Glow layer — subtle, so it reads as a wire rather than haze.
-      final glowPaint = Paint()
-        ..color = color.withAlpha((16 + (animValue * 20).toInt()))
-        ..strokeWidth = 4
-        ..style = PaintingStyle.stroke
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
-      canvas.drawPath(path, glowPaint);
-
-      // Main line — animated dash. Heavier and more opaque than before so the
-      // hue is readable against the background image.
-      final linePaint = Paint()
-        ..color = color.withAlpha(215)
-        ..strokeWidth = 2.2
-        ..strokeCap = StrokeCap.round
-        ..style = PaintingStyle.stroke;
-      _drawDashedPath(canvas, path, linePaint, 8, 4, animValue);
-
-      final metrics = path.computeMetrics().toList();
-      if (metrics.isEmpty) continue;
-      final m = metrics.first;
-      // Place the label toward the source end (not the centre) and only once
-      // per distinct label, so the middle of the canvas stays readable.
-      final mid = m.getTangentForOffset(m.length * 0.30)?.position;
-      if (mid != null &&
-          conn.label.trim().isNotEmpty &&
-          seenLabels.add(conn.label)) {
-        labels.add(_WireLabel(conn.label, mid, color));
+    final focus = selectedNodeId != null;
+    // Faded wires first, so the lit ones are drawn over them.
+    for (final pass in const [false, true]) {
+      for (final t in routes.trunks) {
+        if (_lit(t) == pass) _drawTrunk(canvas, t, lit: pass, strong: focus && pass);
       }
     }
 
-    // Labels go last so no later wire paints over them, and each is nudged to
-    // the nearest clear spot instead of stacking on its neighbours.
+    // Labels last, nudged clear of the cards and of each other.
+    final blocked = [for (final r in cards) r.inflate(6)];
     final placed = <Rect>[];
-    for (final l in labels) {
+    for (final t in routes.trunks) {
+      if (!_lit(t) || t.label == null || t.labelAnchor == null) continue;
+      final l = _WireLabel(t.label!, t.labelAnchor!, t.color);
       final spot = _labelSpot(l.text, l.anchor, blocked, placed);
-      if (spot == null) continue; // nowhere clear — the wire colour still reads
+      if (spot == null) continue; // nowhere clear — the colour still reads
       _drawLabel(canvas, l.text, spot.center, l.color);
       placed.add(spot);
     }
   }
 
+  void _drawTrunk(Canvas canvas, SchematicTrunk t,
+      {required bool lit, required bool strong}) {
+    final color = t.color.withAlpha(lit ? 235 : 38);
+    final width = strong ? 2.6 : 2.0;
+
+    if (strong) {
+      final glow = Paint()
+        ..color = t.color.withAlpha(70)
+        ..strokeWidth = 7
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
+      for (final s in t.segments) {
+        canvas.drawLine(s.a, s.b, glow);
+      }
+    }
+
+    final line = Paint()
+      ..color = color
+      ..strokeWidth = width
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    for (final s in t.segments) {
+      if (!s.isVertical || s.breaks.isEmpty) {
+        canvas.drawLine(s.a, s.b, line);
+        continue;
+      }
+      // Break the vertical where another wire crosses: "no connection here".
+      final x = s.a.dx;
+      final y0 = math.min(s.a.dy, s.b.dy), y1 = math.max(s.a.dy, s.b.dy);
+      var from = y0;
+      for (final y in [...s.breaks]..sort()) {
+        final to = y - _breakGap / 2;
+        if (to > from) canvas.drawLine(Offset(x, from), Offset(x, to), line);
+        from = y + _breakGap / 2;
+      }
+      if (y1 > from) canvas.drawLine(Offset(x, from), Offset(x, y1), line);
+    }
+
+    // Arrowheads into each target.
+    final fill = Paint()..color = color;
+    for (final (tip, dir) in t.arrows) {
+      final base = tip - dir * 7;
+      final n = Offset(-dir.dy, dir.dx) * 4;
+      canvas.drawPath(
+          Path()
+            ..moveTo(tip.dx, tip.dy)
+            ..lineTo(base.dx + n.dx, base.dy + n.dy)
+            ..lineTo(base.dx - n.dx, base.dy - n.dy)
+            ..close(),
+          fill);
+    }
+
+    // Junction dots where the wire splits.
+    for (final j in t.junctions) {
+      canvas.drawCircle(j, 4.4, Paint()..color = _ink);
+      canvas.drawCircle(j, 3.4, fill);
+    }
+
+    // One dot travelling each branch, source → target.
+    if (!lit) return;
+    final dot = Paint()..color = Colors.white.withAlpha(225);
+    final halo = Paint()
+      ..color = t.color.withAlpha(150)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+    for (var i = 0; i < t.branches.length; i++) {
+      final p = _along(t.branches[i], (animValue + i * 0.23) % 1.0);
+      if (p == null) continue;
+      canvas.drawCircle(p, 4, halo);
+      canvas.drawCircle(p, 2.1, dot);
+    }
+  }
+
+  /// The point a fraction [f] of the way along a polyline.
+  static Offset? _along(List<Offset> pts, double f) {
+    var total = 0.0;
+    for (var i = 1; i < pts.length; i++) {
+      total += (pts[i] - pts[i - 1]).distance;
+    }
+    if (total <= 0) return null;
+    var d = total * f;
+    for (var i = 1; i < pts.length; i++) {
+      final seg = (pts[i] - pts[i - 1]).distance;
+      if (d <= seg && seg > 0) return Offset.lerp(pts[i - 1], pts[i], d / seg);
+      d -= seg;
+    }
+    return pts.last;
+  }
+
   static const List<Offset> _labelNudges = [
-    Offset(0, -14),
-    Offset(0, 16),
-    Offset(0, -34),
-    Offset(0, 36),
-    Offset(48, -14),
-    Offset(-48, -14),
-    Offset(48, 16),
-    Offset(-48, 16),
-    Offset(0, -54),
-    Offset(0, 56),
+    Offset(0, -13),
+    Offset(0, 14),
+    Offset(0, -30),
+    Offset(0, 31),
+    Offset(40, -13),
+    Offset(-40, -13),
+    Offset(40, 14),
+    Offset(-40, 14),
+    Offset(0, -48),
+    Offset(0, 49),
   ];
 
-  TextPainter _layoutLabel(String text) => TextPainter(
+  TextPainter _layoutLabel(String text, Color color) => TextPainter(
         text: TextSpan(
           text: text,
-          style: const TextStyle(
-            fontSize: 9,
+          style: TextStyle(
+            fontSize: 9.5,
             fontWeight: FontWeight.w700,
-            color: Color(0xFFFFFFFF),
+            color: color,
             fontFamily: 'Space Grotesk',
           ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
 
-  /// First candidate position that clears the node cards, the labels already
+  /// First candidate position that clears the cards, the labels already
   /// placed, and the canvas edges. Null when every candidate collides.
   Rect? _labelSpot(
       String text, Offset anchor, List<Rect> blocked, List<Rect> placed) {
-    final tp = _layoutLabel(text);
+    final tp = _layoutLabel(text, Colors.white);
     final w = tp.width + 12;
     final h = tp.height + 7;
     for (final nudge in _labelNudges) {
-      final r = Rect.fromCenter(
-          center: anchor + nudge, width: w, height: h);
+      final r = Rect.fromCenter(center: anchor + nudge, width: w, height: h);
       if (r.left < 2 ||
           r.top < 2 ||
           r.right > canvasWidth - 2 ||
@@ -3732,73 +3851,30 @@ class _SchematicPainter extends CustomPainter {
     return null;
   }
 
-  void _drawDashedPath(Canvas canvas, Path path, Paint paint, double dashLen,
-      double gapLen, double phase) {
-    final metrics = path.computeMetrics();
-    for (final metric in metrics) {
-      final total = metric.length;
-      final phaseOffset = phase * (dashLen + gapLen);
-      double dist = -phaseOffset % (dashLen + gapLen);
-      if (dist < 0) dist += (dashLen + gapLen);
-      while (dist < total) {
-        final start = dist;
-        final end = (dist + dashLen).clamp(0, total);
-        if (start < total) {
-          final extracted =
-              metric.extractPath(start.toDouble(), end.toDouble());
-          canvas.drawPath(extracted, paint);
-        }
-        dist += dashLen + gapLen;
-      }
-    }
-  }
-
   void _drawLabel(Canvas canvas, String text, Offset pos, Color color) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          fontSize: 9,
-          fontWeight: FontWeight.w700,
-          color: color,
-          fontFamily: 'Space Grotesk',
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-
-
-    // Background — near-opaque chip with a hairline in the wire's own colour,
-    // so a label is always tied back to the line it belongs to.
+    final tp = _layoutLabel(text, color);
+    // Near-opaque chip with a hairline in the wire's own colour, so a label
+    // is always tied back to the line it belongs to.
     final bg = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: pos,
-        width: tp.width + 12,
-        height: tp.height + 7,
-      ),
+      Rect.fromCenter(center: pos, width: tp.width + 12, height: tp.height + 7),
       const Radius.circular(5),
     );
-    canvas.drawRRect(
-        bg, Paint()..color = const Color(0xFF050811).withAlpha(238));
+    canvas.drawRRect(bg, Paint()..color = const Color(0xFF050811).withAlpha(240));
     canvas.drawRRect(
       bg,
       Paint()
-        ..color = color.withAlpha(110)
+        ..color = color.withAlpha(130)
         ..strokeWidth = 1
         ..style = PaintingStyle.stroke,
     );
-
-    tp.paint(
-        canvas, Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2));
+    tp.paint(canvas, Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2));
   }
 
   @override
   bool shouldRepaint(_SchematicPainter old) =>
       old.animValue != animValue ||
       old.selectedNodeId != selectedNodeId ||
-      old.nodes != nodes ||
-      old.connections != connections ||
-      old.centers != centers;
+      !identical(old.routes, routes);
 }
 
 
