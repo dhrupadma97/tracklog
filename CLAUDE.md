@@ -148,13 +148,23 @@ Unattended, on the owner's PC, hourly via Task Scheduler. Nothing to click.
 Redrawn to read left → right: Vehicle & Power → Vehicle Buses → Sensors →
 Loggers & ECU → Software & Display. Wiring geometry lives in
 `schematic_router.dart` (pure dart:ui, tested by `test/schematic_router_test.dart`):
-each wire has its own port and lane, a bus feeding both loggers is one wire with
+each wire has its own port and lane, a feed into both loggers (CAN 1, CAN 2 and
+the HUF's TMS_CAN — HUF goes to the Raptor and the GL2000) is one wire with
 a ● split, a crossing is a break in the line, power feeds are ⚡ badges on the
 powered cards rather than wires, and wire labels show only where they add to the
 card names. Card heights come from the template's `y` values. CAN 3 · ADAS was
 dropped from the TATA BETA setup on request — off the schematic and the bus
-list, still on the OBD pinout. Unlocked saved configs re-sync to the template on
-open; an `adas_can` bus with a DBC attached is kept (`_retiredBusIds`).
+list, still on the OBD pinout. CANoe was dropped from the schematic too (it
+stays in the instrument list and on the Compatibility tab). Unlocked saved
+configs re-sync to the template on open; an `adas_can` bus with a DBC attached
+is kept (`_retiredBusIds`).
+
+Raptor CAN channels (owner, 8 Dec 2026), drawn as solid tags at the Raptor via
+`SchematicConnection.fromPort` / `toPort`: CAN 1 = vehicle CAN 1 · PT in, and
+also the Raptor's output CAN to the GL2000; CAN 2 = HUF TMS_CAN; CAN 3 =
+Display; CAN 4 = vehicle CAN 2 · Body. The Kvaser's channel is not yet known,
+so it has no tag. The GL2000's inputs are deliberately not numbered (only its
+"CAN 4 · VBOX" wire label).
 
 ## Supabase Edge Functions needed
 - `send-report-email` — must accept: `recipientEmail`, `recipientName`, `ccEmails[]`, `subject`, `htmlBody`, `reportType`

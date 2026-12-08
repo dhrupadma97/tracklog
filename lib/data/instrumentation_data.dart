@@ -715,12 +715,20 @@ class SchematicConnection {
   final BusProtocol protocol;
   final int? busIndex; // e.g., CAN 1, CAN 2, CAN 3
 
+  /// The channel this wire uses on the device at each end, e.g. 'CAN 3' on
+  /// the Raptor. Drawn as a small tag where the wire meets that card. Null =
+  /// not numbered.
+  final String? fromPort;
+  final String? toPort;
+
   const SchematicConnection({
     required this.fromNodeId,
     required this.toNodeId,
     required this.label,
     required this.protocol,
     this.busIndex,
+    this.fromPort,
+    this.toPort,
   });
 
   Map<String, dynamic> toJson() => {
@@ -729,6 +737,8 @@ class SchematicConnection {
         'label': label,
         'protocol': protocol.name,
         'busIndex': busIndex,
+        if (fromPort != null) 'fromPort': fromPort,
+        if (toPort != null) 'toPort': toPort,
       };
 
   factory SchematicConnection.fromJson(Map<String, dynamic> j) =>
@@ -738,6 +748,8 @@ class SchematicConnection {
         label: j['label'] as String? ?? '',
         protocol: busProtocolFromName(j['protocol'] as String?),
         busIndex: (j['busIndex'] as num?)?.toInt(),
+        fromPort: j['fromPort'] as String?,
+        toPort: j['toPort'] as String?,
       );
 }
 
@@ -910,7 +922,7 @@ final List<Instrument> instrumentCatalog = [
     description: 'TPMS receiver → tire pressure/temperature over CAN (TMS_CAN).',
     status: InstrumentStatus.inUse,
     quantity: 1,
-    notes: 'Tire-intelligence accessory. Typically feeds the Raptor CAL.',
+    notes: 'Tire-intelligence accessory. Feeds the Raptor CAL and the GL2000 (TMS_CAN).',
   ),
   Instrument(
     id: 'display_uiux',
@@ -978,13 +990,16 @@ final VehicleProfile tataBetaProfile = VehicleProfile(
   // takes it from here for every node id this template knows. Chosen so the
   // wiring reads in three bands (test/schematic_router_test.dart checks no
   // wire runs through a card and counts the crossings):
-  //   • top: HUF and Kvaser feed the Raptor from above;
+  //   • top: Kvaser flashes the Raptor from above; HUF splits into the
+  //     Raptor and the GL2000 down the lane nearest the loggers;
   //   • middle (0.30–0.50): the two buses run straight across the empty
   //     sensor column and split into the Raptor and GL2000. CAN 1 sits level
-  //     with the Raptor, which leaves the one crossing two buses into two
-  //     loggers cannot avoid;
+  //     with the Raptor. Three feeds (CAN 1, CAN 2, HUF) into both loggers
+  //     cross once per pair — three crossings, the fewest possible;
   //   • bottom: IMU → VBOX → GL2000, a self-contained path from below.
-  // Raptor → Display and GL2000 → CANoe are straight lines at their height.
+  // Raptor → Display is a straight line at its height. CANoe is not in the
+  // setup — dropped from the schematic on request, 8 Dec 2026 (it stays in
+  // the instrument list as owned gear).
   schematicNodes: [
     // ── Vehicle + power, buses ──
     SchematicNode(id: 'obd_port', label: 'Vehicle OBD', sublabel: 'TATA BETA', nodeType: InstrumentCategory.connector, x: 0.06, y: 0.40),
@@ -999,31 +1014,36 @@ final VehicleProfile tataBetaProfile = VehicleProfile(
     SchematicNode(id: 'huf', label: 'HUF', sublabel: 'TPMS', nodeType: InstrumentCategory.receiver, instrumentId: 'huf_receiver', x: 0.30, y: 0.12),
     SchematicNode(id: 'imu', label: 'IMU', sublabel: 'Inertial', nodeType: InstrumentCategory.sensor, instrumentId: 'imu', x: 0.30, y: 0.72),
     SchematicNode(id: 'vbox', label: 'VBOX 3i', sublabel: 'Dual Antenna', nodeType: InstrumentCategory.sensor, instrumentId: 'vbox_3i_dual', x: 0.30, y: 0.90),
-    // ── Software / display, level with what feeds them ──
+    // ── Display, level with the Raptor that drives it ──
     SchematicNode(id: 'display', label: 'Display', sublabel: 'UI/UX', nodeType: InstrumentCategory.display, instrumentId: 'display_uiux', x: 0.74, y: 0.30),
-    SchematicNode(id: 'pc_canoe', label: 'CANoe', sublabel: 'Alt logger / PC', nodeType: InstrumentCategory.software, instrumentId: 'canoe', x: 0.64, y: 0.66),
   ],
   schematicConnections: [
     // OBD → buses
     SchematicConnection(fromNodeId: 'obd_port', toNodeId: 'can1_bus', label: 'PT_CAN',  protocol: BusProtocol.can2A, busIndex: 1),
     SchematicConnection(fromNodeId: 'obd_port', toNodeId: 'can2_bus', label: 'Body',    protocol: BusProtocol.can2A, busIndex: 2),
-    // Parallel backbone (R8): every bus → GL2000 AND Raptor CAL
+    // Parallel backbone (R8): every bus → GL2000 AND Raptor CAL.
+    // Raptor CAN channels (Dhrupad, 8 Dec 2026): CAN 1 and CAN 4 are the
+    // vehicle inputs, CAN 2 the HUF, CAN 3 the Display; Raptor CAN 1 is also
+    // its output CAN into the logger. The Kvaser's channel is not yet known.
     SchematicConnection(fromNodeId: 'can1_bus', toNodeId: 'gl2000', label: 'CAN 1', protocol: BusProtocol.can2A, busIndex: 1),
-    SchematicConnection(fromNodeId: 'can1_bus', toNodeId: 'raptor', label: 'CAN 1', protocol: BusProtocol.can2A, busIndex: 1),
+    SchematicConnection(fromNodeId: 'can1_bus', toNodeId: 'raptor', label: 'CAN 1', protocol: BusProtocol.can2A, busIndex: 1, toPort: 'CAN 1'),
     SchematicConnection(fromNodeId: 'can2_bus', toNodeId: 'gl2000', label: 'CAN 2', protocol: BusProtocol.can2A, busIndex: 2),
-    SchematicConnection(fromNodeId: 'can2_bus', toNodeId: 'raptor', label: 'CAN 2', protocol: BusProtocol.can2A, busIndex: 2),
-    // HUF TPMS receiver feeds tire pressure/temperature INTO the Raptor, which
-    // runs the models and drives the Display.
-    SchematicConnection(fromNodeId: 'huf',    toNodeId: 'raptor',  label: 'TMS_CAN', protocol: BusProtocol.can2A),
-    SchematicConnection(fromNodeId: 'raptor', toNodeId: 'display', label: 'Display', protocol: BusProtocol.can2A),
+    SchematicConnection(fromNodeId: 'can2_bus', toNodeId: 'raptor', label: 'CAN 2', protocol: BusProtocol.can2A, busIndex: 2, toPort: 'CAN 4'),
+    // HUF TPMS receiver: tire pressure/temperature (TMS_CAN) goes INTO the
+    // Raptor, which runs the models and drives the Display, AND into the
+    // GL2000 (Vector "GLM") so it is logged with the vehicle buses (Dhrupad,
+    // 8 Dec 2026). Same label, so it draws as one wire that splits.
+    SchematicConnection(fromNodeId: 'huf',    toNodeId: 'raptor',  label: 'TMS_CAN', protocol: BusProtocol.can2A, toPort: 'CAN 2'),
+    SchematicConnection(fromNodeId: 'huf',    toNodeId: 'gl2000',  label: 'TMS_CAN', protocol: BusProtocol.can2A),
+    SchematicConnection(fromNodeId: 'raptor', toNodeId: 'display', label: 'Display', protocol: BusProtocol.can2A, fromPort: 'CAN 3'),
+    // The Raptor's output CAN goes to the logger on its CAN 1 — the vehicle
+    // CAN 1 it also listens on, hence CAN 1's colour.
+    SchematicConnection(fromNodeId: 'raptor', toNodeId: 'gl2000',  label: 'Output',  protocol: BusProtocol.can2A, busIndex: 1, fromPort: 'CAN 1'),
     // VBOX chain — separate entity: IMU → VBOX. The VBOX (with the IMU fused
     // in) arrives on its OWN CAN channel into the logger, alongside the two
     // vehicle buses rather than in parallel with them. No vehicle CAN goes in.
     SchematicConnection(fromNodeId: 'imu',  toNodeId: 'vbox',   label: 'IMU',           protocol: BusProtocol.imu),
     SchematicConnection(fromNodeId: 'vbox', toNodeId: 'gl2000', label: 'CAN 4 · VBOX',  protocol: BusProtocol.can2A, busIndex: 4),
-    // Logged data is pulled into CANoe on the PC (CANoe is the alternative
-    // logger for the same channels, not a second live tap).
-    SchematicConnection(fromNodeId: 'gl2000', toNodeId: 'pc_canoe', label: 'Offload', protocol: BusProtocol.can2A),
     // Calibration: Kvaser flashes the Raptor ECU firmware
     SchematicConnection(fromNodeId: 'kvaser', toNodeId: 'raptor', label: 'Flash', protocol: BusProtocol.can2A),
     // Power

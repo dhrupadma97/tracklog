@@ -46,10 +46,19 @@ for CANoe/CANape but a GL1000 logger can't join an FD bus") and **answer queries
   one with a DBC attached is kept.
 - **Schematic reads left → right and is routed by `schematic_router.dart`** (Dhrupad 2026-12-08:
   "make the schematic more easy understanding one and clear"). Five fixed columns; each wire has
-  its own port and lane; a bus feeding both loggers is ONE wire with a ● split; a crossing is a
-  break in the line; power is a ⚡ badge on the powered card, not a wire; a wire label shows only
-  if it says more than the two card names. `test/schematic_router_test.dart` holds the template
-  to one crossing and no wire through a card — move a card (its `y`) and run it.
+  its own port and lane; a feed into both loggers (CAN 1, CAN 2, and the HUF's TMS_CAN — HUF goes
+  to the Raptor AND the GL2000 "GLM", Dhrupad 2026-12-08) is ONE wire with a ● split; a crossing
+  is a break in the line; power is a ⚡ badge on the powered card, not a wire; a wire label shows
+  only if it says more than the two card names. `test/schematic_router_test.dart` holds the
+  template to one crossing per pair of feeds into both loggers (3 today — the fewest possible)
+  and no wire through a card — move a card (its `y`) or add a feed and run it.
+- **CANoe is off the schematic** (Dhrupad 2026-12-08: "avoid this as well") — no `pc_canoe` card
+  or GL2000 → CANoe "Offload" wire. It stays in the catalog and the Validation vertical.
+- **Raptor CAN channels** (Dhrupad 2026-12-08): CAN 1 = vehicle CAN 1 · PT in AND the Raptor's
+  output CAN to the GL2000 (drawn as a Raptor → GL2000 "Output" wire in CAN 1's colour);
+  CAN 2 = HUF TMS_CAN; CAN 3 = Display; CAN 4 = vehicle CAN 2 · Body. Stored on the wire as
+  `SchematicConnection.toPort` / `fromPort` and drawn as solid tags at the Raptor. Kvaser's
+  channel is unknown — no tag until the owner gives it. GL2000 inputs are NOT numbered (owner's choice).
 - **Animated OBD-II pinout per vehicle** — render the 16-pin OBD-II connector from each vehicle's
   `obdPinout`, glow/animate active pins by bus (CAN/LIN/power/ground). Data already exists
   (`tataBetaOBDPinout`).

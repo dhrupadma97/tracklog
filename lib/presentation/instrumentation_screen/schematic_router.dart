@@ -17,7 +17,9 @@
 //  • two cards stacked in a column with nothing between them are joined by a
 //    straight vertical line;
 //  • power feeds are not drawn as wires — they climbed across every bus — the
-//    powered cards carry a ⚡ badge instead ([SchematicRoutes.powerFeeds]).
+//    powered cards carry a ⚡ badge instead ([SchematicRoutes.powerFeeds]);
+//  • a wire with a [SchematicConnection.fromPort] / [SchematicConnection.toPort]
+//    gets a channel tag ('CAN 3') where it meets that card ([PortTag]).
 
 import 'dart:math' as math;
 import 'dart:ui';
@@ -64,10 +66,42 @@ class SchematicTrunk {
   String? label;
   Offset? labelAnchor;
 
+  /// Channel tags ('CAN 3') where a wire meets a numbered device.
+  final List<PortTag> portTags = [];
+
   SchematicTrunk(this.sourceId, this.conns, this.color);
 
   bool touches(String nodeId) =>
       sourceId == nodeId || conns.any((c) => c.toNodeId == nodeId);
+}
+
+/// Which channel a wire uses on a device, shown where it meets the card.
+class PortTag {
+  final String nodeId;
+  final String text;
+
+  /// The port on the card edge.
+  final Offset port;
+
+  /// Unit vector pointing out of the card at [port].
+  final Offset outward;
+
+  /// True at the wire's target, where an arrowhead sits between the card and
+  /// the tag.
+  final bool atTarget;
+
+  const PortTag(this.nodeId, this.text, this.port, this.outward, {required this.atTarget});
+
+  static const double width = 34;
+  static const double height = 12;
+
+  /// Where the tag is drawn: just outside the card, beyond the arrowhead.
+  Rect get rect {
+    final gap = atTarget ? 10.0 : 3.0;
+    final half = outward.dx != 0 ? width / 2 : height / 2;
+    return Rect.fromCenter(
+        center: port + outward * (gap + half), width: width, height: height);
+  }
 }
 
 class SchematicRoutes {
@@ -193,10 +227,10 @@ SchematicRoutes routeSchematic({
             srcRight: right, tgtLeft: !right);
       }
     } else if (cb > ca) {
-      key = 'f|${c.fromNodeId}|$cv|$cb';
+      key = 'f|${c.fromNodeId}|$cv|$cb|${c.fromPort}';
       make = (t) => _Build(t, _Kind.forward, cb - 1, srcRight: true, tgtLeft: true);
     } else {
-      key = 'b|${c.fromNodeId}|$cv|$cb';
+      key = 'b|${c.fromNodeId}|$cv|$cb|${c.fromPort}';
       make = (t) => _Build(t, _Kind.backward, cb, srcRight: false, tgtLeft: false);
     }
     final existing = builds[key];
@@ -274,6 +308,13 @@ SchematicRoutes routeSchematic({
       out.segments.add(WireSegment(p0, p1));
       out.branches.add([p0, p1]);
       out.arrows.add((p1, Offset(0, down ? 1 : -1)));
+      final dir = Offset(0, down ? 1 : -1);
+      if (c.fromPort != null) {
+        out.portTags.add(PortTag(c.fromNodeId, c.fromPort!, p0, dir, atTarget: false));
+      }
+      if (c.toPort != null) {
+        out.portTags.add(PortTag(c.toNodeId, c.toPort!, p1, -dir, atTarget: true));
+      }
       continue;
     }
     final x = t.laneX;
@@ -282,11 +323,20 @@ SchematicRoutes routeSchematic({
     if (t.hi - t.lo >= 0.5) {
       out.segments.add(WireSegment(Offset(x, t.lo), Offset(x, t.hi)));
     }
+    final fromPort = out.conns.first.fromPort; // part of the trunk key
+    if (fromPort != null) {
+      out.portTags.add(PortTag(out.sourceId, fromPort, src,
+          Offset(t.srcRight ? 1 : -1, 0), atTarget: false));
+    }
     for (final c in out.conns) {
       final p = t.tgtPorts[c]!;
       out.segments.add(WireSegment(Offset(x, p.dy), p));
       out.branches.add([src, Offset(x, src.dy), Offset(x, p.dy), p]);
       out.arrows.add((p, Offset(p.dx > x ? 1 : -1, 0)));
+      if (c.toPort != null) {
+        out.portTags.add(PortTag(c.toNodeId, c.toPort!, p,
+            Offset(t.tgtLeft ? -1 : 1, 0), atTarget: true));
+      }
     }
     // A junction where three or more runs meet on the lane.
     final ys = <double>{t.inY, ...t.outYs};

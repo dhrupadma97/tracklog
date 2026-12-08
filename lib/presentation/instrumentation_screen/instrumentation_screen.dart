@@ -1345,7 +1345,8 @@ class _SchematicTabState extends State<_SchematicTab>
   /// Identity of one wire — direction, label, protocol and bus index — so two
   /// wiring sets can be compared without depending on ordering.
   static String _wireKey(SchematicConnection c) =>
-      '${c.fromNodeId}>${c.toNodeId}|${c.label}|${c.protocol.name}|${c.busIndex}';
+      '${c.fromNodeId}>${c.toNodeId}|${c.label}|${c.protocol.name}|${c.busIndex}'
+      '|${c.fromPort}|${c.toPort}';
 
   /// True when a stored config no longer matches the built-in template: it
   /// references an instrument that no longer exists, is missing a node the
@@ -1508,7 +1509,8 @@ class _SchematicTabState extends State<_SchematicTab>
             child: Text(
               'How to read: signals flow left → right. Each colour is one '
               'wire; a ● is where it splits to two devices, and a break in a '
-              'line means it only crosses. ⚡ = powered from the Power '
+              'line means it only crosses. A solid tag (CAN 1) is the channel '
+              'that wire uses on the Raptor. ⚡ = powered from the Power '
               'Breakout. Tap a box to light up its wires and see its details.',
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 10,
@@ -3702,9 +3704,17 @@ class _SchematicPainter extends CustomPainter {
       }
     }
 
-    // Labels last, nudged clear of the cards and of each other.
+    // Channel tags ('CAN 3') at the device they number, then wire labels,
+    // nudged clear of the cards, the tags and each other.
     final blocked = [for (final r in cards) r.inflate(6)];
     final placed = <Rect>[];
+    for (final t in routes.trunks) {
+      if (!_lit(t)) continue;
+      for (final tag in t.portTags) {
+        _drawPortTag(canvas, tag, t.color);
+        placed.add(tag.rect.inflate(2));
+      }
+    }
     for (final t in routes.trunks) {
       if (!_lit(t) || t.label == null || t.labelAnchor == null) continue;
       final l = _WireLabel(t.label!, t.labelAnchor!, t.color);
@@ -3849,6 +3859,28 @@ class _SchematicPainter extends CustomPainter {
       return r;
     }
     return null;
+  }
+
+  /// A solid chip in the wire's colour, like a sleeve on a cable, so a
+  /// channel number never reads as a wire label.
+  void _drawPortTag(Canvas canvas, PortTag tag, Color color) {
+    final r = RRect.fromRectAndRadius(tag.rect, const Radius.circular(3));
+    canvas.drawRRect(r, Paint()..color = color.withAlpha(240));
+    final tp = TextPainter(
+      text: TextSpan(
+        text: tag.text,
+        style: const TextStyle(
+          fontSize: 8,
+          fontWeight: FontWeight.w800,
+          color: _ink,
+          fontFamily: 'Space Grotesk',
+          height: 1.0,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout(maxWidth: PortTag.width - 2);
+    tp.paint(canvas, tag.rect.center - Offset(tp.width / 2, tp.height / 2));
   }
 
   void _drawLabel(Canvas canvas, String text, Offset pos, Color color) {
