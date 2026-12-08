@@ -23,7 +23,9 @@
 param(
   [int]$DaysBack = 7,
   [string]$OutDir = '',
-  # Skip the emails/drafts (still logs to TrackLog).
+  # Back-fill quietly: log everything to TrackLog, send no report emails and
+  # leave no drafts, and mark those emails as handled so a later run does not
+  # mail them either. For history the team has already dealt with.
   [switch]$NoNotify
 )
 
@@ -76,7 +78,18 @@ try {
 $out | ForEach-Object { Write-Log "ingest: $_" }
 if ($ingestExit -ne 0) { Write-Log "Ingest finished with errors (exit $ingestExit)." }
 
-if ($NoNotify) { exit $ingestExit }
+if ($NoNotify) {
+  $quiet = 0
+  Get-ChildItem -LiteralPath $OutDir -Recurse -Filter processed.json | ForEach-Object {
+    $marker = Join-Path $_.DirectoryName 'notified.json'
+    if (Test-Path -LiteralPath $marker) { return }
+    @{ at = (Get-Date).ToString('s'); emailed = $false; backlog = $true } | ConvertTo-Json |
+      Set-Content -LiteralPath $marker -Encoding UTF8
+    $quiet++
+  }
+  Write-Log "Quiet back-fill: $quiet email(s) logged to TrackLog, none mailed."
+  exit $ingestExit
+}
 
 # ── 3. Tell you: report email to yourself, draft reply to NATRAX ───────────
 $outlook = New-Object -ComObject Outlook.Application

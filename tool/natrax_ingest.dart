@@ -470,6 +470,18 @@ Future<String> _describeInvoice(ParsedInvoice inv, String fileName) async {
       .select('project_name')
       .eq('invoice_number', inv.invoiceNumber!);
   final held = rows.isNotEmpty;
+
+  // A NATRAX credit note is laid out like an invoice and quotes the invoice
+  // it reverses ("Sales Credit Note Against Invoice No. INV/26-27/803"), so
+  // the parser reads that number as its own. Seen 6 Nov 2026: reported as
+  // "invoice 803, ₹62,226" when it was a ₹62,226 CREDIT against 803.
+  if (RegExp(r'^\s*credit note\s*$', caseSensitive: false, multiLine: true)
+          .hasMatch(inv.rawText) ||
+      fileName.toLowerCase().contains('credit note')) {
+    final money = inv.totalAmount == null ? '' : ' for ${_inr.format(inv.totalAmount)}';
+    return 'Credit note$money against invoice ${inv.invoiceNumber}. '
+        '${held ? 'That invoice is recorded in TrackLog — reduce it by this credit.' : 'That invoice is NOT recorded in TrackLog.'}';
+  }
   final period = inv.periodMonth == null
       ? ''
       : ' for ${_monthFmt.format(DateTime.parse('${inv.periodMonth}-01'))}';
