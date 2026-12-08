@@ -15,12 +15,26 @@ concurrency:
   group: "pages"
   cancel-in-progress: true
 
+# Action versions, December 2026. These were on the v4 generation, which runs
+# on Node 20; GitHub now forces those onto Node 24 and prints a deprecation
+# warning on every run, and will eventually stop forcing and start failing.
+#
+# Two of these pairs have to move together, so bump them as pairs:
+#   upload-artifact      <-> download-artifact   (v7 <-> v8)
+#   upload-pages-artifact <-> deploy-pages       (v5 <-> v5)
+# An artifact written by one generation is not readable by the other, and the
+# mismatch does not show up until deploy-firebase tries to download what build
+# uploaded — a failure two jobs away from its cause.
+#
+# upload-pages-artifact v4 stopped including dotfiles. The only one in
+# build/web is .last_build_id, which is Flutter's own incremental-build marker
+# and is never fetched by the browser, so the served site is unchanged.
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -136,7 +150,7 @@ jobs:
           sed -i "s|<!-- GOOGLE_MAPS_SCRIPT_PLACEHOLDER -->|<script src=\"https://maps.googleapis.com/maps/api/js?key=${MAPS_KEY}\"></script>|g" build/web/index.html
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: build/web
 
@@ -174,7 +188,7 @@ jobs:
           sed -i "s|<!-- GOOGLE_MAPS_SCRIPT_PLACEHOLDER -->|<script src=\"https://maps.googleapis.com/maps/api/js?key=${MAPS_KEY}\"></script>|g" build/web/index.html
 
       - name: Upload Firebase build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: firebase-web-build
           path: build/web
@@ -188,17 +202,17 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   deploy-firebase:
     needs: build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download Firebase build artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: firebase-web-build
           path: build/web
@@ -223,10 +237,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'zulu'
           java-version: '17'
@@ -251,7 +265,7 @@ jobs:
             --dart-define=RESEND_API_KEY=${{ secrets.RESEND_API_KEY }}
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tracklog-app-release
           path: build/app/outputs/flutter-apk/app-release.apk
