@@ -27,6 +27,8 @@ import '../presentation/instrumentation_screen/instrumentation_screen.dart';
 import '../presentation/muster_screen/muster_screen.dart';
 import '../presentation/test_cases_screen/test_cases_screen.dart';
 import '../presentation/reconcile_screen/reconcile_screen.dart';
+import '../presentation/approvals_screen/approvals_screen.dart';
+import '../presentation/approvals_screen/field_account_guard.dart';
 
 class AppRoutes {
   static const String initial = '/';
@@ -55,6 +57,8 @@ class AppRoutes {
   static const String dailyLog = '/daily-log-screen';
   // NATRAX month reconciliation: utilisation sheet -> questions -> invoice.
   static const String reconcile = '/reconcile-screen';
+  // Entries from the TrackLog Field app, waiting for the owner (branch 16).
+  static const String approvals = '/approvals-screen';
 }
 
 
@@ -233,8 +237,11 @@ final GoRouter appRouter = GoRouter(
       ),
     ),
     StatefulShellRoute.indexedStack(
+      // FieldAccountGuard: a TrackLog Field (technician) account that is not
+      // a writer sees "this account is for the field app" instead of the
+      // tabs. Writers and managers pass straight through.
       builder: (context, state, navigationShell) =>
-          AppScaffold(navigationShell: navigationShell),
+          FieldAccountGuard(child: AppScaffold(navigationShell: navigationShell)),
       branches: [
         StatefulShellBranch(
           routes: [
@@ -379,6 +386,16 @@ final GoRouter appRouter = GoRouter(
             GoRoute(
               path: AppRoutes.reconcile,
               builder: (context, state) => const ReconcileScreen(),
+            ),
+          ],
+        ),
+        // Branch 16: Approvals - entries sent from the TrackLog Field app,
+        // approved or turned down by a writer (tab shown to writers only).
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: AppRoutes.approvals,
+              builder: (context, state) => const ApprovalsScreen(),
             ),
           ],
         ),

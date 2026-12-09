@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import './app_navigation.dart';
 import '../services/engineer_auth_service.dart';
+import '../services/field_submission_service.dart';
 import '../services/project_registry.dart';
 
 class AppScaffold extends StatelessWidget {
@@ -75,6 +77,9 @@ class _WideScaffoldState extends State<_WideScaffold> {
   bool _canWrite = false;
   EngineerProfile? _profile;
 
+  /// Re-reads the Approvals badge every few minutes (writers only).
+  Timer? _pendingPoll;
+
   @override
   void initState() {
     super.initState();
@@ -82,6 +87,12 @@ class _WideScaffoldState extends State<_WideScaffold> {
     // Programmes added from the app, so every picker offers them wherever
     // the session starts - not only once the Projects screen has loaded.
     ProjectRegistry.instance.load();
+  }
+
+  @override
+  void dispose() {
+    _pendingPoll?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadRole() async {
@@ -93,7 +104,17 @@ class _WideScaffoldState extends State<_WideScaffold> {
         _isManager = profile?.userRole == 'manager';
         _canWrite = canWrite;
       });
+      if (canWrite) _startPendingPoll();
     }
+  }
+
+  /// Field-app entries waiting for approval, for the badge. A missing table
+  /// (migration not applied) leaves the count at 0: no badge, no error.
+  void _startPendingPoll() {
+    FieldSubmissionService.instance.refreshPendingCount();
+    _pendingPoll?.cancel();
+    _pendingPoll = Timer.periodic(const Duration(minutes: 3),
+        (_) => FieldSubmissionService.instance.refreshPendingCount());
   }
 
   List<_NavItem> _getItems() {
@@ -145,6 +166,15 @@ class _WideScaffoldState extends State<_WideScaffold> {
         activeIcon: Icons.edit_note_rounded,
         label: 'Manual Entry',
         branch: 3,
+      ));
+      // 4b. Approvals - entries from the TrackLog Field app, writers only
+      // (they are the ones the database lets approve). Mobile has it too.
+      items.add(_NavItem(
+        icon: Icons.approval_outlined,
+        activeIcon: Icons.approval,
+        label: 'Approvals',
+        branch: 16,
+        badge: FieldSubmissionService.instance.pendingCount,
       ));
     }
 
@@ -530,6 +560,29 @@ class _RailItem extends StatelessWidget {
                     : const Color(0xFF6B7490),
               ),
             ),
+            if (item.badge != null) ...[
+              const Spacer(),
+              ValueListenableBuilder<int>(
+                valueListenable: item.badge!,
+                builder: (context, n, _) => n <= 0
+                    ? const SizedBox.shrink()
+                    : Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFB547),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$n',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.black,
+                          ),
+                        ),
+                      ),
+              ),
+            ],
           ],
         ),
       ),
@@ -542,10 +595,14 @@ class _NavItem {
   final IconData activeIcon;
   final String label;
   final int branch;
+
+  /// A count shown on the item when above zero (Approvals: entries waiting).
+  final ValueListenable<int>? badge;
   const _NavItem({
     required this.icon,
     required this.activeIcon,
     required this.label,
     required this.branch,
+    this.badge,
   });
 }

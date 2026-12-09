@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -103,19 +103,33 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
+      # On failure the reason is also posted as an annotation on the run, so
+      # it can be read without signing in to download the full log.
       - name: Build TrackLog Admin (owner)
         run: |
+          set -o pipefail
           flutter build apk --release --flavor admin -t lib/main.dart \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }} \
             --dart-define=GOOGLE_WEB_CLIENT_ID=${{ secrets.GOOGLE_WEB_CLIENT_ID }} \
-            --dart-define=GOOGLE_MAPS_API_KEY=${{ secrets.GOOGLE_MAPS_API_KEY }}
+            --dart-define=GOOGLE_MAPS_API_KEY=${{ secrets.GOOGLE_MAPS_API_KEY }} \
+            2>&1 | tee "$RUNNER_TEMP/admin.log" || {
+              MSG=$(grep -iE "error|what went wrong|failed|exception|\* " "$RUNNER_TEMP/admin.log" | tail -30 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+              echo "::error title=Admin build failed::${MSG}"
+              exit 1
+            }
 
       - name: Build TrackLog Field (technician)
         run: |
+          set -o pipefail
           flutter build apk --release --flavor field -t lib/main_field.dart \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
-            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }} \
+            2>&1 | tee "$RUNNER_TEMP/field.log" || {
+              MSG=$(grep -iE "error|what went wrong|failed|exception|\* " "$RUNNER_TEMP/field.log" | tail -30 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+              echo "::error title=Field build failed::${MSG}"
+              exit 1
+            }
 
       - name: Name the APKs
         run: |

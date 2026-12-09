@@ -1,0 +1,435 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import 'package:tracklog/presentation/approvals_screen/approvals_backend.dart';
+import 'package:tracklog/presentation/approvals_screen/approvals_screen.dart';
+import 'package:tracklog/presentation/approvals_screen/field_account_guard.dart';
+import 'package:tracklog/services/field_submission.dart';
+import 'package:tracklog/services/field_submission_service.dart' show ApprovalContext, FieldUser;
+import 'package:tracklog/services/muster_service.dart';
+
+/// Approvals (9 Dec 2026): the owner's side of the field apps, with prices.
+/// Laid out at phone and desktop sizes; the money shown is FieldMergePlan's.
+
+final _now = DateTime(2026, 12, 9, 10);
+final _day = DateTime(2026, 12, 9);
+
+FieldSubmission _sub({String id = 's1', DateTime? day, String? programme = 'Tata Harrier EV PoC'}) =>
+    FieldSubmission(
+      id: id,
+      clientId: 'c-$id',
+      entryDate: day ?? _day,
+      projectName: programme,
+      payload: const FieldPayload(
+        people: [
+          FieldPerson('Ravi Kumar', timeIn: '08:30', timeOut: '17:30'),
+          FieldPerson('Suresh Patel', timeIn: '09:00', timeOut: '17:00'),
+        ],
+        workshop: true,
+        services: [FieldService('S16', count: 3), FieldService('S10', kwh: 42.5)],
+        items: [FieldItem(kRimsRentalItem, quantity: 4)],
+        note: 'Tyres changed on the Harrier',
+      ),
+      submittedName: 'Ravi Kumar',
+      submittedEmail: 'ravi@example.com',
+      submittedAt: DateTime.utc(2026, 12, 9, 12, 40),
+    );
+
+class FakeApprovals implements ApprovalsBackend {
+  bool writer = true;
+  final _pending = ValueNotifier<int>(0);
+  List<FieldSubmission> waitingList = [_sub()];
+  List<FieldSubmission> decidedList = [];
+  Object? waitingError;
+  ApprovalContext ctx = (manpowerPo: '8242399275', manpowerRatePerDay: 1800.0, existing: <MusterDay>[]);
+  Object? approveError;
+  Map<String, dynamic> result = {
+    'muster_rows': 2,
+    'service_lines': 2,
+    'other_entries': 1,
+    'people': 2,
+    'new_names': 0,
+  };
+  final approvals = <({FieldSubmission sub, FieldMergePlan plan, String? note, bool dryRun})>[];
+  final rejections = <(String, String)>[];
+  List<FieldUser> users = [
+    FieldUser('mohan@example.com', 'Mohan Lal', '98765 43210', 'requested', DateTime(2026, 12, 8)),
+    FieldUser('ravi@example.com', 'Ravi Kumar', null, 'approved', DateTime(2026, 12, 1)),
+    FieldUser('old@example.com', '', null, 'blocked', DateTime(2026, 11, 1)),
+  ];
+  List<String> rosterNames = ['Ravi Kumar', 'Suresh Patel'];
+  final decisions = <(String, bool)>[];
+  final added = <String>[];
+  final hidden = <String>[];
+
+  @override
+  Future<bool> canWrite() async => writer;
+  @override
+  ValueListenable<int> get pendingCount => _pending;
+
+  @override
+  Future<List<FieldSubmission>> waiting() async {
+    if (waitingError != null) throw waitingError!;
+    _pending.value = waitingList.length;
+    return List.of(waitingList);
+  }
+
+  @override
+  Future<List<FieldSubmission>> decided() async => List.of(decidedList);
+
+  @override
+  Future<ApprovalContext> contextFor(DateTime day) async => ctx;
+
+  @override
+  Future<Map<String, dynamic>> approve(FieldSubmission sub, FieldMergePlan plan,
+      {String? note, bool dryRun = false}) async {
+    approvals.add((sub: sub, plan: plan, note: note, dryRun: dryRun));
+    if (approveError != null) throw approveError!;
+    if (!dryRun) waitingList.removeWhere((s) => s.id == sub.id);
+    return {...result, if (dryRun) 'dry_run': true};
+  }
+
+  @override
+  Future<void> reject(FieldSubmission sub, String reason) async {
+    rejections.add((sub.id!, reason));
+    waitingList.removeWhere((s) => s.id == sub.id);
+  }
+
+  @override
+  Future<List<FieldUser>> fieldUsers() async => users;
+  @override
+  Future<void> decideFieldUser(String email, {required bool approve}) async =>
+      decisions.add((email, approve));
+  @override
+  Future<List<String>> roster() async => rosterNames;
+  @override
+  Future<void> addToRoster(String name) async => added.add(name);
+  @override
+  Future<void> hideFromRoster(String name) async => hidden.add(name);
+}
+
+const _sizes = [Size(360, 780), Size(412, 915), Size(1280, 900)];
+
+Future<void> _settle(WidgetTester t, [int frames = 8]) async {
+  for (var i = 0; i < frames; i++) {
+    await t.pump(const Duration(milliseconds: 60));
+  }
+}
+
+Future<void> _pump(WidgetTester t, ApprovalsBackend b, Size size) async {
+  t.view.physicalSize = size;
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.resetPhysicalSize);
+  addTearDown(t.view.resetDevicePixelRatio);
+  await t.pumpWidget(MaterialApp(
+    theme: ThemeData.dark(useMaterial3: true),
+    home: ApprovalsScreen(backend: b, clock: () => _now),
+  ));
+  await _settle(t);
+}
+
+Finder? _visibleList() {
+  for (final k in ['waiting-list', 'decided-list', 'technicians-list']) {
+    final f = find.descendant(of: find.byKey(Key(k)), matching: find.byType(Scrollable));
+    if (f.evaluate().isNotEmpty) return f.first;
+  }
+  return null;
+}
+
+Future<Finder> _reveal(WidgetTester t, Finder f) async {
+  final list = _visibleList();
+  if (f.evaluate().isEmpty && list != null) {
+    for (final dir in [-1.0, 1.0]) {
+      for (var i = 0; i < 60 && f.evaluate().isEmpty; i++) {
+        final pos = t.state<ScrollableState>(list).position;
+        if (dir < 0 ? pos.pixels >= pos.maxScrollExtent : pos.pixels <= 0) break;
+        await t.drag(list, Offset(0, 250 * dir));
+        await t.pump();
+      }
+    }
+  }
+  await t.ensureVisible(f);
+  await t.pump();
+  return f;
+}
+
+Future<void> _tap(WidgetTester t, Finder f) async {
+  await _reveal(t, f);
+  await t.tap(f);
+  await _settle(t, 4);
+}
+
+Future<void> _scrollThrough(WidgetTester t) async {
+  final list = _visibleList();
+  if (list == null) return;
+  for (var i = 0; i < 40; i++) {
+    final pos = t.state<ScrollableState>(list).position;
+    if (pos.pixels >= pos.maxScrollExtent) break;
+    await t.drag(list, const Offset(0, -300));
+    await t.pump();
+  }
+}
+
+String _text(WidgetTester t, String key) => t.widget<Text>(find.byKey(Key(key))).data!;
+
+void main() {
+  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+
+  for (final size in _sizes) {
+    final label = '${size.width.toInt()}×${size.height.toInt()}';
+
+    testWidgets('a waiting entry: attendance, priced lines, total ($label)', (t) async {
+      final b = FakeApprovals()
+        ..ctx = (
+          manpowerPo: '8242399275',
+          manpowerRatePerDay: 1800.0,
+          existing: [MusterDay(date: _day, headCount: 3, poNumber: '8242399275')],
+        )
+        ..decidedList = [
+          _sub(id: 'old', day: DateTime(2026, 12, 5)).copyWith(status: FieldStatus.approved),
+        ];
+      await _pump(t, b, size);
+      expect(find.text('Waiting (1)'), findsOneWidget);
+      expect(find.text('Head count 2'), findsOneWidget);
+      expect(find.text('Ravi Kumar'), findsOneWidget);
+      expect(find.text('09:00 – 17:00'), findsOneWidget);
+
+      // 2 × ₹1,800 manpower + ₹5,000 workshop (worst case) + 3 × ₹67.80
+      // Bisleri + 42.5 kWh × ₹25 = ₹9,865.90; rims are a record, no cost.
+      await _reveal(t, find.byKey(const Key('amount-manpower')));
+      expect(_text(t, 'amount-manpower'), '₹3,600');
+      expect(await _reveal(t, find.textContaining('replaces 3 already in the muster')), findsOneWidget);
+      await _reveal(t, find.byKey(const Key('amount-workshop')));
+      expect(_text(t, 'amount-workshop'), '₹5,000');
+      expect(await _reveal(t, find.text('accrued · worst case')), findsOneWidget);
+      await _reveal(t, find.byKey(const Key('amount-item:0')));
+      expect(_text(t, 'amount-item:0'), 'no cost');
+      await _reveal(t, find.byKey(const Key('plan-total')));
+      expect(_text(t, 'plan-total'), '₹9,866');
+
+      // Leaving the workshop out takes its ₹5,000 off.
+      await _tap(t, find.byKey(const Key('tick-workshop')));
+      await _reveal(t, find.byKey(const Key('plan-total')));
+      expect(_text(t, 'plan-total'), '₹4,866');
+      expect(await _reveal(t, find.text('left out')), findsOneWidget);
+
+      await _scrollThrough(t);
+      await t.tap(find.byKey(const Key('tab-decided')));
+      await _settle(t);
+      expect(find.byKey(const Key('decided-c-old')), findsOneWidget);
+      await _scrollThrough(t);
+      await t.tap(find.byKey(const Key('tab-technicians')));
+      await _settle(t);
+      expect(await _reveal(t, find.text('Mohan Lal')), findsOneWidget);
+      await _scrollThrough(t);
+    });
+
+    testWidgets('approve with a line left out ($label)', (t) async {
+      final b = FakeApprovals();
+      await _pump(t, b, size);
+      await _tap(t, find.byKey(const Key('tick-workshop')));
+      await _tap(t, find.byKey(const Key('approve')));
+      expect(find.text('Adds ₹4,866 to the records.'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('approve-note')), 'OK');
+      await _tap(t, find.byKey(const Key('approve-confirm')));
+      await _settle(t);
+      final a = b.approvals.single;
+      expect(a.dryRun, isFalse);
+      expect(a.note, 'OK');
+      expect(a.plan.muster.map((m) => m['kind']), ['manpower']);
+      expect(a.plan.lines.firstWhere((l) => l.key == 'workshop').leftOut, isTrue);
+      expect(find.textContaining('Approved 9 Dec. Saved: 2 muster days'), findsOneWidget);
+      expect(find.text('Waiting (0)'), findsOneWidget);
+      expect(find.byKey(const Key('waiting-empty')), findsOneWidget);
+    });
+  }
+
+  testWidgets('not approved needs a reason, which is passed on', (t) async {
+    final b = FakeApprovals();
+    await _pump(t, b, const Size(360, 780));
+    await _tap(t, find.byKey(const Key('reject')));
+    expect(t.widget<FilledButton>(find.byKey(const Key('reject-confirm'))).onPressed, isNull);
+    await t.enterText(find.byKey(const Key('reject-reason')), 'Suresh was on leave that day');
+    await t.pump();
+    await _tap(t, find.byKey(const Key('reject-confirm')));
+    await _settle(t);
+    expect(b.rejections, [('s1', 'Suresh was on leave that day')]);
+    expect(b.approvals, isEmpty);
+  });
+
+  testWidgets('a blocker turns Approve off and says why', (t) async {
+    final b = FakeApprovals()
+      ..ctx = (manpowerPo: null, manpowerRatePerDay: null, existing: <MusterDay>[]);
+    await _pump(t, b, const Size(412, 915));
+    expect(await _reveal(t, find.text('There is no manpower PO with days left to book the attendance on.')),
+        findsOneWidget);
+    await _reveal(t, find.byKey(const Key('approve')));
+    expect(t.widget<FilledButton>(find.byKey(const Key('approve'))).onPressed, isNull);
+    // Leaving the manpower out clears it.
+    await _tap(t, find.byKey(const Key('tick-manpower')));
+    await _reveal(t, find.byKey(const Key('approve')));
+    expect(t.widget<FilledButton>(find.byKey(const Key('approve'))).onPressed, isNotNull);
+  });
+
+  testWidgets('check only: all lines would save, or the database error in plain words', (t) async {
+    final b = FakeApprovals();
+    await _pump(t, b, const Size(1280, 900));
+    await _tap(t, find.byKey(const Key('check-only')));
+    expect(b.approvals.single.dryRun, isTrue);
+    expect(find.textContaining('All lines would save: 2 muster days'), findsOneWidget);
+    expect(b.waitingList, hasLength(1)); // nothing changed
+
+    b.approveError = const PostgrestException(
+        message: 'new row for relation "manpower_muster" violates check constraint', code: '23514');
+    await _tap(t, find.byKey(const Key('check-only')));
+    expect(find.textContaining('The database refused one of the values'), findsOneWidget);
+  });
+
+  testWidgets('the approvals tables not there yet: said plainly, no crash', (t) async {
+    final b = FakeApprovals()
+      ..waitingError = const PostgrestException(
+          message: "Could not find the table 'public.field_submissions' in the schema cache",
+          code: 'PGRST205');
+    await _pump(t, b, const Size(360, 780));
+    expect(find.text("The approvals database update hasn't been applied yet."), findsOneWidget);
+  });
+
+  testWidgets('only writers can approve', (t) async {
+    final b = FakeApprovals()..writer = false;
+    await _pump(t, b, const Size(360, 780));
+    expect(find.byKey(const Key('not-writer')), findsOneWidget);
+    expect(find.byKey(const Key('tab-waiting')), findsNothing);
+  });
+
+  testWidgets('technicians: approve, block, add and hide names', (t) async {
+    final b = FakeApprovals();
+    await _pump(t, b, const Size(412, 915));
+    await t.tap(find.byKey(const Key('tab-technicians')));
+    await _settle(t);
+    await _tap(t, find.byKey(const Key('approve-mohan@example.com')));
+    expect(b.decisions, [('mohan@example.com', true)]);
+    await _tap(t, find.byKey(const Key('block-ravi@example.com')));
+    expect(b.decisions.last, ('ravi@example.com', false));
+    await _reveal(t, find.byKey(const Key('roster-new')));
+    await t.enterText(find.byKey(const Key('roster-new')), '  Mohan  Lal ');
+    await _tap(t, find.byKey(const Key('roster-add')));
+    expect(b.added, ['Mohan Lal']);
+    final chip = find.byKey(const Key('roster-Suresh Patel'));
+    await _reveal(t, chip);
+    await t.tap(find.descendant(of: chip, matching: find.byIcon(Icons.visibility_off_outlined)));
+    await _settle(t);
+    expect(b.hidden, ['Suresh Patel']);
+  });
+
+  group('website guard', () {
+    setUp(FieldAccountGuard.resetCache);
+
+    Future<void> pumpGuard(WidgetTester t, {required String? user, required bool fieldOnly, VoidCallback? out}) async {
+      t.view.physicalSize = const Size(1280, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(MaterialApp(
+        home: FieldAccountGuard(
+          currentUserId: () => user,
+          check: () async => fieldOnly,
+          signOut: () async => out?.call(),
+          child: const Scaffold(body: Text('TrackLog figures')),
+        ),
+      ));
+      await _settle(t, 3);
+    }
+
+    testWidgets('a technician account sees the field-app page, with Sign out', (t) async {
+      var signedOut = false;
+      await pumpGuard(t, user: 'u1', fieldOnly: true, out: () => signedOut = true);
+      expect(find.byKey(const Key('field-only-page')), findsOneWidget);
+      expect(find.text('This account is for the TrackLog Field app'), findsOneWidget);
+      expect(find.text('TrackLog figures'), findsNothing);
+      await t.tap(find.byKey(const Key('field-only-sign-out')));
+      await _settle(t, 3);
+      expect(signedOut, isTrue);
+    });
+
+    testWidgets('writers and managers pass straight through', (t) async {
+      await pumpGuard(t, user: 'u2', fieldOnly: false);
+      expect(find.text('TrackLog figures'), findsOneWidget);
+      expect(find.byKey(const Key('field-only-page')), findsNothing);
+    });
+
+    testWidgets('signed out: nothing to guard', (t) async {
+      await pumpGuard(t, user: null, fieldOnly: true);
+      expect(find.text('TrackLog figures'), findsOneWidget);
+    });
+
+    testWidgets('wrapping a StatefulShellRoute (as app_routes.dart does): tabs still work', (t) async {
+      final done = Completer<bool>();
+      final router = GoRouter(initialLocation: '/a', routes: [
+        StatefulShellRoute.indexedStack(
+          builder: (context, state, shell) => FieldAccountGuard(
+            currentUserId: () => 'u4',
+            check: () => done.future,
+            child: Scaffold(
+              body: shell,
+              bottomNavigationBar: TextButton(
+                  key: const Key('go-b'), onPressed: () => shell.goBranch(1), child: const Text('B')),
+            ),
+          ),
+          branches: [
+            StatefulShellBranch(routes: [GoRoute(path: '/a', builder: (_, __) => const Text('Page A'))]),
+            StatefulShellBranch(routes: [GoRoute(path: '/b', builder: (_, __) => const Text('Page B'))]),
+          ],
+        ),
+      ]);
+      addTearDown(router.dispose);
+      await t.pumpWidget(MaterialApp.router(routerConfig: router));
+      await t.pump();
+      // Still asking: the waiting page, not the tabs.
+      expect(find.text('Page A'), findsNothing);
+      done.complete(false);
+      await _settle(t, 3);
+      expect(find.text('Page A'), findsOneWidget);
+      await t.tap(find.byKey(const Key('go-b')));
+      await _settle(t, 3);
+      expect(find.text('Page B'), findsOneWidget);
+    });
+
+    testWidgets('a failed check lets the account through (fails open)', (t) async {
+      t.view.physicalSize = const Size(1280, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(MaterialApp(
+        home: FieldAccountGuard(
+          currentUserId: () => 'u3',
+          check: () async => throw Exception('SocketException: Failed host lookup'),
+          child: const Scaffold(body: Text('TrackLog figures')),
+        ),
+      ));
+      await _settle(t, 3);
+      expect(find.text('TrackLog figures'), findsOneWidget);
+    });
+  });
+
+  test('errors in plain words', () {
+    expect(approvalsErrorText(const PostgrestException(message: 'relation "public.field_submissions" does not exist', code: '42P01')),
+        "The approvals database update hasn't been applied yet.");
+    expect(approvalsErrorText(const PostgrestException(message: 'Could not find the function public.approve_field_submission', code: 'PGRST202')),
+        "The approvals database update hasn't been applied yet.");
+    expect(approvalsErrorText(const PostgrestException(message: 'This entry is already approved', code: 'P0001')),
+        startsWith('This entry has already been decided'));
+    expect(approvalsErrorText(const PostgrestException(message: 'Only a TrackLog writer can approve field entries', code: '42501')),
+        startsWith("This account isn't allowed"));
+    expect(approvalsErrorText(Exception('SocketException: Failed host lookup')),
+        'No connection. Check the internet and try again.');
+    expect(approvalsErrorText(StateError('The date 2026-12-10 is in the future.')),
+        'The date 2026-12-10 is in the future.');
+    expect(mergedSummary({'muster_rows': 1, 'service_lines': 2, 'people': 1, 'new_names': 1}),
+        '1 muster day · 2 service lines · 1 person on the attendance list · 1 new name');
+  });
+}

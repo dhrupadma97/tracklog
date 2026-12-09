@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 
 import '../core/app_export.dart';
 import '../services/engineer_auth_service.dart';
+import '../services/field_submission_service.dart';
 import '../services/project_registry.dart';
 
 // V4 Premium — Glow Pill + Bounce + Gradient + Teal top-accent — LOCKED
@@ -81,6 +83,15 @@ class _AppNavigationState extends State<AppNavigation>
         selectedIcon: 'edit_note',
         label: 'Manual Entry',
         branchIndex: 3,
+      ));
+      // 4b. Approvals - entries from the TrackLog Field app, writers only,
+      // matching the web rail. The badge is the number waiting.
+      list.add(_TabSpec(
+        icon: 'approval_outlined',
+        selectedIcon: 'approval',
+        label: 'Approvals',
+        branchIndex: 16,
+        badge: FieldSubmissionService.instance.pendingCount,
       ));
     }
 
@@ -192,11 +203,25 @@ class _AppNavigationState extends State<AppNavigation>
         _isManager = profile?.userRole == 'manager';
         _canWrite = canWrite;
       });
+      if (canWrite) _startPendingPoll();
     }
+  }
+
+  /// Re-reads the Approvals badge every few minutes (writers only).
+  Timer? _pendingPoll;
+
+  /// A missing table (migration not applied) leaves the count at 0: no
+  /// badge, no error.
+  void _startPendingPoll() {
+    FieldSubmissionService.instance.refreshPendingCount();
+    _pendingPoll?.cancel();
+    _pendingPoll = Timer.periodic(const Duration(minutes: 3),
+        (_) => FieldSubmissionService.instance.refreshPendingCount());
   }
 
   @override
   void dispose() {
+    _pendingPoll?.cancel();
     _pillController.dispose();
     for (final c in _bounceControllers.values) {
       c.dispose();
@@ -409,7 +434,9 @@ class _AppNavigationState extends State<AppNavigation>
         mainAxisAlignment: MainAxisAlignment.center,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Icon with glow pill
+          // Icon with glow pill (and, for Approvals, the count waiting over
+          // its corner - drawn on top, so the bar's height never changes).
+          Stack(clipBehavior: Clip.none, children: [
           AnimatedContainer(
             duration: const Duration(milliseconds: 300),
             curve: Curves.easeInOutCubic,
@@ -463,6 +490,32 @@ class _AppNavigationState extends State<AppNavigation>
                     size: 22,
                   ),
           ),
+          if (spec.badge != null)
+            Positioned(
+              top: -4,
+              right: 0,
+              child: ValueListenableBuilder<int>(
+                valueListenable: spec.badge!,
+                builder: (context, n, _) => n <= 0
+                    ? const SizedBox.shrink()
+                    : Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFB547),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '$n',
+                          style: const TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.black,
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ]),
           const SizedBox(height: 3),
           // Label with animated style
           AnimatedDefaultTextStyle(
@@ -505,10 +558,14 @@ class _TabSpec {
   final String selectedIcon;
   final String label;
   final int? branchIndex;
+
+  /// A count shown on the tab when above zero (Approvals: entries waiting).
+  final ValueListenable<int>? badge;
   const _TabSpec({
     required this.icon,
     required this.selectedIcon,
     required this.label,
     required this.branchIndex,
+    this.badge,
   });
 }

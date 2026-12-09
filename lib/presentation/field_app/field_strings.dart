@@ -1,0 +1,347 @@
+// Every word the TrackLog Field app shows, in English and Hindi.
+//
+// The owner (9 Dec 2026): "Include Hindi as a language, both options." Each
+// string is written once here with both languages side by side, so a new
+// string cannot be added in one language only (`_t` takes both).
+//
+// Hindi is everyday spoken Hindi in Devanagari, the way a technician at the
+// track would say it. Product names and codes stay as they are (Bisleri,
+// NATRAX, MOICARS, kWh, JCB, Vbox). Digits stay 0-9.
+//
+// No money in this app: no rupees, rates or totals in any string. The
+// approvals side (main TrackLog app) is where prices are shown.
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../services/natrax_service_catalog.dart';
+
+enum FieldLang { en, hi }
+
+/// The chosen language, remembered on the phone.
+class FieldLangController extends ValueNotifier<FieldLang> {
+  FieldLangController([super.value = FieldLang.en]);
+
+  static const prefsKey = 'tracklog_field_lang';
+
+  Future<void> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      value = prefs.getString(prefsKey) == 'hi' ? FieldLang.hi : FieldLang.en;
+    } catch (_) {
+      // Prefs unreadable: stay in English.
+    }
+  }
+
+  Future<void> set(FieldLang lang) async {
+    value = lang;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefsKey, lang.name);
+    } catch (_) {}
+  }
+}
+
+class FieldStrings {
+  final FieldLang lang;
+  const FieldStrings(this.lang);
+
+  bool get isHindi => lang == FieldLang.hi;
+  String _t(String en, String hi) => isHindi ? hi : en;
+
+  // ── General ────────────────────────────────────────────────────────────
+  String get appTitle => 'TrackLog Field';
+  String get language => _t('Language', 'भाषा');
+  String get today => _t('Today', 'आज');
+  String get yesterday => _t('Yesterday', 'कल');
+  String get tabToday => _t('Today', 'आज');
+  String get tabMine => _t('My entries', 'मेरी एंट्री');
+  String get signOut => _t('Sign out', 'साइन आउट');
+  String get cancel => _t('Cancel', 'रद्द करें');
+  String get ok => _t('OK', 'ठीक है');
+  String get save => _t('Save', 'सेव करें');
+  String get retry => _t('Try again', 'फिर कोशिश करें');
+  String get refresh => _t('Refresh', 'फिर से देखें');
+  String get yes => _t('Yes', 'हाँ');
+  String get no => _t('No', 'नहीं');
+  String get remove => _t('Remove', 'हटाएँ');
+  String get none => _t('None', 'कुछ नहीं');
+  String get less => _t('Less', 'कम करें');
+  String get more => _t('More', 'बढ़ाएँ');
+  String get typeNumber => _t('Type the number', 'नंबर लिखें');
+  String get badNumber => _t('Type a number, like 12 or 42.5', 'नंबर लिखें, जैसे 12 या 42.5');
+  String signedInAs(String email) => _t('Signed in as $email', '$email से साइन इन');
+
+  // ── Sign in ────────────────────────────────────────────────────────────
+  String get signInTitle => _t('Sign in', 'साइन इन');
+  String get signInIntro =>
+      _t("Sign in to send the day's attendance.", 'दिन की हाज़िरी भेजने के लिए साइन इन करें।');
+  String get email => _t('Email', 'ईमेल');
+  String get password => _t('Password', 'पासवर्ड');
+  String get showPassword => _t('Show password', 'पासवर्ड दिखाएँ');
+  String get hidePassword => _t('Hide password', 'पासवर्ड छिपाएँ');
+  String get signInButton => _t('Sign in', 'साइन इन करें');
+  String get forgotPassword => _t('Forgot password?', 'पासवर्ड भूल गए?');
+  String get newHere => _t('New here? Create account', 'नए हैं? खाता बनाएँ');
+  String get haveAccount => _t('Already have an account? Sign in', 'पहले से खाता है? साइन इन करें');
+  String get createAccountTitle => _t('Create account', 'खाता बनाएँ');
+  String get createAccountIntro => _t('Make an account, then ask Dhrupad for access.',
+      'खाता बनाएँ, फिर ध्रुपद से इजाज़त माँगें।');
+  String get yourName => _t('Your name', 'आपका नाम');
+  String get createButton => _t('Create account', 'खाता बनाएँ');
+  String get needEmail => _t('Type your email', 'अपना ईमेल लिखें');
+  String get badEmail => _t("That doesn't look like an email", 'यह ईमेल सही नहीं लगता');
+  String get needPassword => _t('Type your password', 'पासवर्ड लिखें');
+  String get shortPassword =>
+      _t('Use at least 6 letters or numbers', 'कम से कम 6 अक्षर या अंक रखें');
+  String get needName => _t('Type your name', 'अपना नाम लिखें');
+  String get wrongPassword => _t('Wrong email or password.', 'ईमेल या पासवर्ड गलत है।');
+  String get confirmEmailFirst => _t('Open the link we emailed you first, then sign in.',
+      'पहले ईमेल में भेजा गया लिंक खोलें, फिर साइन इन करें।');
+  String checkEmailToConfirm(String email) => _t(
+      'We sent an email to $email. Open the link in it, then come back and sign in.',
+      '$email पर ईमेल भेजा है। उसमें दिया लिंक खोलें, फिर यहाँ आकर साइन इन करें।');
+  String get alreadyAccount => _t(
+      'There is already an account for this email. Sign in, or tap "Forgot password?".',
+      'इस ईमेल से पहले से खाता है। साइन इन करें, या "पासवर्ड भूल गए?" दबाएँ।');
+  String get resetTitle => _t('Forgot password', 'पासवर्ड भूल गए');
+  String get resetIntro => _t("We'll email you a link to set a new password.",
+      'नया पासवर्ड बनाने के लिए हम ईमेल पर लिंक भेजेंगे।');
+  String get sendLink => _t('Send link', 'लिंक भेजें');
+  String resetSent(String email) =>
+      _t('Done. Check $email for the link.', 'हो गया। लिंक के लिए $email देखें।');
+
+  // ── Errors, in plain words ─────────────────────────────────────────────
+  String get noSignal => _t('No signal. Try again when you have signal.',
+      'सिग्नल नहीं है। सिग्नल आने पर फिर कोशिश करें।');
+  String get notSetUp =>
+      _t("The app isn't switched on yet. Ask Dhrupad.", 'ऐप अभी चालू नहीं हुआ है। ध्रुपद से पूछें।');
+  String get notAllowed =>
+      _t("This account isn't allowed to do that.", 'इस खाते को यह करने की इजाज़त नहीं है।');
+  String get somethingWrong =>
+      _t('Something went wrong. Try again.', 'कुछ गड़बड़ हो गई। फिर कोशिश करें।');
+
+  // ── Access ─────────────────────────────────────────────────────────────
+  String get checkingAccount => _t('Checking your account…', 'खाता जाँच रहे हैं…');
+  String get askTitle => _t('Ask for access', 'इजाज़त माँगें');
+  String get askIntro => _t('Dhrupad needs to approve your account before you can send entries.',
+      'एंट्री भेजने से पहले ध्रुपद को आपका खाता मंज़ूर करना होगा।');
+  String get phoneOptional => _t('Phone (optional)', 'फ़ोन (ज़रूरी नहीं)');
+  String get askButton => _t('Ask for access', 'इजाज़त माँगें');
+  String get waitingTitle =>
+      _t('Waiting for Dhrupad to approve your account', 'ध्रुपद की मंज़ूरी का इंतज़ार है');
+  String get waitingBody => _t(
+      "You'll be able to send entries once he approves. Tap Refresh to check.",
+      'मंज़ूरी मिलते ही आप एंट्री भेज पाएँगे। जाँचने के लिए "फिर से देखें" दबाएँ।');
+  String get stillWaiting => _t('Still waiting.', 'अभी भी इंतज़ार है।');
+  String get blockedTitle =>
+      _t("This account can't send entries", 'इस खाते से एंट्री नहीं भेजी जा सकती');
+  String get blockedBody => _t('Speak to Dhrupad if you think this is wrong.',
+      'अगर यह गलत लगे तो ध्रुपद से बात करें।');
+
+  // ── Today's entry ──────────────────────────────────────────────────────
+  String get prevDay => _t('Day before', 'पिछला दिन');
+  String get nextDay => _t('Next day', 'अगला दिन');
+  String get programme => _t('Programme', 'प्रोग्राम');
+  String get moreProgrammes => _t('More', 'और');
+  String get attendance => _t('Attendance', 'हाज़िरी');
+  String get attendanceHint => _t('Tick who came.', 'जो आए, उन पर टिक करें।');
+  String headCount(int n) => _t('Head count: $n', 'कुल लोग: $n');
+  String get timeIn => _t('In', 'आने का समय');
+  String get timeOut => _t('Out', 'जाने का समय');
+  String get addName => _t('+ Add a name', '+ नाम जोड़ें');
+  String get addNameTitle => _t('Add a name', 'नाम जोड़ें');
+  String get personName => _t('Name', 'नाम');
+  String get add => _t('Add', 'जोड़ें');
+  String get noRoster =>
+      _t('No names yet. Add the people who came.', 'अभी कोई नाम नहीं है। जो आए उनके नाम जोड़ें।');
+  String get rosterOffline => _t(
+      "Couldn't load the name list. Add names by hand, or pull down to try again.",
+      'नामों की लिस्ट नहीं खुली। नाम खुद जोड़ें, या नीचे खींचकर फिर कोशिश करें।');
+  String outBeforeIn(String name) => _t('$name: the Out time is before the In time.',
+      '$name: जाने का समय, आने के समय से पहले है।');
+  String get pickTime => _t('Choose the time', 'समय चुनें');
+  String get hour => _t('Hour', 'घंटा');
+  String get minute => _t('Minute', 'मिनट');
+
+  String get usedToday => _t('What was used', 'क्या इस्तेमाल हुआ');
+  String get bisleri => _t('Bisleri water (20 L jars)', 'बिसलेरी पानी (20 लीटर जार)');
+  String jars(int n) => _t(n == 1 ? '1 jar' : '$n jars', '$n जार');
+  String get ev => _t('EV charging', 'ईवी चार्जिंग');
+  String get kwhHint => _t('Units from the charger (kWh). Tap the number to type, e.g. 42.5',
+      'चार्जर की यूनिट (kWh)। नंबर दबाकर लिखें, जैसे 42.5');
+  String kwh(String v) => '$v kWh';
+  String get deadWeight => _t('Dead weight', 'डेड वेट');
+  String get moicarsBlock => _t('MOICARS block today', 'आज MOICARS ब्लॉक');
+  String get natraxDw => _t('NATRAX dead weight', 'NATRAX डेड वेट');
+  String get tons => _t('Tons', 'टन');
+  String tonsValue(String v) => _t('$v tons', '$v टन');
+  String get bags => _t('Bags', 'बैग');
+  String bagsValue(int n) => _t(n == 1 ? '1 bag' : '$n bags', '$n बैग');
+  String get firstDay => _t('First day', 'पहला दिन');
+  String get lastDay => _t('Last day', 'आखिरी दिन');
+  String days(int n) => _t(n == 1 ? '1 day' : '$n days', '$n दिन');
+  String get rims => _t('Rims rental', 'रिम किराया');
+  String rimsValue(int n) => _t(n == 1 ? '1 rim' : '$n rims', '$n रिम');
+  String get workshop => _t('Workshop bay used', 'वर्कशॉप इस्तेमाल हुआ');
+  String get workshopShort => _t('Workshop', 'वर्कशॉप');
+  String get moreServices => _t('More NATRAX services', 'NATRAX की और सेवाएँ');
+  String get somethingElse => _t('Something else', 'कुछ और');
+  String get itemName => _t('What was it?', 'क्या था?');
+  String get howMany => _t('How many', 'कितने');
+  String get addAnother => _t('+ Add another', '+ और जोड़ें');
+  String get used => _t('Used', 'इस्तेमाल हुआ');
+  String get bagsPerDay => _t('Bags each day', 'रोज़ कितने बैग');
+  String usedCount(int n) => _t('$n used', '$n इस्तेमाल');
+  String get note => _t('Note (optional)', 'नोट (ज़रूरी नहीं)');
+  String get noteHint => _t('Anything Dhrupad should know', 'ध्रुपद को कुछ बताना हो तो लिखें');
+  String get send => _t('Send for approval', 'मंज़ूरी के लिए भेजें');
+  String get sendChanges => _t('Send changes', 'बदलाव भेजें');
+  String get sending => _t('Sending…', 'भेज रहे हैं…');
+
+  String get nothingToSend => _t('Nothing to send yet. Tick who came, or add what was used.',
+      'भेजने के लिए कुछ नहीं है। जो आए उन पर टिक करें, या जो इस्तेमाल हुआ वह जोड़ें।');
+  String get pickProgramme => _t('Choose the programme first.', 'पहले प्रोग्राम चुनें।');
+  String get dwNeedsTons =>
+      _t('NATRAX dead weight: put in the tons.', 'NATRAX डेड वेट: टन लिखें।');
+  String daysWrong(String name) => _t('$name: the last day is before the first day.',
+      '$name: आखिरी दिन, पहले दिन से पहले है।');
+  String get otherNeedsName =>
+      _t('Something else: write what it was.', 'कुछ और: लिखें कि क्या था।');
+  String get earlierNotLoaded => _t(
+      "Couldn't find the entry you sent earlier. Pull down to refresh, then send again.",
+      'पहले भेजी एंट्री नहीं मिली। नीचे खींचकर रिफ़्रेश करें, फिर दोबारा भेजें।');
+
+  String get sentTitle => _t('Sent for approval', 'मंज़ूरी के लिए भेज दिया');
+  String get sentBody => _t('Dhrupad will check it. You can still change it until he does.',
+      'ध्रुपद इसे देखेंगे। तब तक आप इसे बदल सकते हैं।');
+  String get savedTitle => _t('Saved on the phone', 'फ़ोन में सेव हो गया');
+  String get savedBody =>
+      _t('It will be sent when there is signal.', 'सिग्नल मिलते ही भेज दिया जाएगा।');
+  String outboxBanner(int n) => _t(
+      n == 1
+          ? '1 entry is saved on the phone. It will be sent when there is signal.'
+          : '$n entries are saved on the phone. They will be sent when there is signal.',
+      n == 1
+          ? '1 एंट्री फ़ोन में सेव है। सिग्नल मिलते ही भेज दी जाएगी।'
+          : '$n एंट्री फ़ोन में सेव हैं। सिग्नल मिलते ही भेज दी जाएँगी।');
+  String get sendNow => _t('Send now', 'अभी भेजें');
+  String get editingBanner => _t('You already sent this day. Changes will update that entry.',
+      'यह दिन आप भेज चुके हैं। बदलाव उसी एंट्री में जाएँगे।');
+  String get approvedBanner => _t(
+      'Dhrupad has already approved an entry for this day. Sending again makes a new entry for him to check.',
+      'इस दिन की एक एंट्री ध्रुपद मंज़ूर कर चुके हैं। फिर भेजने पर नई एंट्री बनेगी।');
+  String get leaveTitle => _t('Leave without sending?', 'बिना भेजे छोड़ें?');
+  String get leaveBody =>
+      _t('Your changes for this day are not sent yet.', 'इस दिन के बदलाव अभी भेजे नहीं गए हैं।');
+  String get stay => _t('Stay', 'रुकें');
+  String get leave => _t('Leave', 'छोड़ें');
+
+  // ── My entries ─────────────────────────────────────────────────────────
+  String get mineIntro => _t('The last 60 days', 'पिछले 60 दिन');
+  String get noEntries => _t('No entries yet.', 'अभी कोई एंट्री नहीं है।');
+  String get statusWaiting => _t('Waiting', 'मंज़ूरी बाकी');
+  String get statusApproved => _t('Approved', 'मंज़ूर');
+  String get statusRejected => _t('Not approved', 'मंज़ूर नहीं');
+  String get statusWithdrawn => _t('Withdrawn', 'वापस लिया');
+  String get statusOnPhone => _t('On the phone, not sent yet', 'फ़ोन में, अभी भेजी नहीं');
+  String reason(String r) => _t('Reason: $r', 'वजह: $r');
+  String get correct => _t('Correct it', 'ठीक करें');
+  String get withdraw => _t('Withdraw', 'वापस लें');
+  String get withdrawTitle => _t('Withdraw this entry?', 'यह एंट्री वापस लें?');
+  String get withdrawBody =>
+      _t('Dhrupad will not see it any more.', 'ध्रुपद को यह एंट्री अब नहीं दिखेगी।');
+  String get withdrawnDone => _t('Withdrawn.', 'वापस ले लिया।');
+  String get mineLoadFailed => _t("Couldn't load your entries. Pull down to try again.",
+      'आपकी एंट्री नहीं खुलीं। नीचे खींचकर फिर कोशिश करें।');
+  String people(int n) => _t(n == 1 ? '1 person' : '$n people', n == 1 ? '1 व्यक्ति' : '$n लोग');
+  String get nothingLogged => _t('Nothing logged', 'कुछ दर्ज नहीं');
+
+  // ── Dates and times ────────────────────────────────────────────────────
+  static const _wdEn = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static const _wdHi = ['सोम', 'मंगल', 'बुध', 'गुरु', 'शुक्र', 'शनि', 'रवि'];
+  static const _monEn = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  ];
+  static const _monHi = [
+    'जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून',
+    'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'
+  ];
+
+  /// 'Wed 9 Dec' / 'बुध, 9 दिसंबर'.
+  String date(DateTime d) => isHindi
+      ? '${_wdHi[d.weekday - 1]}, ${d.day} ${_monHi[d.month - 1]}'
+      : '${_wdEn[d.weekday - 1]} ${d.day} ${_monEn[d.month - 1]}';
+
+  /// '9 Dec' / '9 दिसंबर'.
+  String shortDate(DateTime d) =>
+      isHindi ? '${d.day} ${_monHi[d.month - 1]}' : '${d.day} ${_monEn[d.month - 1]}';
+
+  /// 'Today · Wed 9 Dec', 'Yesterday · Tue 8 Dec', or just the date.
+  String dayLabel(DateTime d, DateTime now) {
+    final a = DateTime(d.year, d.month, d.day);
+    final t = DateTime(now.year, now.month, now.day);
+    final diff = t.difference(a).inDays;
+    if (diff == 0) return '$today · ${date(d)}';
+    if (diff == 1) return '$yesterday · ${date(d)}';
+    return date(d);
+  }
+
+  /// '08:30' → '8:30 AM' / 'सुबह 8:30'.
+  String time(String hhmm) {
+    final parts = hhmm.split(':');
+    final h = int.tryParse(parts.first) ?? 0;
+    final m = parts.length > 1 ? parts[1].padLeft(2, '0') : '00';
+    final h12 = h % 12 == 0 ? 12 : h % 12;
+    if (!isHindi) return '$h12:$m ${h < 12 ? 'AM' : 'PM'}';
+    final part = switch (h) {
+      >= 4 && < 12 => 'सुबह',
+      >= 12 && < 16 => 'दोपहर',
+      >= 16 && < 20 => 'शाम',
+      _ => 'रात',
+    };
+    return '$part $h12:$m';
+  }
+
+  // ── NATRAX services, by name and unit only (never the rate) ────────────
+  static const _svcHi = {
+    'S01': 'वज़न काँटा (वे-ब्रिज)',
+    'S02': 'वज़न पैड',
+    'S03': 'छोटा वर्कशॉप 2-9',
+    'S04': 'FAT.3 वर्कशॉप',
+    'S05': 'डस्ट टनल टेस्ट DTT-001',
+    'S06': 'बड़ा कॉन्फ़्रेंस हॉल',
+    'S07': 'मज़दूर (हेल्पर)',
+    'S08': 'नाश्ता / खाना',
+    'S09': 'बिजली',
+    'S10': 'ईवी चार्जिंग',
+    'S11': 'डेड वेट',
+    'S12': 'JCB किराया',
+    'S13': 'रेत के बैग 20/50 kg',
+    'S14': 'Vbox बैटरी किराया',
+    'S15': 'Vbox 3i किराया',
+    'S16': 'बिसलेरी पानी 20 लीटर',
+  };
+
+  static const _unitHi = {
+    'Per Test': 'प्रति टेस्ट',
+    'Per Day': 'प्रति दिन',
+    'Per Nos': 'प्रति नग',
+    'Per Unit': 'प्रति यूनिट',
+    'Per kWh': 'प्रति kWh',
+    'Per Ton/Day': 'प्रति टन/दिन',
+    'Per Hour': 'प्रति घंटा',
+    'Per Nos/Day': 'प्रति नग/दिन',
+  };
+
+  /// The service's name in the chosen language. In Hindi the English name is
+  /// still shown under it ([serviceSubtitle]) so it matches what NATRAX say.
+  String serviceName(NatraxService s) => isHindi ? (_svcHi[s.code] ?? s.name) : s.name;
+
+  /// How it is counted ('per test'), plus the English name in Hindi mode.
+  String serviceSubtitle(NatraxService s) => isHindi
+      ? '${s.name} · ${_unitHi[s.unit] ?? s.unit}'
+      : s.unit.toLowerCase();
+
+  static bool hasHindiFor(String code) => _svcHi.containsKey(code);
+}
