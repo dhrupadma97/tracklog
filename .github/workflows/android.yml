@@ -51,6 +51,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # android/gradle.properties carries the owner's Windows setting
+      # -Djavax.net.ssl.trustStoreType=Windows-ROOT (for the office network).
+      # Linux has no such store, so every download fails. Gradle reads
+      # ~/.gradle/gradle.properties before the project's, so this replaces
+      # the JVM arguments here only; the PC keeps its own.
+      - name: Gradle settings for Linux
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx6G -XX:MaxMetaspaceSize=2G -XX:+HeapDumpOnOutOfMemoryError" >> ~/.gradle/gradle.properties
+          echo "org.gradle.workers.max=2" >> ~/.gradle/gradle.properties
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
