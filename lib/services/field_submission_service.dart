@@ -51,6 +51,7 @@ typedef ApprovalContext = ({
   String? manpowerPo,
   double? manpowerRatePerDay,
   List<MusterDay> existing,
+  Map<String, String?> alreadyPresent,
 });
 
 /// The field apps' reads and writes.
@@ -133,9 +134,7 @@ class FieldSubmissionService {
     return [for (final r in (rows as List)) FieldSubmission.fromJson(r.cast<String, dynamic>())];
   }
 
-  Future<List<FieldSubmission>> outbox() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getStringList(_outboxKey) ?? const [];
+  static List<FieldSubmission> _decodeOutbox(List<String> raw) {
     final out = <FieldSubmission>[];
     for (final s in raw) {
       try {
@@ -144,26 +143,41 @@ class FieldSubmissionService {
         // A damaged entry is dropped rather than blocking the rest.
       }
     }
+    return out;
+  }
+
+  Future<List<FieldSubmission>> outbox() async {
+    final prefs = await SharedPreferences.getInstance();
+    final out = _decodeOutbox(prefs.getStringList(_outboxKey) ?? const []);
     outboxCount.value = out.length;
     return out;
   }
 
-  Future<void> _saveOutbox(List<FieldSubmission> items) async {
+  /// Changes the outbox in one step. The read, the change and the write run
+  /// with no wait between them (SharedPreferences updates its copy at once),
+  /// so a send and a flush finishing together cannot overwrite each other:
+  /// writing back a list read before a slow network call is how an entry
+  /// used to vanish from the phone without reaching the database.
+  Future<void> _editOutbox(List<FieldSubmission> Function(List<FieldSubmission> now) change) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(
-        _outboxKey, [for (final i in items) jsonEncode(i.toLocalJson())]);
-    outboxCount.value = items.length;
+    final next = change(_decodeOutbox(prefs.getStringList(_outboxKey) ?? const []));
+    final write = prefs.setStringList(_outboxKey, [for (final i in next) jsonEncode(i.toLocalJson())]);
+    outboxCount.value = next.length;
+    await write;
   }
 
   /// Saves [sub] on the phone, then tries to send everything waiting.
   /// Returns true when [sub] reached the database now; false when it is
-  /// kept on the phone to send later.
+  /// kept on the phone to send later. Throws [FieldRefusedException] when
+  /// the database turned it down for good (it is then in [refused]).
   Future<bool> send(FieldSubmission sub) async {
-    final items = (await outbox()).where((i) => i.clientId != sub.clientId).toList()
-      ..add(sub);
-    await _saveOutbox(items);
+    await _editOutbox((now) => [...now.where((i) => i.clientId != sub.clientId), sub]);
     await flush();
-    return !(await outbox()).any((i) => i.clientId == sub.clientId);
+    if ((await outbox()).any((i) => i.clientId == sub.clientId)) return false;
+    for (final r in await refused()) {
+      if (r.sub.clientId == sub.clientId) throw FieldRefusedException(r.reason);
+    }
+    return true;
   }
 
   /// Sends whatever is waiting on the phone. Safe to call any time: an entry
@@ -173,7 +187,18 @@ class FieldSubmissionService {
   /// passing server error) to try again; or refused for good, moved to
   /// [refused] with the reason so the technician sees it instead of a banner
   /// promising it will go "when there is signal" forever.
-  Future<int> flush() async {
+  ///
+  /// Runs one at a time: a flush asked for while one is running waits for it,
+  /// then runs, so an entry saved meanwhile is sent too.
+  Future<int> flush() {
+    final run = _flushQueue.then((_) => _flushOnce());
+    _flushQueue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _flushQueue = Future<void>.value();
+
+  Future<int> _flushOnce() async {
     if (_db.auth.currentUser == null) return 0;
     final items = await outbox();
     final left = <FieldSubmission>[];
@@ -198,8 +223,13 @@ class FieldSubmissionService {
             if (e.code != '23505') rethrow;
             // Already there from an earlier try whose answer was lost. Send
             // this version over it, in case it was corrected on the phone
-            // since; a row decided meanwhile keeps what was decided.
-            await _correct(i, 'client_id', i.clientId);
+            // since. A row decided meanwhile keeps what was decided; if this
+            // version differs from it, the change did not get through.
+            final rows = await _correct(i, 'client_id', i.clientId);
+            if (rows.isEmpty && !await _sameAsServer(i)) {
+              refusals.add(FieldRefusal(i, FieldRefusalReason.decided));
+              continue;
+            }
           }
           sent++;
         }
@@ -214,13 +244,41 @@ class FieldSubmissionService {
         left.add(i); // No signal: try again later.
       }
     }
-    await _saveOutbox(left);
+    // Take off the phone what this run settled, in the version it sent. An
+    // entry saved or corrected on the phone while it ran stays for the next.
+    String sig(FieldSubmission s) => jsonEncode(s.toLocalJson());
+    final keptIds = {for (final l in left) l.clientId};
+    final settled = {
+      for (final i in items)
+        if (!keptIds.contains(i.clientId)) i.clientId: sig(i)
+    };
+    await _editOutbox((now) => [for (final n in now) if (settled[n.clientId] != sig(n)) n]);
     if (refusals.isNotEmpty) {
-      final keep = (await refused())
-          .where((r) => !refusals.any((n) => n.sub.clientId == r.sub.clientId));
-      await _saveRefused([...keep, ...refusals]);
+      await _editRefused((now) => [
+            ...now.where((r) => !refusals.any((n) => n.sub.clientId == r.sub.clientId)),
+            ...refusals,
+          ]);
     }
     return sent;
+  }
+
+  /// Whether the database already holds exactly this version of [i].
+  Future<bool> _sameAsServer(FieldSubmission i) async {
+    try {
+      final rows = await _db
+          .from('field_submissions')
+          .select('entry_date, project_name, payload')
+          .eq('client_id', i.clientId)
+          .limit(1);
+      if (rows.isEmpty) return false;
+      final r = rows.first;
+      final theirs = FieldPayload.fromJson((r['payload'] as Map).cast<String, dynamic>());
+      return '${r['entry_date']}' == i.dateKey &&
+          (r['project_name'] as String?) == i.projectName &&
+          jsonEncode(theirs.toJson()) == jsonEncode(i.payload.toJson());
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Database answers that will not change on a retry: 42501 the account may
@@ -250,8 +308,14 @@ class FieldSubmissionService {
   /// until the technician removes them, so nothing disappears unseen.
   Future<List<FieldRefusal>> refused() async {
     final prefs = await SharedPreferences.getInstance();
+    final out = _decodeRefused(prefs.getStringList(_refusedKey) ?? const []);
+    refusedCount.value = out.length;
+    return out;
+  }
+
+  static List<FieldRefusal> _decodeRefused(List<String> raw) {
     final out = <FieldRefusal>[];
-    for (final s in prefs.getStringList(_refusedKey) ?? const <String>[]) {
+    for (final s in raw) {
       try {
         final j = (jsonDecode(s) as Map).cast<String, dynamic>();
         out.add(FieldRefusal(
@@ -263,33 +327,39 @@ class FieldSubmissionService {
         // A damaged entry is dropped rather than blocking the rest.
       }
     }
-    refusedCount.value = out.length;
     return out;
   }
 
-  Future<void> _saveRefused(List<FieldRefusal> items) async {
+  /// Changes the refused list in one step, as [_editOutbox] does.
+  Future<void> _editRefused(List<FieldRefusal> Function(List<FieldRefusal> now) change) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_refusedKey, [
-      for (final r in items) jsonEncode({'sub': r.sub.toLocalJson(), 'reason': r.reason.name})
+    final next = change(_decodeRefused(prefs.getStringList(_refusedKey) ?? const []));
+    final write = prefs.setStringList(_refusedKey, [
+      for (final r in next) jsonEncode({'sub': r.sub.toLocalJson(), 'reason': r.reason.name})
     ]);
-    refusedCount.value = items.length;
+    refusedCount.value = next.length;
+    await write;
   }
 
   /// The technician has seen a refused entry and removes it from the phone.
-  Future<void> discardRefused(String clientId) async =>
-      _saveRefused((await refused()).where((r) => r.sub.clientId != clientId).toList());
+  Future<void> discardRefused(String clientId) =>
+      _editRefused((now) => [...now.where((r) => r.sub.clientId != clientId)]);
 
-  /// Takes back an entry that is still waiting.
+  /// Takes back an entry that is still waiting. Throws [FieldAlreadyDecided]
+  /// when it was approved or turned down first, rather than saying
+  /// "withdrawn" while the muster rows stand.
   Future<void> withdraw(FieldSubmission sub) async {
     if (sub.id == null) {
-      await _saveOutbox((await outbox()).where((i) => i.clientId != sub.clientId).toList());
+      await _editOutbox((now) => [...now.where((i) => i.clientId != sub.clientId)]);
       return;
     }
-    await _db
+    final rows = await _db
         .from('field_submissions')
         .update({'status': 'withdrawn'})
         .eq('id', sub.id!)
-        .eq('status', 'pending');
+        .eq('status', 'pending')
+        .select('id');
+    if (rows.isEmpty) throw const FieldAlreadyDecided();
   }
 
   // ── Owner side ──────────────────────────────────────────────────────────
@@ -330,17 +400,28 @@ class FieldSubmissionService {
   Future<ApprovalContext> approvalContext(DateTime day) async {
     final key = day.toIso8601String().substring(0, 10);
     final inputsF = PoBudgetLoader.loadInputs();
+    final presentF = _db.from('attendance_log').select('person_name, project_name').eq('attendance_date', key);
     final rows = await _db.from('manpower_muster').select().eq('muster_date', key);
+    final present = await presentF;
     final inputs = await inputsF;
-    final po = inputs?.nextManpowerPo;
+    // A failed read must not look like "no manpower PO with days left":
+    // that blocks the approval for the wrong reason and suggests raising a
+    // PO nobody needs.
+    if (inputs == null || inputs.manpower.isEmpty) {
+      throw StateError("Couldn't read the manpower POs just now. Check the connection and open it again.");
+    }
+    final po = inputs.nextManpowerPo;
     double? rate;
-    for (final m in inputs?.manpower ?? const <ManpowerPosition>[]) {
+    for (final m in inputs.manpower) {
       if (m.poNumber == po && m.ratePerDay > 0) rate = m.ratePerDay;
     }
     return (
       manpowerPo: po,
       manpowerRatePerDay: rate,
       existing: [for (final r in (rows as List)) MusterDay.fromJson(r.cast<String, dynamic>())],
+      alreadyPresent: {
+        for (final r in present) fieldNameKey('${r['person_name']}'): r['project_name'] as String?
+      },
     );
   }
 
@@ -352,12 +433,24 @@ class FieldSubmissionService {
     if (!plan.canApprove) {
       throw StateError(plan.blockers.isEmpty ? 'Nothing to approve' : plan.blockers.first);
     }
-    final res = await _db.rpc('approve_field_submission', params: {
+    final params = {
       'p_id': sub.id,
       'p_plan': plan.toJson(),
       'p_note': note,
       'p_dry_run': dryRun,
-    });
+    };
+    Object? res;
+    try {
+      // Refuses if the technician changed the entry since it was loaded.
+      res = await _db.rpc('approve_field_submission_checked', params: params);
+    } on PostgrestException catch (e) {
+      // Not there until 20261209160000_field_apps_checks.sql is applied.
+      if (e.code != 'PGRST202' && e.code != '42883') rethrow;
+      res = await _db.rpc('approve_field_submission', params: {
+        ...params,
+        'p_plan': {...plan.toJson()}..remove('expected'),
+      });
+    }
     if (!dryRun) {
       MusterService.instance.changed();
       await refreshPendingCount();
@@ -366,13 +459,22 @@ class FieldSubmissionService {
   }
 
   Future<void> reject(FieldSubmission sub, String reason) async {
-    await _db.from('field_submissions').update({
-      'status': 'rejected',
-      'review_note': reason.trim(),
-      'reviewed_by': _email,
-      'reviewed_at': DateTime.now().toUtc().toIso8601String(),
-    }).eq('id', sub.id!).eq('status', 'pending');
+    final rows = await _db
+        .from('field_submissions')
+        .update({
+          'status': 'rejected',
+          'review_note': reason.trim(),
+          'reviewed_by': _email,
+          'reviewed_at': DateTime.now().toUtc().toIso8601String(),
+        })
+        .eq('id', sub.id!)
+        .eq('status', 'pending')
+        .select('id');
     await refreshPendingCount();
+    if (rows.isEmpty) {
+      throw StateError('This entry was already approved, turned down or withdrawn. '
+          'Refresh the list to see where it stands.');
+    }
   }
 
   Future<List<FieldUser>> fieldUsers() async {
@@ -424,4 +526,20 @@ class FieldRefusal {
   final FieldSubmission sub;
   final FieldRefusalReason reason;
   const FieldRefusal(this.sub, this.reason);
+}
+
+/// The entry was approved, turned down or withdrawn before this change.
+class FieldAlreadyDecided implements Exception {
+  const FieldAlreadyDecided();
+  @override
+  String toString() => 'This entry has already been decided.';
+}
+
+/// [FieldSubmissionService.send]: the database turned the entry down for
+/// good. It is kept in [FieldSubmissionService.refused] with [reason].
+class FieldRefusedException implements Exception {
+  final FieldRefusalReason reason;
+  const FieldRefusedException(this.reason);
+  @override
+  String toString() => 'Entry refused: ${reason.name}';
 }

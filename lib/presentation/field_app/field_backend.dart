@@ -72,9 +72,17 @@ abstract class FieldBackend {
 }
 
 /// What kind of failure, so it can be said in plain words.
-enum FieldErrorKind { noSignal, wrongPassword, emailNotConfirmed, notSetUp, notAllowed, other }
+enum FieldErrorKind { noSignal, wrongPassword, emailNotConfirmed, notSetUp, notAllowed, alreadyDecided, other }
 
 FieldErrorKind classifyFieldError(Object e) {
+  if (e is FieldAlreadyDecided) return FieldErrorKind.alreadyDecided;
+  if (e is FieldRefusedException) {
+    return switch (e.reason) {
+      FieldRefusalReason.notAllowed => FieldErrorKind.notAllowed,
+      FieldRefusalReason.decided => FieldErrorKind.alreadyDecided,
+      FieldRefusalReason.invalid => FieldErrorKind.other,
+    };
+  }
   final type = e.runtimeType.toString();
   final text = e.toString().toLowerCase();
   if (e is AuthException) {

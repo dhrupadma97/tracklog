@@ -46,7 +46,7 @@ class FakeApprovals implements ApprovalsBackend {
   List<FieldSubmission> waitingList = [_sub()];
   List<FieldSubmission> decidedList = [];
   Object? waitingError;
-  ApprovalContext ctx = (manpowerPo: '8242399275', manpowerRatePerDay: 1800.0, existing: <MusterDay>[]);
+  ApprovalContext ctx = (manpowerPo: '8242399275', manpowerRatePerDay: 1800.0, existing: <MusterDay>[], alreadyPresent: const <String, String?>{});
   Object? approveError;
   Map<String, dynamic> result = {
     'muster_rows': 2,
@@ -189,6 +189,7 @@ void main() {
           manpowerPo: '8242399275',
           manpowerRatePerDay: 1800.0,
           existing: [MusterDay(date: _day, headCount: 3, poNumber: '8242399275')],
+          alreadyPresent: const <String, String?>{},
         )
         ..decidedList = [
           _sub(id: 'old', day: DateTime(2026, 12, 5)).copyWith(status: FieldStatus.approved),
@@ -264,7 +265,7 @@ void main() {
 
   testWidgets('a blocker turns Approve off and says why', (t) async {
     final b = FakeApprovals()
-      ..ctx = (manpowerPo: null, manpowerRatePerDay: null, existing: <MusterDay>[]);
+      ..ctx = (manpowerPo: null, manpowerRatePerDay: null, existing: <MusterDay>[], alreadyPresent: const <String, String?>{});
     await _pump(t, b, const Size(412, 915));
     expect(await _reveal(t, find.text('There is no manpower PO with days left to book the attendance on.')),
         findsOneWidget);

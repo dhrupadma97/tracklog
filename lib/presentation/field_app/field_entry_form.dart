@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../services/field_submission.dart';
-import '../../services/field_submission_service.dart' show FieldSubmissionService;
+import '../../services/field_submission_service.dart' show FieldRefusedException, FieldSubmissionService;
 import '../../services/natrax_service_catalog.dart';
 import '../../services/project_catalog.dart' show ProgrammeStatus;
 import 'field_backend.dart';
@@ -219,11 +219,33 @@ class FieldEntryFormState extends State<FieldEntryForm> {
     setState(() => _loadDay(day));
   }
 
-  void _pickProgramme(String name) {
-    setState(() {
-      _d.programme = name;
-      // A waiting entry for this day and programme is corrected, not doubled.
-      if (!_editing) {
+  Future<void> _pickProgramme(String name) async {
+    if (name == _d.programme) return;
+    final backend = context.fieldBackend;
+    if (_editing) {
+      // The open entry belongs to another programme. Picking this one opens
+      // this programme's own entry, or a blank one; it never moves the open
+      // entry across, which would leave the first programme's day unrecorded.
+      if (!await _confirmLeave() || !mounted) return;
+      FieldSubmission? match;
+      for (final e in _waitingOn(_d.date)) {
+        if (e.projectName == name) match = e;
+      }
+      if (match != null) {
+        open(match);
+      } else {
+        setState(() {
+          _d = FieldDraft(date: _d.date, programme: name);
+          _baseline = _d.signature;
+          _sentWithoutId = false;
+          _tried = false;
+          _open.clear();
+        });
+      }
+    } else {
+      setState(() {
+        _d.programme = name;
+        // A waiting entry for this day and programme is corrected, not doubled.
         for (final e in _waitingOn(_d.date)) {
           if (e.projectName == name) {
             _d
@@ -231,9 +253,9 @@ class FieldEntryFormState extends State<FieldEntryForm> {
               ..clientId = e.clientId;
           }
         }
-      }
-    });
-    context.fieldBackend.rememberProgramme(name).ignore();
+      });
+    }
+    backend.rememberProgramme(name).ignore();
   }
 
   Future<void> _pickTime(PersonTimes t, bool isIn) async {
@@ -317,6 +339,14 @@ class FieldEntryFormState extends State<FieldEntryForm> {
     bool online;
     try {
       online = await backend.send(sub);
+    } on FieldRefusedException catch (e) {
+      // Turned down for good: not "saved on the phone", which promises it
+      // will go later. Today shows the reason until it is removed.
+      if (!mounted) return;
+      setState(() => _sending = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(fieldErrorText(context.fs, e))));
+      await widget.onRefresh();
+      return;
     } catch (_) {
       online = false; // It is on the phone; it goes when the signal does.
     }

@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 
 import '../core/app_export.dart';
+import '../services/approvals_watch.dart';
 import '../services/engineer_auth_service.dart';
 import '../services/field_submission_service.dart';
 import '../services/project_registry.dart';
@@ -213,6 +214,10 @@ class _AppNavigationState extends State<AppNavigation>
   /// A missing table (migration not applied) leaves the count at 0: no
   /// badge, no error.
   void _startPendingPoll() {
+    // Phone notification in TrackLog Admin. A phone (under 900 px) is built
+    // with this navigation, not AppScaffold's wide one, so it must start here
+    // too. Android only; a no-op on the website; safe to call twice.
+    unawaited(ApprovalsWatch.start());
     FieldSubmissionService.instance.refreshPendingCount();
     _pendingPoll?.cancel();
     _pendingPoll = Timer.periodic(const Duration(minutes: 3),

@@ -288,6 +288,12 @@ class FieldMergePlan {
   /// Must be put right first (or the line left out).
   final List<String> blockers;
 
+  /// The version of the entry this plan was built from. The database refuses
+  /// the approval if the technician changed the entry since
+  /// (approve_field_submission_checked), so a correction is never lost by
+  /// approving the older version on screen.
+  final Map<String, dynamic>? expected;
+
   const FieldMergePlan({
     required this.muster,
     required this.entries,
@@ -297,6 +303,7 @@ class FieldMergePlan {
     required this.lines,
     required this.warnings,
     required this.blockers,
+    this.expected,
   });
 
   bool get canApprove => blockers.isEmpty && !isEmpty;
@@ -313,11 +320,15 @@ class FieldMergePlan {
         'services_session': servicesSession,
         'service_lines': serviceLines,
         'attendance': attendance,
+        if (expected != null) 'expected': expected,
       };
 
   /// [manpowerPo] is the manpower PO in force (MusterService.nextManpowerPo)
   /// and [manpowerRatePerDay] its day rate, for the price shown. [existing]
-  /// is what the muster already holds for the entry's date. [leaveOut] are
+  /// is what the muster already holds for the entry's date.
+  /// [alreadyPresent] is who attendance_log already has that day, name key
+  /// (lower-case, trimmed, as the database's unique index) to programme,
+  /// from earlier approvals: added to the day's head count. [leaveOut] are
   /// the [PlanLine.key]s the owner unticked. [today] stops future dates.
   static FieldMergePlan build({
     required FieldSubmission sub,
@@ -325,6 +336,7 @@ class FieldMergePlan {
     double? manpowerRatePerDay,
     String trackPo = MusterService.kCurrentTrackBookingPo,
     List<MusterDay> existing = const [],
+    Map<String, String?> alreadyPresent = const {},
     Set<String> leaveOut = const {},
     DateTime? today,
   }) {
@@ -362,13 +374,35 @@ class FieldMergePlan {
       const key = 'manpower';
       final n = p.people.length;
       final po = manpowerPo?.trim() ?? '';
+      // The muster holds ONE manpower row per day and PO, so a second
+      // programme's entry for the same day must not overwrite the first's
+      // count. People already recorded that day (attendance_log, written by
+      // earlier approvals) are added, each person once.
+      final mine = {for (final x in p.people) _nameKey(x.name)};
+      final others = {
+        for (final e in alreadyPresent.entries)
+          if (!mine.contains(e.key)) e.key: e.value
+      };
+      final dayTotal = mine.length + others.length;
+      final added = others.isEmpty ? n : mine.where((k) => !alreadyPresent.containsKey(k)).length;
       var detail = po.isEmpty ? 'No manpower PO with days left' : 'PO $po';
       if (po.isNotEmpty) {
+        if (others.isNotEmpty) {
+          final progs = {for (final v in others.values) if ((v ?? '').trim().isNotEmpty) v!.trim()};
+          detail += ' · ${others.length} more already recorded that day'
+              '${progs.isEmpty ? '' : ' (${progs.join(', ')})'} → $dayTotal in the muster';
+          if (progs.any((x) => x != (project ?? '').trim())) {
+            warnings.add('The muster keeps one manpower row per day, so all $dayTotal people on '
+                '$date will show under ${project ?? 'this programme'}.');
+          }
+        }
         final had = already(MusterKind.manpower, po);
-        if (had != null) {
+        if (had != null && others.isEmpty) {
           detail += had.headCount == n
               ? ' · already in the muster, same count'
               : ' · replaces ${had.headCount} already in the muster';
+        } else if (had != null && had.headCount > dayTotal) {
+          detail += ' · replaces ${had.headCount} already in the muster';
         }
         final elsewhere = existing.where((d) =>
             d.dateKey == date && d.kind == MusterKind.manpower && d.poNumber.trim() != po);
@@ -378,19 +412,21 @@ class FieldMergePlan {
         }
       }
       lines.add(PlanLine(key, 'Manpower: $n ${n == 1 ? 'person' : 'people'}', detail,
-          amount: manpowerRatePerDay == null ? null : manpowerRatePerDay * n,
+          // What this approval adds: people already counted that day are
+          // not paid for twice.
+          amount: manpowerRatePerDay == null ? null : manpowerRatePerDay * added,
           leftOut: !kept(key)));
       if (kept(key)) {
         if (po.isEmpty) {
           blockers.add('There is no manpower PO with days left to book the attendance on.');
-        } else if (n > 50) {
-          blockers.add('$n people is more than the muster allows for one day (50).');
+        } else if (dayTotal > 50) {
+          blockers.add('$dayTotal people is more than the muster allows for one day (50).');
         } else {
           muster.add({
             'muster_date': date,
             'po_number': po,
             'kind': MusterKind.manpower.dbValue,
-            'head_count': n,
+            'head_count': dayTotal,
             'project_name': project,
             'notes': stamp,
           });
@@ -461,14 +497,23 @@ class FieldMergePlan {
       final f = p.services[i];
       final key = 'svc:$i';
       final s = natraxServiceByCode(f.code);
+      // A line that cannot be priced still gets a row, so the owner can
+      // untick it and approve the rest of the day instead of rejecting all.
       if (s == null) {
-        blockers.add('Unknown NATRAX service "${f.code}".');
+        lines.add(PlanLine(key, 'Service "${f.code}"', 'Not known to this app version · cannot be priced',
+            leftOut: !kept(key)));
+        if (kept(key)) blockers.add('Unknown NATRAX service "${f.code}". Untick it to approve the rest.');
         continue;
       }
       final needsDays =
           s.input == NatraxServiceInput.perDay || s.input == NatraxServiceInput.deadWeight;
       if (needsDays && (f.from == null || f.to == null || f.to!.isBefore(f.from!))) {
-        blockers.add('${s.name}: the first and last day are missing or the wrong way round.');
+        lines.add(PlanLine(key, s.name, 'First and last day missing or the wrong way round',
+            leftOut: !kept(key)));
+        if (kept(key)) {
+          blockers.add('${s.name}: the first and last day are missing or the wrong way round. '
+              'Untick it to approve the rest.');
+        }
         continue;
       }
       final line = natraxServiceLine(s,
@@ -539,6 +584,11 @@ class FieldMergePlan {
       lines: lines,
       warnings: warnings,
       blockers: blockers,
+      expected: {
+        'entry_date': sub.dateKey,
+        'project_name': sub.projectName,
+        'payload': sub.payload.toJson(),
+      },
     );
   }
 
@@ -550,3 +600,10 @@ class FieldMergePlan {
           locale: 'en_IN', symbol: '₹', decimalDigits: v == v.roundToDouble() ? 0 : 2)
       .format(v);
 }
+
+/// A person's name as attendance_log's unique index compares it:
+/// lower(btrim(name)).
+String _nameKey(String name) => name.trim().toLowerCase();
+
+/// [_nameKey] for other files (the approval inputs read attendance_log).
+String fieldNameKey(String name) => _nameKey(name);

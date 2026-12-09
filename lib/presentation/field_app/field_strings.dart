@@ -121,6 +121,9 @@ class FieldStrings {
       _t("This account isn't allowed to do that.", 'इस खाते को यह करने की इजाज़त नहीं है।');
   String get somethingWrong =>
       _t('Something went wrong. Try again.', 'कुछ गड़बड़ हो गई। फिर कोशिश करें।');
+  String get alreadyDecided => _t(
+      'This entry has already been checked, so it can no longer be changed or withdrawn.',
+      'यह एंट्री पहले ही जाँची जा चुकी है, इसलिए अब इसे बदला या वापस नहीं लिया जा सकता।');
 
   // ── Access ─────────────────────────────────────────────────────────────
   String get checkingAccount => _t('Checking your account…', 'खाता जाँच रहे हैं…');

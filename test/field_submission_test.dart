@@ -156,7 +156,7 @@ void main() {
       // 2 × 1,800 + 5,000 + 3 × 67.80 + 42.5 × 25 = 9,865.90
       expect(plan.total, closeTo(3600 + 5000 + 203.40 + 1062.50, 0.001));
       expect(plan.toJson().keys,
-          ['muster', 'entries', 'services_session', 'service_lines', 'attendance']);
+          ['muster', 'entries', 'services_session', 'service_lines', 'attendance', 'expected']);
     });
   });
 
@@ -228,5 +228,58 @@ void main() {
     expect(plan.lines.firstWhere((l) => l.key == 'deadweight').amount, 450);
     expect(plan.serviceLines.single['quantity'], 0.25);
     expect(plan.warnings.single, contains('Two kinds of dead weight'));
+  });
+
+  group('review fixes, 9 Dec 2026', () {
+    test('a second programme the same day adds to the head count, each person once', () {
+      // Mahindra ICE was approved first with Ravi and Anil; now Tata Harrier
+      // brings Ravi (again) and Suresh. The day has 3 people, not 2.
+      final plan = FieldMergePlan.build(
+        sub: sub(usualDay),
+        manpowerPo: '8242443273',
+        manpowerRatePerDay: 1800,
+        existing: [
+          MusterDay(date: day, poNumber: '8242443273', kind: MusterKind.manpower, headCount: 2,
+              projectName: 'Mahindra ICE PoC'),
+        ],
+        alreadyPresent: {'ravi kumar': 'Mahindra ICE PoC', 'anil': 'Mahindra ICE PoC'},
+        today: day,
+      );
+      final mp = plan.muster.where((m) => m['kind'] == 'manpower').single;
+      expect(mp['head_count'], 3);
+      // Only Suresh is new, so this approval adds one man-day.
+      expect(plan.lines.firstWhere((l) => l.key == 'manpower').amount, 1800);
+      expect(plan.lines.firstWhere((l) => l.key == 'manpower').detail, contains('→ 3 in the muster'));
+      expect(plan.warnings.single, contains('one manpower row per day'));
+    });
+
+    test('with nobody recorded yet the count and price are as before', () {
+      final plan = FieldMergePlan.build(
+          sub: sub(usualDay), manpowerPo: '8242443273', manpowerRatePerDay: 1800, today: day);
+      expect(plan.muster.where((m) => m['kind'] == 'manpower').single['head_count'], 2);
+      expect(plan.lines.firstWhere((l) => l.key == 'manpower').amount, 3600);
+    });
+
+    test('the plan carries the version it was built from, for the stale check', () {
+      final s = sub(usualDay);
+      final j = FieldMergePlan.build(sub: s, manpowerPo: '8242443273', today: day).toJson();
+      expect(j['expected'], {
+        'entry_date': '2026-12-09',
+        'project_name': 'Tata Harrier EV PoC',
+        'payload': s.payload.toJson(),
+      });
+    });
+
+    test('an unknown service can be left out so the rest of the day is approved', () {
+      const p = FieldPayload(people: [FieldPerson('Ravi Kumar')], services: [FieldService('S99', count: 1)]);
+      final blocked = FieldMergePlan.build(sub: sub(p), manpowerPo: '8242443273', today: day);
+      expect(blocked.canApprove, isFalse);
+      expect(blocked.lines.map((l) => l.key), contains('svc:0'));
+      final rest = FieldMergePlan.build(
+          sub: sub(p), manpowerPo: '8242443273', today: day, leaveOut: {'svc:0'});
+      expect(rest.blockers, isEmpty);
+      expect(rest.canApprove, isTrue);
+      expect(rest.serviceLines, isEmpty);
+    });
   });
 }

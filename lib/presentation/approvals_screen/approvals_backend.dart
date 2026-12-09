@@ -118,6 +118,9 @@ String approvalsErrorText(Object e) {
         m.contains('already withdrawn')) {
       return 'This entry has already been decided (or withdrawn by the technician). Reload to see it.';
     }
+    if (m.contains('changed this entry')) {
+      return 'The technician changed this entry after you opened it. Reload the list and check it again.';
+    }
     if (m.contains('not found')) return 'This entry is no longer there. Reload the list.';
     if (e.code == '23505') return 'That is already in the records.';
     if (e.code == '23514' || e.code == '22P02' || e.code == '22007' || e.code == '22008') {

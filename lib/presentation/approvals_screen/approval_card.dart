@@ -67,6 +67,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
       manpowerPo: c.manpowerPo,
       manpowerRatePerDay: c.manpowerRatePerDay,
       existing: c.existing,
+      alreadyPresent: c.alreadyPresent,
       leaveOut: _leaveOut,
       today: widget.clock(),
     );

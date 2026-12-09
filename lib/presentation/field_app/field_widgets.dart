@@ -554,5 +554,6 @@ String fieldErrorText(FieldStrings s, Object e) => switch (classifyFieldError(e)
       FieldErrorKind.emailNotConfirmed => s.confirmEmailFirst,
       FieldErrorKind.notSetUp => s.notSetUp,
       FieldErrorKind.notAllowed => s.notAllowed,
+      FieldErrorKind.alreadyDecided => s.alreadyDecided,
       FieldErrorKind.other => s.somethingWrong,
     };
