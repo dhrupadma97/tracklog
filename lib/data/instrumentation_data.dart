@@ -1039,7 +1039,7 @@ final VehicleProfile tataBetaProfile = VehicleProfile(
     // Parallel backbone (R8): every bus → GL2000 AND Raptor CAL.
     // Raptor CAN channels (Dhrupad, 8 Dec 2026): CAN 1 = PT CAN in, and also
     // its output CAN; CAN 2 = the HUF; CAN 3 = the Display; CAN 4 = Body CAN.
-    // GL2000 channels (9 Dec 2026, TO CONFIRM with the owner): CAN 1 = PT
+    // GL2000 channels (confirmed by the owner, 9 Dec 2026): CAN 1 = PT
     // CAN, CAN 2 = Body CAN, CAN 3 = TMS_CAN, CAN 4 = the VBOX.
     SchematicConnection(fromNodeId: 'can1_bus', toNodeId: 'gl2000', label: 'PT CAN', protocol: BusProtocol.can2A, busIndex: 1, toPort: 'CAN 1'),
     SchematicConnection(fromNodeId: 'can1_bus', toNodeId: 'raptor', label: 'PT CAN', protocol: BusProtocol.can2A, busIndex: 1, toPort: 'CAN 1'),

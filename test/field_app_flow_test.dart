@@ -910,14 +910,14 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('text is drawn at 0.85×; the phone\'s own text size still counts, up to 1.2×', (t) async {
+  testWidgets('text is drawn at 0.75×; the phone\'s own text size still counts, up to 1.1×', (t) async {
     final b = FakeBackend();
     await _pump(t, b, const Size(360, 780), FieldLang.en);
     double scaled() => MediaQuery.textScalerOf(t.element(find.byKey(const Key('day-title')))).scale(20);
-    expect(scaled(), closeTo(17, 0.001));
+    expect(scaled(), closeTo(15, 0.001));
     t.platformDispatcher.textScaleFactorTestValue = 1.5;
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     await t.pump();
-    expect(scaled(), closeTo(20 * 1.2 * 0.85, 0.001));
+    expect(scaled(), closeTo(20 * 1.1 * 0.75, 0.001));
   });
 }

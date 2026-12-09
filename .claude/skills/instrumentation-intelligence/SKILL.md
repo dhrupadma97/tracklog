@@ -63,7 +63,7 @@ for CANoe/CANape but a GL1000 logger can't join an FD bus") and **answer queries
 - **Raptor CAN channels** (Dhrupad 2026-12-08): CAN 1 = PT CAN in AND the Raptor's output CAN to
   the GL2000 (a Raptor → GL2000 "Output · CAN 1" wire in PT CAN's colour); CAN 2 = HUF TMS_CAN;
   CAN 3 = Display; CAN 4 = Body CAN. Stored on the wire as `SchematicConnection.toPort` /
-  `fromPort`. **GL2000 channels (2026-12-09, ASSUMED — confirm with the owner):** CAN 1 = PT CAN,
+  `fromPort`. **GL2000 channels (confirmed by the owner 2026-12-09):** CAN 1 = PT CAN,
   CAN 2 = Body CAN, CAN 3 = TMS_CAN, CAN 4 = VBOX.
 - **Animated OBD-II pinout per vehicle** — render the 16-pin OBD-II connector from each vehicle's
   `obdPinout`, glow/animate active pins by bus (CAN/LIN/power/ground). Data already exists

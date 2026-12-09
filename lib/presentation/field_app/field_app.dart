@@ -24,7 +24,7 @@ import 'field_strings.dart';
 import 'field_widgets.dart';
 
 /// How big the text is drawn against the sizes written in the screens.
-const double kFieldTextScale = 0.85;
+const double kFieldTextScale = 0.75;
 
 class FieldApp extends StatefulWidget {
   /// Null in the real app (LiveFieldBackend); a fake in tests.
@@ -53,10 +53,11 @@ class _FieldAppState extends State<FieldApp> {
         theme: fieldTheme(),
         // The owner, 9 Dec 2026: "The font size on phone seems large". Every
         // size in these screens is drawn at [kFieldTextScale] of what it
-        // says. The phone's own text size still counts, up to 1.2×.
+        // says (0.85 first; 0.75 after "still I suggest to reduce the font",
+        // the same evening). The phone's own text size still counts, up to 1.1×.
         builder: (context, child) {
           final mq = MediaQuery.of(context);
-          final system = (mq.textScaler.scale(100) / 100).clamp(1.0, 1.2);
+          final system = (mq.textScaler.scale(100) / 100).clamp(1.0, 1.1);
           return MediaQuery(
             data: mq.copyWith(textScaler: TextScaler.linear(system * kFieldTextScale)),
             child: child!,

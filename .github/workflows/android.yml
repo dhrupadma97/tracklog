@@ -42,9 +42,10 @@ concurrency:
 # make dummy logs ... when I say okay you make the final production apk").
 # 'true': TrackLog Field marks every entry TRIAL and approving one adds
 # nothing to the records; the APK is named TrackLog-Field-TRIAL.apk and is
-# never published. Set to 'false' for the production build.
+# never published. 'false' (production, the owner's "ok" 9 Dec 2026): entries
+# are real, and a release-signed build on main is published.
 env:
-  FIELD_TRIAL: 'true'
+  FIELD_TRIAL: 'false'
 
 jobs:
   apk:

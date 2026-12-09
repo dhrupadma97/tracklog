@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Goodyear Wingfoot (9 Dec 2026). Colours per flavour: TrackLog Admin is
+     a yellow Wingfoot on Goodyear blue (main/res), TrackLog Field the reverse
+     (field/res overrides the colour and the pictures). -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+    <monochrome android:drawable="@mipmap/ic_launcher_foreground"/>
+</adaptive-icon>

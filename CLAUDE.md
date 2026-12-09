@@ -302,7 +302,7 @@ technician's app; **admin** = `lib/main.dart`, the full app with Approvals.
   on (muster_date, po_number, kind) and the plan says "replaces N".
 - New accounts ask for access (`field_users`); the owner approves them.
 - Owner's rework (9 Dec 2026):
-  - Text is drawn at 0.85× (`kFieldTextScale`), and the phone's own text size counts up to 1.2×.
+  - Text is drawn at 0.75× (`kFieldTextScale`; 0.85 first, still too big), and the phone's own text size counts up to 1.1×.
   - Every date bar opens a calendar.
   - **Kuldeep** is the main technician (`kMainTechnician`, or the roster's spelling via `mainTechnicianIn`). He is filled in at sign-in, listed first, and ticked on a new day, so head count 1 is the default. He is not ticked if the day is already sent.
   - A **Week** tab (`field_week.dart`, pure logic in `field_week_plan.dart`) sends Mon–Sun at once: head count 1 a day, Sunday off. Tap a name to add a 2nd or 3rd person. Send asks "Was anyone else there?" first.
@@ -310,9 +310,13 @@ technician's app; **admin** = `lib/main.dart`, the full app with Approvals.
     - Approved days, and days sent under another programme, are shown but never changed.
 - **Trial vs production:** `FIELD_TRIAL` in `.github/workflows/android.yml`.
   - `'true'` (the owner's trial): every field entry carries `payload.trial`. Approving it runs the dry run, then only marks the entry approved, so nothing reaches the muster, sessions or attendance (`FieldSubmissionService._approveTrial`). The APK is `TrackLog-Field-TRIAL.apk` and is never published.
-  - For production, set `'false'` and delete the trial rows: `DELETE FROM field_submissions WHERE payload->>'trial' = 'true';`
+  - **Production since v1.72.0 (9 Dec 2026, the owner's "ok"): `'false'`.** The trial rows are deleted with `DELETE FROM field_submissions WHERE payload->>'trial' = 'true';` (the owner runs it). An entry still carrying `payload.trial` is handled as a trial whatever the build.
 - The rate card is `lib/services/natrax_service_catalog.dart`;
   `test/field_submission_test.dart` fails if it drifts from Manual Entry's.
+- App icons (9 Dec 2026): the Goodyear Wingfoot, lifted from
+  `assets/images/goodyear_sightline_logo.png` (its shapes between the D and
+  the Y), as adaptive icons: Admin = yellow on Goodyear blue #00489B in
+  `main/res`, Field = blue on yellow #FFD100 in `field/res`.
 - APKs are built by `.github/workflows/android.yml` (no Android SDK on the
   owner's PC) and published to the `android-latest` release only when
   signed with the release key (secrets `ANDROID_KEYSTORE_BASE64`,
@@ -340,7 +344,7 @@ A reviewer's notes (9 Dec 2026), all done:
   power last, and each wire ends on the border at its row. Raptor (owner,
   8 Dec 2026): CAN 1 = PT CAN in + its output CAN, CAN 2 = TMS_CAN, CAN 3 =
   Display, CAN 4 = Body CAN. **GL2000: CAN 1 = PT CAN, CAN 2 = Body CAN,
-  CAN 3 = TMS_CAN, CAN 4 = VBOX — assumed, not yet confirmed by the owner.**
+  CAN 3 = TMS_CAN, CAN 4 = VBOX (confirmed by the owner, 9 Dec 2026).**
   The Display and the VBOX are moved level with their row (`layoutSchematic`
   with `connections:`), so those wires are straight.
 - **Power is wires** (the owner, 9 Dec 2026: "a common power distributor
