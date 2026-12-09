@@ -70,6 +70,11 @@ try {
   $ErrorActionPreference = 'Continue'
   $out = & $dart run tool\natrax_ingest.dart --inbox $OutDir 2>&1 | ForEach-Object { "$_" }
   $ingestExit = $LASTEXITCODE
+  # Field-app entries waiting for the owner's approval (read-only); mailed in
+  # step 3. A failure here never affects the NATRAX ingest above.
+  $fieldPendingPath = Join-Path $OutDir 'field-pending.json'
+  Remove-Item -LiteralPath $fieldPendingPath -ErrorAction SilentlyContinue
+  & $dart run tool\field_pending.dart --out $fieldPendingPath 2>&1 | ForEach-Object { "$_" } | Out-Null
 } finally {
   $ErrorActionPreference = 'Stop'
   Pop-Location
@@ -111,6 +116,53 @@ if (-not $me) { Write-Log 'Could not tell your own address; no report email sent
 
 function ConvertTo-Html([string]$s) { [System.Net.WebUtility]::HtmlEncode($s) -replace "`n", '<br>' }
 function Format-Inr([double]$v) { [string][char]0x20B9 + $v.ToString('N0', [Globalization.CultureInfo]'en-IN') }
+
+# Field-app entries waiting for approval: one email listing every entry not
+# mailed before. field-notified.json keeps the ids still waiting, so each
+# entry is mailed once however long it waits. No prices in the email: they
+# are worked out in TrackLog → Approvals, from the PO in force that day.
+try {
+  $fp = if (Test-Path -LiteralPath $fieldPendingPath) {
+    Get-Content -LiteralPath $fieldPendingPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  } else { $null }
+  if (-not $fp) {
+    Write-Log 'Field entries: not checked this run.'
+  } elseif (-not $fp.ok) {
+    Write-Log "Field entries: could not check ($($fp.error))."
+  } else {
+    $seenPath = Join-Path $OutDir 'field-notified.json'
+    # Stored as {"ids": [...]}: PowerShell 5.1 hands a bare JSON array to the
+    # pipeline as one object, which @() would nest and -notcontains miss.
+    $seen = @(if (Test-Path -LiteralPath $seenPath) {
+      (Get-Content -LiteralPath $seenPath -Raw -Encoding UTF8 | ConvertFrom-Json).ids })
+    $pending = @($fp.pending)
+    $new = @($pending | Where-Object { $seen -notcontains $_.id })
+    if ($new.Count -gt 0) {
+      $rows = ($new | ForEach-Object {
+        "<tr><td style='padding:4px 10px'>$(ConvertTo-Html $_.date)</td>" +
+        "<td style='padding:4px 10px'>$(ConvertTo-Html $_.project)</td>" +
+        "<td style='padding:4px 10px'>$(ConvertTo-Html $_.who)</td>" +
+        "<td style='padding:4px 10px'>$(ConvertTo-Html $_.summary)</td></tr>" }) -join ''
+      $word = if ($new.Count -eq 1) { 'entry' } else { 'entries' }
+      $m = $outlook.CreateItem(0)
+      $m.To = $me
+      $m.Subject = "[TrackLog] $($new.Count) field $word waiting for your approval"
+      $m.HTMLBody = "<div style='font-family:Segoe UI,Arial;font-size:14px'>" +
+        "<p>Your technician sent $($new.Count) $word from TrackLog Field. Nothing is in the muster until you approve.</p>" +
+        "<table style='border-collapse:collapse' border='1'><tr style='background:#f1f5f9'>" +
+        "<th style='padding:4px 10px'>Day</th><th style='padding:4px 10px'>Programme</th>" +
+        "<th style='padding:4px 10px'>From</th><th style='padding:4px 10px'>What</th></tr>$rows</table>" +
+        "<p>Open TrackLog &rarr; <b>Approvals</b> to see the cost and approve or reject: " +
+        "<a href='https://sightlinevalidation.web.app'>sightlinevalidation.web.app</a>, or the TrackLog Admin app.</p></div>"
+      $m.Send()
+      Write-Log "Field entries: emailed you about $($new.Count) new waiting $word."
+    }
+    @{ at = (Get-Date).ToString('s'); ids = @($pending | ForEach-Object { $_.id }) } |
+      ConvertTo-Json | Set-Content -LiteralPath $seenPath -Encoding UTF8
+  }
+} catch {
+  Write-Log "Field entries: email failed ($($_.Exception.Message))."
+}
 
 $notified = 0
 Get-ChildItem -LiteralPath $OutDir -Recurse -Filter processed.json | ForEach-Object {

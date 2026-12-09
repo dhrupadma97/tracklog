@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import './app_navigation.dart';
+import '../services/approvals_watch.dart';
 import '../services/engineer_auth_service.dart';
 import '../services/field_submission_service.dart';
 import '../services/project_registry.dart';
@@ -111,6 +112,8 @@ class _WideScaffoldState extends State<_WideScaffold> {
   /// Field-app entries waiting for approval, for the badge. A missing table
   /// (migration not applied) leaves the count at 0: no badge, no error.
   void _startPendingPoll() {
+    // Phone notification in TrackLog Admin (Android only; a no-op on web).
+    unawaited(ApprovalsWatch.start());
     FieldSubmissionService.instance.refreshPendingCount();
     _pendingPoll?.cancel();
     _pendingPoll = Timer.periodic(const Duration(minutes: 3),
