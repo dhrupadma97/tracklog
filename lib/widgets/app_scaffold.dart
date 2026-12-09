@@ -6,23 +6,41 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import './app_navigation.dart';
+import '../routes/app_routes.dart';
 import '../services/approvals_watch.dart';
 import '../services/engineer_auth_service.dart';
 import '../services/field_submission_service.dart';
 import '../services/project_registry.dart';
+import '../theme/admin_tone.dart';
+import '../theme/app_theme.dart';
 
 class AppScaffold extends StatelessWidget {
   final StatefulNavigationShell navigationShell;
-  const AppScaffold({required this.navigationShell, super.key});
+
+  /// The light bar's role read, handed to [AppNavigation]: a widget test has
+  /// no database.
+  @visibleForTesting
+  final Future<NavRole> Function()? loadRole;
+
+  const AppScaffold({required this.navigationShell, this.loadRole, super.key});
 
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
     final isWide = width >= 900;
+    final light = context.isLight;
 
     if (isWide) {
-      return _WideScaffold(navigationShell: navigationShell);
+      // The Android app on a tablet keeps the dark look: its rail is drawn
+      // dark throughout.
+      return light
+          ? Theme(
+              data: AppTheme.darkTheme,
+              child: _WideScaffold(navigationShell: navigationShell),
+            )
+          : _WideScaffold(navigationShell: navigationShell);
     }
+    if (light) return _buildLight(context);
 
     return Scaffold(
       extendBody: true,
@@ -55,7 +73,82 @@ class AppScaffold extends StatelessWidget {
           navigationShell,
         ],
       ),
-      bottomNavigationBar: AppNavigation(navigationShell: navigationShell),
+      bottomNavigationBar:
+          AppNavigation(navigationShell: navigationShell, loadRole: loadRole),
+    );
+  }
+
+  /// Pages drawn for the light theme: the four on the app's bar - Projects,
+  /// Settings, Muster and Approvals (Muster and Approvals pick their colours
+  /// by the theme's brightness, in muster_palette.dart and
+  /// approvals_style.dart). Every other page is still drawn dark
+  /// throughout, so in the light Android app it keeps the dark theme and
+  /// the dark wallpaper, exactly as before, until it gets its own light
+  /// look: the Analyser and the PO Tracker, which the Projects page opens.
+  /// By the page on top, not the tab: a programme card pushes the Analyser
+  /// onto the Projects tab. Add a page here when it reads well on light.
+  static const _lightPages = {
+    AppRoutes.projectSelection,
+    AppRoutes.settings,
+    AppRoutes.muster,
+    AppRoutes.approvals,
+  };
+
+  /// The Android app's frame (the owner, 9 Dec 2026: "make it light the
+  /// admin app"): a plain light page under the light bar.
+  Widget _buildLight(BuildContext context) {
+    final router = GoRouter.of(context);
+    return ListenableBuilder(
+      listenable: router.routerDelegate,
+      builder: (context, _) =>
+          _lightFrame(context, dark: !_lightPages.contains(router.state.uri.path)),
+    );
+  }
+
+  Widget _lightFrame(BuildContext context, {required bool dark}) {
+    final darkPage = dark;
+    return Scaffold(
+      extendBody: true,
+      backgroundColor: darkPage ? const Color(0xFF050811) : LightTone.page,
+      body: Stack(
+        children: [
+          if (darkPage) ...[
+            Positioned.fill(
+              child: Image.asset(
+                'assets/images/GYRacing_DesktopTeamsWallpaper_5-1779284234231.png',
+                fit: BoxFit.cover,
+                semanticLabel: 'Goodyear racing team wallpaper',
+              ),
+            ),
+            Positioned.fill(
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      const Color(0xFF042024).withAlpha(225),
+                      const Color(0xFF030712).withAlpha(245),
+                    ],
+                    stops: const [0.0, 0.7],
+                  ),
+                ),
+              ),
+            ),
+          ],
+          // Keyed, so the pages keep their state when the wallpaper comes
+          // and goes in front of them.
+          KeyedSubtree(
+            key: const ValueKey('app-pages'),
+            child: Theme(
+              data: darkPage ? AppTheme.darkTheme : Theme.of(context),
+              child: navigationShell,
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar:
+          AppNavigation(navigationShell: navigationShell, loadRole: loadRole),
     );
   }
 }

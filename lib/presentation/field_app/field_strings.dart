@@ -52,6 +52,10 @@ class FieldStrings {
 
   // ── General ────────────────────────────────────────────────────────────
   String get appTitle => 'TrackLog Field';
+
+  /// The website's brand line, the same in both languages (a name, like
+  /// the app's own).
+  String get poweredBy => 'POWERED BY GOODYEAR SightLine';
   String get language => _t('Language', 'भाषा');
   String get today => _t('Today', 'आज');
   String get yesterday => _t('Yesterday', 'कल');

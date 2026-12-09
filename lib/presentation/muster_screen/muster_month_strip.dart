@@ -7,7 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../core/app_export.dart';
 import '../../services/muster_service.dart';
 import '../session_history_screen/dashboard_panels.dart'
-    show CountUp, FittedCaption, glassPanel, inrFull, inrShort, kInkMuted;
+    show CountUp, FittedCaption, inrFull, inrShort;
 import 'muster_month.dart';
 import 'muster_palette.dart';
 
@@ -45,25 +45,26 @@ class MusterMonthStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mc = MusterColours.of(context);
     final pos = nextPosition;
     final left = pos?.daysLeft ?? 0;
     final poColour = pos == null || (pos.isComplete && left <= 0)
-        ? kMusterRed
-        : (pos.isComplete && left <= 10 ? kMusterAmber : kMusterTeal);
+        ? mc.red
+        : (pos.isComplete && left <= 10 ? mc.amber : mc.teal);
 
     final tiles = <Widget>[
       _Tile(
         label: 'Man-days',
         value: month.manDays.toDouble(),
         unit: month.manDays == 1 ? 'man-day' : 'man-days',
-        colour: kMusterTeal,
+        colour: mc.teal,
         caption: ['over ${month.manRows} day${month.manRows == 1 ? '' : 's'}'],
       ),
       _Tile(
         label: 'Workshop',
         value: month.workshopDays.toDouble(),
         unit: month.workshopDays == 1 ? 'day' : 'days',
-        colour: kMusterAmber,
+        colour: mc.amber,
         caption: [
           '${inrFull(month.workshopAccrued)} accrued · worst case',
           '${inrFull(month.workshopAccrued)} · worst case',
@@ -91,7 +92,7 @@ class MusterMonthStrip extends StatelessWidget {
           value: toCheck?.toDouble(),
           missing: '…',
           unit: toCheck == null ? '' : (toCheck == 1 ? 'day' : 'days'),
-          colour: (toCheck ?? 0) > 0 ? kMusterAmber : kMusterGreen,
+          colour: (toCheck ?? 0) > 0 ? mc.amber : mc.green,
           caption: toCheck == null
               ? const ['Reading the track sessions']
               : toCheck == 0
@@ -103,14 +104,14 @@ class MusterMonthStrip extends StatelessWidget {
 
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
-      decoration: glassPanel(edge: kMusterTeal.withAlpha(46)),
+      decoration: mc.glass(edge: mc.teal.withAlpha(46)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Icon(Icons.calendar_month, color: kMusterTeal, size: 15),
+          Icon(Icons.calendar_month, color: mc.teal, size: 15),
           const SizedBox(width: 8),
           Text('THIS MONTH',
               style: GoogleFonts.spaceGrotesk(
-                  color: kMusterTeal,
+                  color: mc.teal,
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1.2)),
@@ -119,25 +120,34 @@ class MusterMonthStrip extends StatelessWidget {
             child: Text('$monthLabel · all programmes',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.spaceGrotesk(color: kInkMuted, fontSize: 11)),
+                style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 11)),
           ),
         ]),
         const SizedBox(height: 12),
         // No IntrinsicHeight: FittedCaption measures with a LayoutBuilder,
         // which cannot report an intrinsic size. The dividers are a fixed
         // height instead.
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          for (var i = 0; i < tiles.length; i++) ...[
-            if (i > 0)
-              Container(
-                width: 1,
-                height: 78,
-                margin: const EdgeInsets.symmetric(horizontal: 14),
-                color: kMusterEdge.withAlpha(40),
-              ),
-            Expanded(child: tiles[i]),
-          ],
-        ]),
+        LayoutBuilder(builder: (context, box) {
+          Widget line(List<Widget> row) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                for (var i = 0; i < row.length; i++) ...[
+                  if (i > 0)
+                    Container(
+                      width: 1,
+                      height: 78,
+                      margin: const EdgeInsets.symmetric(horizontal: 14),
+                      color: mc.edge.withAlpha(40),
+                    ),
+                  Expanded(child: row[i]),
+                ],
+              ]);
+          if (box.maxWidth >= 480) return line(tiles);
+          // A phone: two by two, so each figure, caption and link has room.
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            line(tiles.sublist(0, 2)),
+            Container(height: 1, margin: const EdgeInsets.symmetric(vertical: 12), color: mc.edge.withAlpha(40)),
+            line(tiles.sublist(2)),
+          ]);
+        }),
       ]),
     );
   }
@@ -168,6 +178,7 @@ class _Tile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mc = MusterColours.of(context);
     final big = GoogleFonts.spaceGrotesk(
         color: colour, fontSize: 24, fontWeight: FontWeight.w800, height: 1.1);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -175,7 +186,7 @@ class _Tile extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: GoogleFonts.spaceGrotesk(
-              color: kMusterMuted,
+              color: mc.muted,
               fontSize: 9,
               fontWeight: FontWeight.w800,
               letterSpacing: 0.7)),
@@ -190,14 +201,14 @@ class _Tile extends StatelessWidget {
             child: Text(unit,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.spaceGrotesk(color: kMusterMuted, fontSize: 10.5)),
+                style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 10.5)),
           ),
         ],
       ]),
       const SizedBox(height: 2),
       FittedCaption(
           options: caption,
-          style: GoogleFonts.spaceGrotesk(color: Colors.white70, fontSize: 10.5)),
+          style: GoogleFonts.spaceGrotesk(color: mc.textSoft, fontSize: 10.5)),
       if (action != null) ...[
         const SizedBox(height: 8),
         action!,
@@ -213,7 +224,9 @@ class _Link extends StatelessWidget {
   const _Link({required this.label, required this.onTap, this.strong = false});
 
   @override
-  Widget build(BuildContext context) => MouseRegion(
+  Widget build(BuildContext context) {
+    final mc = MusterColours.of(context);
+    return MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
           onTap: onTap,
@@ -223,17 +236,18 @@ class _Link extends StatelessWidget {
                 : EdgeInsets.zero,
             decoration: strong
                 ? BoxDecoration(
-                    color: kMusterTeal.withAlpha(30),
+                    color: mc.teal.withAlpha(30),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: kMusterTeal.withAlpha(120)),
+                    border: Border.all(color: mc.teal.withAlpha(120)),
                   )
                 : null,
             child: Text(label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.spaceGrotesk(
-                    color: kMusterTeal, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                    color: mc.teal, fontSize: 11.5, fontWeight: FontWeight.w700)),
           ),
         ),
       );
+  }
 }

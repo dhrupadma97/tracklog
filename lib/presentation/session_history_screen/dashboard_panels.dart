@@ -16,6 +16,7 @@ import 'package:intl/intl.dart';
 
 import '../../services/dashboard_insights.dart';
 import '../../services/project_catalog.dart';
+import '../../theme/admin_tone.dart';
 
 const kInkPrimary = Colors.white;
 const kInkSecondary = Color(0xFF94A3B8);
@@ -23,6 +24,30 @@ const kInkMuted = Color(0xFF6B7490);
 const kCyan = Color(0xFF00F3FF);
 const _warn = Color(0xFFFFB547);
 const _critical = Color(0xFFFF6B6B);
+
+/// The inks above by theme. On the website (dark) each is exactly the
+/// constant above; in the light Android Admin app (lib/theme/admin_tone.dart)
+/// each reads at 4.5:1 or better on white. Other screens still use the
+/// constants, which are unchanged.
+class PanelInk {
+  const PanelInk._(this.light);
+  factory PanelInk.of(BuildContext context) => PanelInk._(context.isLight);
+
+  final bool light;
+  Color get primary => light ? LightTone.ink : kInkPrimary;
+  Color get secondary => light ? LightTone.inkSoft : kInkSecondary;
+  Color get muted => light ? LightTone.faint : kInkMuted;
+  Color get cyan => light ? LightTone.teal : kCyan;
+  Color get warn => light ? LightTone.amber : _warn;
+  Color get critical => light ? LightTone.red : _critical;
+
+  /// Hairlines and faint fills, always at a low alpha: white on dark, the
+  /// navy ink on light.
+  Color get hair => light ? const Color(0xFF0A1025) : Colors.white;
+
+  /// The small chips that sit on the chart (Today, a waiting slot).
+  Color get chip => light ? LightTone.card : const Color(0xFF0B1220);
+}
 
 final _inrCompact =
     NumberFormat.compactCurrency(locale: 'en_IN', symbol: '₹', decimalDigits: 1);
@@ -99,8 +124,18 @@ class FittedCaption extends StatelessWidget {
   }
 }
 
-/// The glass panel every dashboard section sits on.
-BoxDecoration glassPanel({Color? edge}) => BoxDecoration(
+/// The glass panel every dashboard section sits on. [light]: a white card
+/// with a thin edge and a soft shadow, for the light Android app.
+BoxDecoration glassPanel({Color? edge, bool light = false}) => light
+    ? BoxDecoration(
+        color: LightTone.card,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: edge ?? LightTone.line),
+        boxShadow: [
+          BoxShadow(color: const Color(0xFF0A1025).withAlpha(14), blurRadius: 18, offset: const Offset(0, 4)),
+        ],
+      )
+    : BoxDecoration(
       gradient: LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
@@ -116,33 +151,130 @@ BoxDecoration glassPanel({Color? edge}) => BoxDecoration(
       ],
     );
 
-Widget _panelHeader(IconData icon, String title, String subtitle,
-    {Widget? trailing}) {
-  return Row(children: [
-    Container(
+Widget _panelIcon(IconData icon, PanelInk ink) => Container(
       width: 30,
       height: 30,
       decoration: BoxDecoration(
-        color: kCyan.withOpacity(0.08),
+        color: ink.cyan.withOpacity(0.08),
         borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: kCyan.withOpacity(0.25)),
+        border: Border.all(color: ink.cyan.withOpacity(0.25)),
       ),
-      child: Icon(icon, size: 15, color: kCyan),
-    ),
+      child: Icon(icon, size: 15, color: ink.cyan),
+    );
+
+Widget _panelHeader(PanelInk ink, IconData icon, String title, String subtitle,
+    {Widget? trailing}) {
+  return Row(children: [
+    _panelIcon(icon, ink),
     const SizedBox(width: 10),
     Expanded(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(title,
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 14, fontWeight: FontWeight.w800, color: kInkPrimary)),
+                fontSize: 14, fontWeight: FontWeight.w800, color: ink.primary)),
         Text(subtitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: kInkSecondary)),
+            style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: ink.secondary)),
       ]),
     ),
     if (trailing != null) trailing,
   ]);
+}
+
+/// A section folded to one line, opened in place with a tap: the light
+/// Android app's phone layout (the owner, 9 Dec 2026: "admin apk is very
+/// cluttered"). [summary] is the section's main figure in words, so the
+/// folded line still answers the question; [child] is the section itself.
+class FoldPanel extends StatefulWidget {
+  final IconData icon;
+  final String title;
+  final String summary;
+
+  /// The summary in the alert red (a PO already short).
+  final bool alert;
+  final bool initiallyOpen;
+  final Widget child;
+
+  const FoldPanel({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.summary,
+    required this.child,
+    this.alert = false,
+    this.initiallyOpen = false,
+  });
+
+  @override
+  State<FoldPanel> createState() => _FoldPanelState();
+}
+
+class _FoldPanelState extends State<FoldPanel> {
+  late bool _open = widget.initiallyOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = PanelInk.of(context);
+    return Container(
+      decoration: glassPanel(light: ink.light),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => setState(() => _open = !_open),
+            child: Semantics(
+              button: true,
+              expanded: _open,
+              child: Padding(
+                // At least 48 px tall, a thumb's width.
+                padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+                child: Row(children: [
+                  _panelIcon(widget.icon, ink),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.spaceGrotesk(
+                              fontSize: 13.5, fontWeight: FontWeight.w800, color: ink.primary)),
+                      const SizedBox(height: 2),
+                      Text(widget.summary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.spaceGrotesk(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: widget.alert ? ink.critical : ink.secondary)),
+                    ]),
+                  ),
+                  const SizedBox(width: 6),
+                  AnimatedRotation(
+                    turns: _open ? 0.25 : 0,
+                    duration: motionOf(context, const Duration(milliseconds: 200)),
+                    child: Icon(Icons.chevron_right_rounded, size: 24, color: ink.secondary),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: motionOf(context, const Duration(milliseconds: 240)),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _open
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                  child: widget.child,
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ]),
+    );
+  }
 }
 
 // ─── Spend trend (on each card) ──────────────────────────────────────────────
@@ -166,17 +298,18 @@ class SpendTrendRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ink = PanelInk.of(context);
     if (trend.isEmpty) {
       return SizedBox(
         height: 40,
         child: Row(children: [
-          const Icon(Icons.hourglass_empty_rounded, size: 13, color: kInkMuted),
+          Icon(Icons.hourglass_empty_rounded, size: 13, color: ink.muted),
           const SizedBox(width: 6),
           Expanded(
             child: Text(emptyText,
                 maxLines: 2,
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 11, color: kInkSecondary, height: 1.3)),
+                    fontSize: 11, color: ink.secondary, height: 1.3)),
           ),
         ]),
       );
@@ -232,11 +365,11 @@ class SpendTrendRow extends StatelessWidget {
                   TextSpan(
                     text: inrShort(trend.headline),
                     style: GoogleFonts.spaceGrotesk(
-                        fontSize: 13, fontWeight: FontWeight.w800, color: kInkPrimary),
+                        fontSize: 13, fontWeight: FontWeight.w800, color: ink.primary),
                   ),
                   TextSpan(
                     text: headlineText,
-                    style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: kInkSecondary),
+                    style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: ink.secondary),
                   ),
                 ]),
                 maxLines: 1,
@@ -245,7 +378,7 @@ class SpendTrendRow extends StatelessWidget {
               const SizedBox(height: 2),
               FittedCaption(
                 options: secondLines,
-                style: GoogleFonts.spaceGrotesk(fontSize: 9.5, color: kInkSecondary),
+                style: GoogleFonts.spaceGrotesk(fontSize: 9.5, color: ink.secondary),
               ),
             ],
           ),
@@ -274,7 +407,8 @@ class Sparkline extends StatelessWidget {
             duration: motionOf(context, const Duration(milliseconds: 1000)),
             curve: Curves.easeOutCubic,
             builder: (_, p, __) => CustomPaint(
-                painter: _SparkPainter(trend.values, accent, trend.live, progress: p)),
+                painter: _SparkPainter(trend.values, accent, trend.live,
+                    progress: p, light: context.isLight)),
           ),
         ),
       ),
@@ -308,11 +442,16 @@ class _SparkPainter extends CustomPainter {
   /// How much of the line is drawn, 0..1 (the draw-in on first show).
   final double progress;
 
-  _SparkPainter(this.values, this.accent, this.lastIsPartial, {this.progress = 1});
+  /// The light Android app: the line in the navy ink on a white card.
+  final bool light;
+
+  _SparkPainter(this.values, this.accent, this.lastIsPartial,
+      {this.progress = 1, this.light = false});
 
   @override
   void paint(Canvas canvas, Size size) {
     if (values.isEmpty) return;
+    final hair = light ? const Color(0xFF0A1025) : Colors.white;
     const pad = 5.0;
     final top = values.fold<double>(0, (s, v) => v > s ? v : s);
     final step = values.length == 1 ? 0.0 : size.width / values.length;
@@ -329,7 +468,7 @@ class _SparkPainter extends CustomPainter {
       Offset(0, size.height - pad + 0.5),
       Offset(size.width, size.height - pad + 0.5),
       Paint()
-        ..color = Colors.white.withOpacity(0.08)
+        ..color = hair.withOpacity(light ? 0.12 : 0.08)
         ..strokeWidth = 1,
     );
 
@@ -351,13 +490,13 @@ class _SparkPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Colors.white.withOpacity(0.10), Colors.white.withOpacity(0.0)],
+          colors: [hair.withOpacity(0.10), hair.withOpacity(0.0)],
         ).createShader(Offset.zero & size),
     );
     canvas.drawPath(
       line,
       Paint()
-        ..color = Colors.white.withOpacity(0.42)
+        ..color = hair.withOpacity(0.42)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2
         ..strokeJoin = StrokeJoin.round
@@ -370,7 +509,8 @@ class _SparkPainter extends CustomPainter {
     if (pop <= 0) return;
     final last = at(values.length - 1);
     // A 2px ring in the card's surface keeps the marker off the line.
-    canvas.drawCircle(last, 5.5 * pop, Paint()..color = const Color(0xFF0D1520));
+    canvas.drawCircle(last, 5.5 * pop,
+        Paint()..color = light ? LightTone.card : const Color(0xFF0D1520));
     if (lastIsPartial) {
       canvas.drawCircle(
           last,
@@ -389,7 +529,8 @@ class _SparkPainter extends CustomPainter {
       old.values != values ||
       old.accent != accent ||
       old.lastIsPartial != lastIsPartial ||
-      old.progress != progress;
+      old.progress != progress ||
+      old.light != light;
 }
 
 // ─── Programme timeline ──────────────────────────────────────────────────────
@@ -400,34 +541,44 @@ class ProgrammeTimelinePanel extends StatelessWidget {
   final ProgrammeTimeline timeline;
   final Color Function(String key) accentFor;
 
+  /// Inside a [FoldPanel], which has the card and the title: the chart
+  /// alone, under its one-line note.
+  final bool bare;
+
   const ProgrammeTimelinePanel({
     super.key,
     required this.timeline,
     required this.accentFor,
+    this.bare = false,
   });
+
+  static const _note = 'Billable track sessions by month. The darker the month, the busier.';
 
   static const _gutter = 176.0;
   static const _rowHeight = 38.0;
   static const _barHeight = 12.0;
 
+  /// Narrower than this (a phone, 9 Dec 2026), each name goes on its own
+  /// line above its row and the chart takes the full width. Beside the
+  /// 176 px name column, a 360 px phone left the chart about 120 px for
+  /// fifteen months.
+  static const _stackBelow = 480.0;
+
+  /// A stacked row's chart band: room for the dot and the 20 px slot.
+  static const _stackedRowHeight = 26.0;
+
   @override
   Widget build(BuildContext context) {
     final t = timeline;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-      decoration: glassPanel(),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _panelHeader(
-          Icons.view_timeline_outlined,
-          'Programme timeline',
-          'Billable track sessions by month. The darker the month, the busier.',
-        ),
-        const SizedBox(height: 14),
-        LayoutBuilder(builder: (ctx, c) {
-          final w = (c.maxWidth - _gutter).clamp(120.0, double.infinity);
+    final ink = PanelInk.of(context);
+    final chart = LayoutBuilder(builder: (ctx, c) {
+          final stacked = c.maxWidth < _stackBelow;
+          final gutter = stacked ? 0.0 : _gutter;
+          final w = (c.maxWidth - gutter).clamp(120.0, double.infinity);
           double x(DateTime d) => t.position(d) * w;
           final todayX = x(t.today);
           final months = t.months;
+          final gridXs = [for (final m in months) x(monthStartOf(m))];
           // Every month named while there is room ("Jan '27" needs about
           // 40px), else every second or third; the gridlines stay monthly.
           final spacing = months.isEmpty ? w : w / months.length;
@@ -437,7 +588,7 @@ class ProgrammeTimelinePanel extends StatelessWidget {
             SizedBox(
               height: 18,
               child: Row(children: [
-                const SizedBox(width: _gutter),
+                SizedBox(width: gutter),
                 SizedBox(
                   width: w,
                   child: Stack(clipBehavior: Clip.none, children: [
@@ -450,7 +601,7 @@ class ProgrammeTimelinePanel extends StatelessWidget {
                               ? DateFormat("MMM ''yy").format(monthStartOf(months[i]))
                               : monthName(months[i]),
                           style: GoogleFonts.spaceGrotesk(
-                              fontSize: 9.5, color: kInkMuted, fontWeight: FontWeight.w600),
+                              fontSize: 9.5, color: ink.muted, fontWeight: FontWeight.w600),
                         ),
                       ),
                     Positioned(
@@ -459,14 +610,14 @@ class ProgrammeTimelinePanel extends StatelessWidget {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF0B1220),
+                          color: ink.chip,
                           borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: Colors.white.withOpacity(0.25)),
+                          border: Border.all(color: ink.hair.withOpacity(0.25)),
                         ),
                         child: Text('Today',
                             style: GoogleFonts.spaceGrotesk(
                                 fontSize: 8.5,
-                                color: kInkPrimary,
+                                color: ink.primary,
                                 fontWeight: FontWeight.w700)),
                       ),
                     ),
@@ -483,32 +634,56 @@ class ProgrammeTimelinePanel extends StatelessWidget {
               curve: Curves.easeInOutCubic,
               child: Stack(children: [
                 // Month gridlines and the today line, behind every row.
-                Positioned.fill(
-                  left: _gutter,
-                  child: CustomPaint(
-                    painter: _GridPainter(
-                      [for (final m in months) x(monthStartOf(m))],
-                      todayX,
+                // Stacked, each row draws its own, so none crosses a name.
+                if (!stacked)
+                  Positioned.fill(
+                    left: _gutter,
+                    child: CustomPaint(
+                      painter: _GridPainter(gridXs, todayX, hair: ink.hair),
                     ),
                   ),
-                ),
                 Column(children: [
-                  for (final r in t.rows) _row(r, w, x, todayX, t.from),
+                  for (final r in t.rows)
+                    _row(r, w, x, todayX, t.from, ink,
+                        stacked: stacked, gridXs: gridXs),
                 ]),
               ]),
               builder: (_, v, chart) => v >= 1
                   ? chart!
-                  : ClipRect(clipper: _RevealClipper(v, from: _gutter), child: chart),
+                  : ClipRect(clipper: _RevealClipper(v, from: gutter), child: chart),
             ),
           ]);
-        }),
+        });
+    if (bare) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(_note, style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: ink.secondary)),
+        const SizedBox(height: 12),
+        chart,
+      ]);
+    }
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+      decoration: glassPanel(light: ink.light),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _panelHeader(
+          ink,
+          Icons.view_timeline_outlined,
+          'Programme timeline',
+          _note,
+        ),
+        const SizedBox(height: 14),
+        chart,
       ]),
     );
   }
 
+  /// [stacked]: the phone layout, the name above a full-width band with its
+  /// own [gridXs] gridlines. Otherwise the name sits in the gutter.
   Widget _row(TimelineRow r, double w, double Function(DateTime) x, double todayX,
-      DateTime from) {
+      DateTime from, PanelInk ink,
+      {bool stacked = false, List<double> gridXs = const []}) {
     final accent = accentFor(r.key);
+    final rh = stacked ? _stackedRowHeight : _rowHeight;
     final status = switch (r.status) {
       ProgrammeStatus.active when r.idle =>
         'Idle ${daysSince(r.lastSession!, timeline.today)}d',
@@ -544,7 +719,7 @@ class ProgrammeTimelinePanel extends StatelessWidget {
       final endDay = r.barEnd!.add(const Duration(days: 1));
       final lineEndX = live ? todayX : x(endDay);
       final busiest = r.busiestMonth;
-      const top = (_rowHeight - _barHeight) / 2;
+      final top = (rh - _barHeight) / 2;
 
       // The thin line first, underneath: the programme's span, quiet months
       // included. Without it a stray entry months after the work stopped
@@ -554,7 +729,7 @@ class ProgrammeTimelinePanel extends StatelessWidget {
       if (live || endDay.isAfter(from)) {
         marks.add(Positioned(
           left: lineLeft,
-          top: _rowHeight / 2 - 1,
+          top: rh / 2 - 1,
           child: Container(
             width: (lineEndX - lineLeft).clamp(1.0, w),
             height: 2,
@@ -566,7 +741,7 @@ class ProgrammeTimelinePanel extends StatelessWidget {
         // Running now pulses; paused holds still.
         marks.add(Positioned(
           left: todayX - 9,
-          top: _rowHeight / 2 - 9,
+          top: rh / 2 - 9,
           child: PulseDot(
             color: accent,
             pulsing: r.status == ProgrammeStatus.active,
@@ -630,13 +805,13 @@ class ProgrammeTimelinePanel extends StatelessWidget {
       final fitsRight = room >= shortWidth;
       marks.add(Positioned(
         left: fitsRight ? todayX + 6 : math.max(0.0, w - shortWidth),
-        top: (_rowHeight - 20) / 2,
+        top: (rh - 20) / 2,
         child: Container(
           height: 20,
           constraints: BoxConstraints(maxWidth: fitsRight ? room : shortWidth),
           padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
-            color: const Color(0xFF0D1524),
+            color: ink.light ? LightTone.card : const Color(0xFF0D1524),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: accent.withOpacity(0.55)),
           ),
@@ -648,7 +823,7 @@ class ProgrammeTimelinePanel extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 9.5, color: kInkPrimary, fontWeight: FontWeight.w600)),
+                    fontSize: 9.5, color: ink.primary, fontWeight: FontWeight.w600)),
           ),
         ),
       ));
@@ -663,7 +838,7 @@ class ProgrammeTimelinePanel extends StatelessWidget {
       if (endLabelX + labelWidth <= w) {
         marks.add(Positioned(
           left: endLabelX,
-          top: (_rowHeight - 16) / 2,
+          top: (rh - 16) / 2,
           child: SizedBox(
             width: labelWidth,
             height: 16,
@@ -672,11 +847,66 @@ class ProgrammeTimelinePanel extends StatelessWidget {
               child: Text(endLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkSecondary)),
+                  style: GoogleFonts.spaceGrotesk(fontSize: 10, color: ink.secondary)),
             ),
           ),
         ));
+      } else if (stacked) {
+        // No room after the line on a phone, but the name's line has it.
+        subtitle = '$subtitle · $endLabel';
       }
+    }
+
+    if (stacked) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 2),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Tooltip(
+                message: detail ?? '${r.name} · $status · nothing logged yet',
+                waitDuration: const Duration(milliseconds: 200),
+                child: Text.rich(
+                  TextSpan(children: [
+                    TextSpan(
+                        text: r.name,
+                        style: GoogleFonts.spaceGrotesk(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: ink.primary)),
+                    TextSpan(
+                        text: '   $subtitle',
+                        style: GoogleFonts.spaceGrotesk(
+                            fontSize: 10.5, color: ink.secondary)),
+                  ]),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ]),
+        ),
+        SizedBox(
+          width: w,
+          height: rh,
+          child: Stack(clipBehavior: Clip.none, children: [
+            Positioned.fill(
+              child: CustomPaint(
+                  painter: _GridPainter(gridXs, todayX, todayFrom: 0, hair: ink.hair)),
+            ),
+            ...marks,
+          ]),
+        ),
+      ]);
     }
 
     return SizedBox(
@@ -705,11 +935,11 @@ class ProgrammeTimelinePanel extends StatelessWidget {
                         style: GoogleFonts.spaceGrotesk(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
-                            color: kInkPrimary)),
+                            color: ink.primary)),
                     Text(subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.spaceGrotesk(fontSize: 9.5, color: kInkSecondary)),
+                        style: GoogleFonts.spaceGrotesk(fontSize: 9.5, color: ink.secondary)),
                   ],
                 ),
               ),
@@ -729,27 +959,38 @@ class ProgrammeTimelinePanel extends StatelessWidget {
 class _GridPainter extends CustomPainter {
   final List<double> xs;
   final double todayX;
-  _GridPainter(this.xs, this.todayX);
+
+  /// Where the today line starts: 6 px above the rows, up to the axis, or
+  /// at 0 for a stacked row's own band.
+  final double todayFrom;
+
+  /// The lines' colour, at a low alpha: white on dark, navy on light.
+  final Color hair;
+  _GridPainter(this.xs, this.todayX, {this.todayFrom = -6, this.hair = Colors.white});
 
   @override
   void paint(Canvas canvas, Size size) {
     final grid = Paint()
-      ..color = Colors.white.withOpacity(0.06)
+      ..color = hair.withOpacity(0.06)
       ..strokeWidth = 1;
     for (final x in xs) {
       canvas.drawLine(Offset(x + 0.5, 0), Offset(x + 0.5, size.height), grid);
     }
     canvas.drawLine(
-      Offset(todayX, -6),
+      Offset(todayX, todayFrom),
       Offset(todayX, size.height),
       Paint()
-        ..color = Colors.white.withOpacity(0.35)
+        ..color = hair.withOpacity(0.35)
         ..strokeWidth = 1,
     );
   }
 
   @override
-  bool shouldRepaint(_GridPainter old) => old.todayX != todayX || old.xs != xs;
+  bool shouldRepaint(_GridPainter old) =>
+      old.todayX != todayX ||
+      old.xs != xs ||
+      old.todayFrom != todayFrom ||
+      old.hair != hair;
 }
 
 // ─── PO budget ───────────────────────────────────────────────────────────────
@@ -763,20 +1004,27 @@ class PoBudgetPanel extends StatelessWidget {
   /// The next PO to raise; the section is left out when null.
   final PoForecast? forecast;
 
-  const PoBudgetPanel({super.key, required this.budget, this.onOpen, this.forecast});
+  /// Inside a [FoldPanel], which has the card and the title: the figures
+  /// alone, and a plain link to the PO Tracker in place of tapping the
+  /// whole panel.
+  final bool bare;
+
+  const PoBudgetPanel(
+      {super.key, required this.budget, this.onOpen, this.forecast, this.bare = false});
 
   @override
   Widget build(BuildContext context) {
+    final ink = PanelInk.of(context);
     final b = budget;
     final value = b.value;
     final usedShare = value <= 0 ? 1.0 : ((b.invoiced + b.unbilled) / value);
     // The fill carries severity: calm until 80% is committed, amber to 95%,
     // red past it or once logged work exceeds what is left.
     final fill = b.isShort || usedShare >= 0.95
-        ? _critical
+        ? ink.critical
         : usedShare >= 0.8
-            ? _warn
-            : kCyan;
+            ? ink.warn
+            : ink.cyan;
     final pos = b.openPos.isEmpty
         ? 'No open PO on record'
         : b.openPos.length <= 2
@@ -793,14 +1041,14 @@ class PoBudgetPanel extends StatelessWidget {
 
     String runOut;
     IconData runIcon = Icons.event_outlined;
-    Color runInk = kInkSecondary;
+    Color runInk = ink.secondary;
     if (b.isShort) {
       // Worst case: muster workshop days count at the full ₹5,000.
       runOut = 'Logged work is already ${inrShort(-b.free)} more than is left'
           '${b.unbilledWorkshop > 0 ? ', counting workshop at the full day rate' : ''}. '
           'A new PO may be needed before it is billed.';
       runIcon = Icons.error_outline_rounded;
-      runInk = _critical;
+      runInk = ink.critical;
     } else if (b.runsOutAround == null) {
       runOut = 'No NATRAX spend in ${monthName(b.burnMonths.first)}–'
           '${monthName(b.burnMonths.last)}, so no run-out date yet.';
@@ -810,46 +1058,38 @@ class PoBudgetPanel extends StatelessWidget {
           '${DateFormat('MMM yyyy').format(b.runsOutAround!)}.';
       if ((b.monthsLeft ?? 99) < 2) {
         runIcon = Icons.warning_amber_rounded;
-        runInk = _warn;
+        runInk = ink.warn;
       }
     }
 
-    final panel = Container(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-      decoration: glassPanel(),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _panelHeader(
-          Icons.account_balance_wallet_outlined,
-          'NATRAX PO budget',
-          'Track & workshop · $pos',
-          trailing: onOpen == null
-              ? null
-              : const Icon(Icons.arrow_forward_rounded, size: 16, color: kInkSecondary),
-        ),
-        const SizedBox(height: 16),
+    final figures = <Widget>[
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           CountUp(value: b.free.abs(), format: inrShort,
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 30,
                   fontWeight: FontWeight.w800,
-                  color: b.isShort ? _critical : kInkPrimary,
+                  color: b.isShort ? ink.critical : ink.primary,
                   height: 1)),
           const SizedBox(width: 8),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 3),
-            child: Text(b.isShort ? 'short' : 'free to book',
-                style: GoogleFonts.spaceGrotesk(
-                    fontSize: 12, color: kInkSecondary, fontWeight: FontWeight.w600)),
+          // Flexible: on a phone a large figure and these words can need
+          // more than the line; the words wrap instead of running off it.
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(b.isShort ? 'short' : 'free to book',
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 12, color: ink.secondary, fontWeight: FontWeight.w600)),
+            ),
           ),
         ]),
         const SizedBox(height: 4),
         Text('once the work already logged is billed · an estimate',
-            style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkMuted)),
+            style: GoogleFonts.spaceGrotesk(fontSize: 10, color: ink.muted)),
         const SizedBox(height: 14),
-        _meter(fill),
+        _meter(fill, ink),
         const SizedBox(height: 12),
-        _line(fill, 'Invoiced on open POs', inrFull(b.invoiced)),
-        _line(fill.withOpacity(0.45), 'Logged, not billed yet', inrFull(b.unbilled),
+        _line(ink, fill, 'Invoiced on open POs', inrFull(b.invoiced)),
+        _line(ink, fill.withOpacity(0.45), 'Logged, not billed yet', inrFull(b.unbilled),
             note: unbilledWhen),
         // The billing rule: workshop accrued at ₹5,000 a day is a ceiling,
         // and is said to be one wherever it is shown.
@@ -861,16 +1101,16 @@ class PoBudgetPanel extends StatelessWidget {
                 'worst case',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkMuted)),
+                style: GoogleFonts.spaceGrotesk(fontSize: 10, color: ink.muted)),
           ),
-        _line(fill.withOpacity(0.12), 'Free to book', inrFull(b.free), outline: true),
+        _line(ink, fill.withOpacity(0.12), 'Free to book', inrFull(b.free), outline: true),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Container(height: 1, color: Colors.white.withOpacity(0.06)),
+          child: Container(height: 1, color: ink.hair.withOpacity(0.06)),
         ),
         // The PO Tracker's own "left" figure, so the two screens can be
         // checked against each other at a glance.
-        _line(null, 'Left on open POs', inrFull(b.left), note: 'as PO Tracker'),
+        _line(ink, null, 'Left on open POs', inrFull(b.left), note: 'as PO Tracker'),
         // Each PO's own balance under it, oldest first: asked for on 9 Dec
         // 2026 ("let me know all the track PO balance").
         for (final p in b.openPoBalances)
@@ -883,22 +1123,22 @@ class PoBudgetPanel extends StatelessWidget {
                     TextSpan(text: 'PO ${p.po}'),
                     TextSpan(
                         text: '  of ${inrFull(p.value)}',
-                        style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkMuted)),
+                        style: GoogleFonts.spaceGrotesk(fontSize: 10, color: ink.muted)),
                   ]),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: kInkSecondary),
+                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: ink.secondary),
                 ),
               ),
               Text(inrFull(p.value - p.invoiced),
                   style: GoogleFonts.spaceGrotesk(
                       fontSize: 11,
-                      color: kInkSecondary,
+                      color: ink.secondary,
                       fontWeight: FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()])),
             ]),
           ),
-        _line(null, 'PO value (open POs)', inrFull(value), strong: true),
+        _line(ink, null, 'PO value (open POs)', inrFull(value), strong: true),
         const SizedBox(height: 12),
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Icon(runIcon, size: 14, color: runInk),
@@ -906,31 +1146,71 @@ class PoBudgetPanel extends StatelessWidget {
           Expanded(
             child: Text(runOut,
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 11, color: runInk == kInkSecondary ? kInkPrimary : runInk,
+                    fontSize: 11, color: runInk == ink.secondary ? ink.primary : runInk,
                     height: 1.35)),
           ),
         ]),
         if (forecast != null) ...[
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Container(height: 1, color: Colors.white.withOpacity(0.06)),
+            child: Container(height: 1, color: ink.hair.withOpacity(0.06)),
           ),
           _NextPoSection(forecast: forecast!, budget: b),
         ],
         if (b.manpowerDaysLeft != null) ...[
           const SizedBox(height: 8),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Icon(Icons.groups_outlined, size: 14, color: kInkSecondary),
+            Icon(Icons.groups_outlined, size: 14, color: ink.secondary),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
                   'Manpower: ${b.manpowerDaysLeft!.toStringAsFixed(0)} days left'
                   '${b.nextManpowerPo == null ? '' : ' · next day books to PO ${b.nextManpowerPo}'}',
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 11, color: kInkPrimary, height: 1.35)),
+                      fontSize: 11, color: ink.primary, height: 1.35)),
             ),
           ]),
         ],
+    ];
+    if (bare) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Track & workshop · $pos',
+            style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: ink.secondary)),
+        const SizedBox(height: 12),
+        ...figures,
+        if (onOpen != null) ...[
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: onOpen,
+              style: TextButton.styleFrom(
+                foregroundColor: ink.cyan,
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+                textStyle: GoogleFonts.spaceGrotesk(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+              child: const Text('Open PO Tracker ›'),
+            ),
+          ),
+        ],
+      ]);
+    }
+
+    final panel = Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: glassPanel(light: ink.light),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _panelHeader(
+          ink,
+          Icons.account_balance_wallet_outlined,
+          'NATRAX PO budget',
+          'Track & workshop · $pos',
+          trailing: onOpen == null
+              ? null
+              : Icon(Icons.arrow_forward_rounded, size: 16, color: ink.secondary),
+        ),
+        const SizedBox(height: 16),
+        ...figures,
       ]),
     );
     if (onOpen == null) return panel;
@@ -942,7 +1222,7 @@ class PoBudgetPanel extends StatelessWidget {
 
   /// One whole (the open POs' value) split three ways. Thin, no text on it:
   /// the list below carries the figures.
-  Widget _meter(Color fill) {
+  Widget _meter(Color fill, PanelInk ink) {
     final b = budget;
     final v = b.value <= 0 ? 1.0 : b.value;
     final inv = (b.invoiced / v).clamp(0.0, 1.0);
@@ -988,7 +1268,7 @@ class PoBudgetPanel extends StatelessWidget {
             Positioned.fill(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.04),
+                  color: ink.hair.withOpacity(ink.light ? 0.07 : 0.04),
                   borderRadius: BorderRadius.circular(4),
                 ),
               ),
@@ -1004,7 +1284,7 @@ class PoBudgetPanel extends StatelessWidget {
 
   /// One figure under the meter. [swatch] names its part of the bar; the
   /// free part is drawn as an outline ([outline]); the total has neither.
-  Widget _line(Color? swatch, String label, String figure,
+  Widget _line(PanelInk ink, Color? swatch, String label, String figure,
       {String? note, bool strong = false, bool outline = false}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2.5),
@@ -1018,7 +1298,7 @@ class PoBudgetPanel extends StatelessWidget {
                   color: swatch,
                   borderRadius: BorderRadius.circular(3),
                   border: outline
-                      ? Border.all(color: Colors.white.withOpacity(0.25))
+                      ? Border.all(color: ink.hair.withOpacity(0.25))
                       : null,
                 ),
         ),
@@ -1030,20 +1310,20 @@ class PoBudgetPanel extends StatelessWidget {
               if (note != null)
                 TextSpan(
                     text: '  $note',
-                    style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkMuted)),
+                    style: GoogleFonts.spaceGrotesk(fontSize: 10, color: ink.muted)),
             ]),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: GoogleFonts.spaceGrotesk(
                 fontSize: 11.5,
-                color: strong ? kInkPrimary : kInkSecondary,
+                color: strong ? ink.primary : ink.secondary,
                 fontWeight: strong ? FontWeight.w700 : FontWeight.w500),
           ),
         ),
         Text(figure,
             style: GoogleFonts.spaceGrotesk(
                 fontSize: 12,
-                color: kInkPrimary,
+                color: ink.primary,
                 fontWeight: strong ? FontWeight.w800 : FontWeight.w700,
                 fontFeatures: const [FontFeature.tabularFigures()])),
       ]),
@@ -1109,6 +1389,30 @@ String nextPoRequestText(PoForecast f, PoBudget b, {DateTime? today}) {
   return lines.join('\n');
 }
 
+/// The next PO on its own, for the light Android app's folded layout, where
+/// it has a fold of its own instead of sitting at the foot of
+/// [PoBudgetPanel]. The same section and figures.
+class NextPoPanel extends StatelessWidget {
+  final PoForecast forecast;
+  final PoBudget budget;
+
+  /// Inside a [FoldPanel], which has the card: the section alone.
+  final bool bare;
+
+  const NextPoPanel({super.key, required this.forecast, required this.budget, this.bare = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final section = _NextPoSection(forecast: forecast, budget: budget);
+    if (bare) return section;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: glassPanel(light: context.isLight),
+      child: section,
+    );
+  }
+}
+
 class _NextPoSection extends StatelessWidget {
   final PoForecast forecast;
   final PoBudget budget;
@@ -1116,6 +1420,7 @@ class _NextPoSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ink = PanelInk.of(context);
     final f = forecast;
     final b = budget;
     final d = DateFormat('d MMM yyyy');
@@ -1130,14 +1435,14 @@ class _NextPoSection extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.spaceGrotesk(
                       fontSize: 11,
-                      color: strong ? kInkPrimary : kInkSecondary,
+                      color: strong ? ink.primary : ink.secondary,
                       fontWeight: strong ? FontWeight.w700 : FontWeight.w500)),
             ),
             const SizedBox(width: 8),
             Text(figure,
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 11.5,
-                    color: kInkPrimary,
+                    color: ink.primary,
                     fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
                     fontFeatures: const [FontFeature.tabularFigures()])),
           ]),
@@ -1167,10 +1472,10 @@ class _NextPoSection extends StatelessWidget {
                 fontSize: 10,
                 letterSpacing: 1.2,
                 fontWeight: FontWeight.w800,
-                color: kInkSecondary)),
+                color: ink.secondary)),
         const SizedBox(width: 6),
         Text('estimate',
-            style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkMuted)),
+            style: GoogleFonts.spaceGrotesk(fontSize: 10, color: ink.muted)),
         const Spacer(),
         Tooltip(
           message: 'Copy the working, for a PO request email',
@@ -1189,11 +1494,11 @@ class _NextPoSection extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.all(4),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.copy_rounded, size: 13, color: kInkSecondary),
+                Icon(Icons.copy_rounded, size: 13, color: ink.secondary),
                 const SizedBox(width: 4),
                 Text('Copy',
                     style: GoogleFonts.spaceGrotesk(
-                        fontSize: 10.5, color: kInkSecondary, fontWeight: FontWeight.w600)),
+                        fontSize: 10.5, color: ink.secondary, fontWeight: FontWeight.w600)),
               ]),
             ),
           ),
@@ -1204,7 +1509,7 @@ class _NextPoSection extends StatelessWidget {
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           CountUp(value: f.ask, format: inrFull,
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 20, fontWeight: FontWeight.w800, color: _warn, height: 1)),
+                  fontSize: 20, fontWeight: FontWeight.w800, color: ink.warn, height: 1)),
           const SizedBox(width: 8),
           Expanded(
             child: Padding(
@@ -1213,7 +1518,7 @@ class _NextPoSection extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 11, color: kInkPrimary, fontWeight: FontWeight.w600)),
+                      fontSize: 11, color: ink.primary, fontWeight: FontWeight.w600)),
             ),
           ),
         ]),
@@ -1226,7 +1531,7 @@ class _NextPoSection extends StatelessWidget {
       row(f.isNeeded ? 'Short by' : 'Left over', inrFull(f.need.abs()), strong: true),
       const SizedBox(height: 6),
       Text(note,
-          style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: kInkSecondary, height: 1.35)),
+          style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: ink.secondary, height: 1.35)),
     ]);
   }
 }

@@ -1,5 +1,6 @@
-// A phone notification for the owner when the technician sends an entry
-// (9 Dec 2026). TrackLog Admin checks in the background every 15 minutes, the
+// A phone notification for the owner when the technician sends an entry, or
+// when a phone signs in to the field app and asks for access (9 Dec 2026).
+// TrackLog Admin checks in the background every 15 minutes, the
 // shortest period Android's WorkManager allows; Android may stretch it when
 // the phone is saving battery. No server and no Firebase: the check is the
 // same read the Approvals badge does, with the owner's own sign-in.
@@ -118,9 +119,10 @@ class ApprovalsWatch {
     });
   }
 
-  /// Reads the waiting entries and notifies about any not notified before.
-  /// The list of notified ids is replaced by the ids still waiting, so it
-  /// never grows and each entry notifies once.
+  /// Reads the waiting entries and the phones asking for access, and
+  /// notifies about any not notified before. The list of notified ids is
+  /// replaced by the ids still waiting, so it never grows and each one
+  /// notifies once. Entry and request ids are both uuids, so they share it.
   static Future<void> checkNow() async {
     final db = Supabase.instance.client;
     if (db.auth.currentUser == null) return; // signed out: nothing to check
@@ -133,33 +135,86 @@ class ApprovalsWatch {
         .select('id, entry_date, project_name, submitted_name, submitted_email')
         .eq('status', 'pending')
         .order('submitted_at', ascending: false);
+    // A phone signed in to the field app by name waits here until the owner
+    // approves it; it needs the owner as much as an entry does.
+    List<Map<String, dynamic>>? asks;
+    try {
+      asks = await db
+          .from('field_users')
+          .select('id, display_name, email, requested_at')
+          .eq('status', 'requested')
+          .order('requested_at', ascending: false);
+    } catch (e) {
+      debugPrint('Approvals check: could not read access requests: $e');
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload(); // the other isolate may have written it
     final seen = (prefs.getStringList(_kSeenKey) ?? const <String>[]).toSet();
     final ids = [for (final r in rows) '${r['id']}'];
     final fresh = [for (final r in rows) if (!seen.contains('${r['id']}')) r];
-    await prefs.setStringList(_kSeenKey, ids);
-    if (fresh.isEmpty) return;
+    final askIds = asks == null
+        // Not read this time: keep what was notified, so nothing repeats.
+        ? [for (final id in seen) if (!ids.contains(id)) id]
+        : [for (final r in asks) '${r['id']}'];
+    final freshAsks = [for (final r in asks ?? const <Map<String, dynamic>>[]) if (!seen.contains('${r['id']}')) r];
+    await prefs.setStringList(_kSeenKey, [...ids, ...askIds]);
 
-    final latest = fresh.first;
-    final who = '${latest['submitted_name'] ?? ''}'.trim().isNotEmpty
-        ? '${latest['submitted_name']}'.trim()
-        : '${latest['submitted_email'] ?? 'the technician'}';
-    final day = DateTime.tryParse('${latest['entry_date']}');
-    final dayText = day == null ? '' : '${DateFormat('d MMM').format(day)} · ';
-    final project = '${latest['project_name'] ?? ''}'.trim();
-    final n = ids.length;
-    await _show(
-      title: 'TrackLog · $n field ${n == 1 ? 'entry' : 'entries'} waiting',
-      body: '$dayText${project.isEmpty ? '' : '$project · '}from $who. '
-          'Open Approvals to check the cost and approve.',
+    if (fresh.isNotEmpty) {
+      final latest = fresh.first;
+      final who = '${latest['submitted_name'] ?? ''}'.trim().isNotEmpty
+          ? '${latest['submitted_name']}'.trim()
+          : '${latest['submitted_email'] ?? 'the technician'}';
+      final day = DateTime.tryParse('${latest['entry_date']}');
+      final dayText = day == null ? '' : '${DateFormat('d MMM').format(day)} · ';
+      final project = '${latest['project_name'] ?? ''}'.trim();
+      final n = ids.length;
+      await _show(
+        id: _kEntriesNote,
+        title: 'TrackLog · $n field ${n == 1 ? 'entry' : 'entries'} waiting',
+        body: '$dayText${project.isEmpty ? '' : '$project · '}from $who. '
+            'Open Approvals to check the cost and approve.',
+      );
+    }
+    if (freshAsks.isNotEmpty) {
+      final all = asks!;
+      final note = accessRequestNote([for (final r in all) _askName(r)], newest: _askName(freshAsks.first));
+      await _show(id: _kRequestsNote, title: note.title, body: note.body);
+    }
+  }
+
+  static String _askName(Map<String, dynamic> r) {
+    final name = '${r['display_name'] ?? ''}'.trim();
+    return name.isNotEmpty ? name : '${r['email'] ?? ''}'.trim();
+  }
+
+  /// The words of the "phone asking for access" notification, for [names]
+  /// (all phones asking, newest first; a name may be empty) of which
+  /// [newest] is the one not notified before.
+  @visibleForTesting
+  static ({String title, String body}) accessRequestNote(List<String> names, {required String newest}) {
+    final n = names.length;
+    if (n <= 1) {
+      return (
+        title: newest.isEmpty ? 'TrackLog · A phone is asking for access' : "TrackLog · $newest's phone is asking for access",
+        body: 'It signed in to TrackLog Field. Open Approvals → Waiting to approve or block it.',
+      );
+    }
+    final named = [for (final s in names) if (s.isNotEmpty) s];
+    final shown = named.take(3).join(', ');
+    final more = named.length > 3 ? ' and ${named.length - 3} more' : '';
+    return (
+      title: 'TrackLog · $n phones asking for access',
+      body: '${shown.isEmpty ? '' : '$shown$more. '}Open Approvals → Waiting to approve or block them.',
     );
   }
+
+  static const _kEntriesNote = 40;
+  static const _kRequestsNote = 41;
 
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _pluginReady = false;
 
-  static Future<void> _show({required String title, required String body}) async {
+  static Future<void> _show({required int id, required String title, required String body}) async {
     if (!_pluginReady) {
       // No permission request here: the background has no screen to ask
       // from. start() asked already, in the app.
@@ -169,14 +224,14 @@ class ApprovalsWatch {
       _pluginReady = true;
     }
     await _plugin.show(
-      40,
+      id,
       title,
       body,
       const NotificationDetails(
         android: AndroidNotificationDetails(
           'tracklog_approvals_channel',
           'Approvals',
-          channelDescription: 'Field-app entries waiting for your approval',
+          channelDescription: 'Field-app entries and phones waiting for your approval',
           importance: Importance.high,
           priority: Priority.high,
           icon: '@mipmap/ic_launcher',

@@ -151,12 +151,13 @@ class _FieldAccountGuardState extends State<FieldAccountGuard> {
 
   @override
   Widget build(BuildContext context) {
+    final c = ApColors.of(context);
     final id = _userId();
     if (id == null) return widget.child;
     if (_checking || FieldAccountGuard._checkedFor != id) {
-      return const Scaffold(
-        backgroundColor: kApBg,
-        body: Center(child: CircularProgressIndicator(color: kApTeal)),
+      return Scaffold(
+        backgroundColor: c.bg,
+        body: Center(child: CircularProgressIndicator(color: c.teal)),
       );
     }
     if (!FieldAccountGuard._fieldOnly) return widget.child;
@@ -171,8 +172,9 @@ class FieldOnlyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = ApColors.of(context);
     return Scaffold(
-      backgroundColor: kApBg,
+      backgroundColor: c.bg,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -182,19 +184,19 @@ class FieldOnlyPage extends StatelessWidget {
               child: Container(
                 key: const Key('field-only-page'),
                 padding: const EdgeInsets.all(24),
-                decoration: apCard(),
+                decoration: apCard(c),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  const Icon(Icons.phone_android, size: 48, color: kApTeal),
+                  Icon(Icons.phone_android, size: 48, color: c.teal),
                   const SizedBox(height: 14),
-                  const Text('This account is for the TrackLog Field app',
+                  Text('This account is for the TrackLog Field app',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: kApText, fontSize: 20, fontWeight: FontWeight.w800)),
+                      style: TextStyle(color: c.text, fontSize: 20, fontWeight: FontWeight.w800)),
                   const SizedBox(height: 10),
-                  const Text(
+                  Text(
                       'Send the day’s attendance from the TrackLog Field app on your phone. '
                       'The website is for the TrackLog owners.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: kApMuted, fontSize: 14, height: 1.4)),
+                      style: TextStyle(color: c.muted, fontSize: 14, height: 1.4)),
                   const SizedBox(height: 22),
                   FilledButton.icon(
                     key: const Key('field-only-sign-out'),
@@ -202,8 +204,8 @@ class FieldOnlyPage extends StatelessWidget {
                     icon: const Icon(Icons.logout),
                     label: const Text('Sign out'),
                     style: FilledButton.styleFrom(
-                        backgroundColor: kApTeal,
-                        foregroundColor: Colors.black,
+                        backgroundColor: c.teal,
+                        foregroundColor: c.onAccent,
                         minimumSize: const Size.fromHeight(48)),
                   ),
                 ]),

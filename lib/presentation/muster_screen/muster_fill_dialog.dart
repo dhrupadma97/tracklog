@@ -95,6 +95,11 @@ class FillFromSessionsDialog extends StatefulWidget {
 }
 
 class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
+  MusterColours get _mc => MusterColours.of(context);
+
+  /// A phone: rows stack instead of sitting side by side (the wide layout
+  /// needs about 700 px).
+  bool get _narrow => MediaQuery.sizeOf(context).width < 600;
   late String _programme;
   late int _heads;
   bool _manpower = true;
@@ -162,24 +167,29 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
             : _startOf(widget.workshopPos, _workshopPo),
       );
 
-  TextStyle _t(double size, {Color colour = Colors.white, FontWeight w = FontWeight.w500, double? height}) =>
-      GoogleFonts.spaceGrotesk(color: colour, fontSize: size, fontWeight: w, height: height);
+  TextStyle _t(double size, {Color? colour, FontWeight w = FontWeight.w500, double? height}) =>
+      GoogleFonts.spaceGrotesk(color: colour ?? _mc.text, fontSize: size, fontWeight: w, height: height);
 
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
     return Dialog(
-      backgroundColor: kMusterPanel,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 28),
+      backgroundColor: _mc.panel,
+      insetPadding: _narrow
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 20)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 28),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: kMusterTeal.withAlpha(60)),
+        side: BorderSide(color: _mc.teal.withAlpha(60)),
       ),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: 780, maxHeight: size.height * 0.88),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
-          child: _reviewing ? _review() : _pick(),
+          padding: _narrow ? const EdgeInsets.fromLTRB(14, 14, 14, 12) : const EdgeInsets.fromLTRB(22, 18, 22, 16),
+          // A phone: the whole dialog scrolls, so the day list keeps its height.
+          child: _narrow
+              ? SingleChildScrollView(child: _reviewing ? _review() : _pick())
+              : (_reviewing ? _review() : _pick()),
         ),
       ),
     );
@@ -190,24 +200,24 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
           width: 34,
           height: 34,
           decoration: BoxDecoration(
-            color: kMusterTeal.withAlpha(26),
+            color: _mc.teal.withAlpha(26),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: kMusterTeal.withAlpha(77)),
+            border: Border.all(color: _mc.teal.withAlpha(77)),
           ),
-          child: const Icon(Icons.auto_fix_high, color: kMusterTeal, size: 17),
+          child: Icon(Icons.auto_fix_high, color: _mc.teal, size: 17),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(text, style: _t(16, w: FontWeight.w800)),
             const SizedBox(height: 2),
-            Text(sub, style: _t(11, colour: kMusterMuted, height: 1.4)),
+            Text(sub, style: _t(11, colour: _mc.muted, height: 1.4)),
           ]),
         ),
         IconButton(
           tooltip: 'Close',
           onPressed: () => Navigator.of(context).pop(),
-          icon: const Icon(Icons.close, color: kMusterMuted, size: 18),
+          icon: Icon(Icons.close, color: _mc.muted, size: 18),
         ),
       ]);
 
@@ -227,9 +237,9 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
         header,
         const SizedBox(height: 18),
         Text("Couldn't read the track sessions, so nothing can be filled in yet.",
-            style: _t(13, colour: kMusterAmber, w: FontWeight.w700)),
+            style: _t(13, colour: _mc.amber, w: FontWeight.w700)),
         const SizedBox(height: 6),
-        Text(widget.loadError!, style: _t(11, colour: kMusterMuted)),
+        Text(widget.loadError!, style: _t(11, colour: _mc.muted)),
       ]);
     }
 
@@ -241,7 +251,7 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
         header,
         const SizedBox(height: 22),
         Row(children: [
-          const Icon(Icons.check_circle_outline, color: kMusterGreen, size: 18),
+          Icon(Icons.check_circle_outline, color: _mc.green, size: 18),
           const SizedBox(width: 8),
           Expanded(
             child: Text('Every track day since $from is on the muster.',
@@ -250,7 +260,7 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
         ]),
         if (held > 0) ...[
           const SizedBox(height: 6),
-          Text(_heldLine(held), style: _t(11, colour: kMusterMuted, height: 1.4)),
+          Text(_heldLine(held), style: _t(11, colour: _mc.muted, height: 1.4)),
         ],
         const SizedBox(height: 8),
       ]);
@@ -269,11 +279,11 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
       _kindRow(
         on: _manpower,
         onChanged: _manpowerPo.isEmpty ? null : (v) => setState(() => _manpower = v),
-        colour: kMusterTeal,
+        colour: _mc.teal,
         icon: Icons.groups,
         label: 'Manpower',
         middle: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text('On site', style: _t(12, colour: Colors.white70)),
+          Text('On site', style: _t(12, colour: _mc.textSoft)),
           const SizedBox(width: 8),
           _step(Icons.remove, () => setState(() => _heads = _heads > 1 ? _heads - 1 : 1)),
           SizedBox(
@@ -293,11 +303,11 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
       _kindRow(
         on: _workshop,
         onChanged: _workshopPo.isEmpty ? null : (v) => setState(() => _workshop = v),
-        colour: kMusterAmber,
+        colour: _mc.amber,
         icon: Icons.home_repair_service,
         label: 'Workshop',
         middle: Text('${inrFull(kWorkshopRatePerDay)} a day, worst case',
-            maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(12, colour: Colors.white70)),
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(12, colour: _mc.textSoft)),
         po: _poPicker(widget.workshopPos, _workshopPo, 'Track PO',
             (v) => setState(() => _workshopPo = v)),
         hint: _workshopPo.isEmpty ? 'The track PO is not open. Check the PO Tracker.' : null,
@@ -307,7 +317,7 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
         Expanded(
           child: Text(
               '${ticked.length} of ${scan.days.length} day${scan.days.length == 1 ? '' : 's'} ticked',
-              style: _t(12, colour: Colors.white70, w: FontWeight.w600)),
+              style: _t(12, colour: _mc.textSoft, w: FontWeight.w600)),
         ),
         _mini('All', () => setState(() => ticked
           ..clear()
@@ -316,33 +326,31 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
         _mini('None', () => setState(ticked.clear)),
       ]),
       const SizedBox(height: 6),
-      Flexible(child: _dayList(scan, ticked)),
+      if (_narrow) _dayList(scan, ticked) else Flexible(child: _dayList(scan, ticked)),
       if (scan.heldElsewhere.isNotEmpty) ...[
         const SizedBox(height: 6),
-        Text(_heldLine(scan.heldElsewhere.length), style: _t(10.5, colour: kMusterMuted, height: 1.4)),
+        Text(_heldLine(scan.heldElsewhere.length), style: _t(10.5, colour: _mc.muted, height: 1.4)),
       ],
       const SizedBox(height: 12),
       _summary(plan),
       const SizedBox(height: 12),
-      Row(children: [
-        const Spacer(),
+      _buttons(
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: Text('Cancel', style: _t(13, colour: kMusterMuted)),
+          child: Text('Cancel', style: _t(13, colour: _mc.muted)),
         ),
-        const SizedBox(width: 8),
         ElevatedButton(
           key: const Key('fill-review'),
           onPressed: plan.isEmpty ? null : () => setState(() => _reviewing = true),
           style: ElevatedButton.styleFrom(
-            backgroundColor: kMusterTeal,
-            disabledBackgroundColor: kMusterEdge.withAlpha(50),
+            backgroundColor: _mc.teal,
+            disabledBackgroundColor: _mc.edge.withAlpha(50),
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
           ),
-          child: Text('Check and book…', style: _t(13, colour: Colors.black, w: FontWeight.w800)),
+          child: Text('Check and book…', style: _t(13, colour: _mc.onTeal, w: FontWeight.w800)),
         ),
-      ]),
+      ),
     ]);
   }
 
@@ -362,12 +370,12 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
           duration: const Duration(milliseconds: 140),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: on ? kMusterTeal.withAlpha(34) : Colors.transparent,
+            color: on ? _mc.teal.withAlpha(34) : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: on ? kMusterTeal.withAlpha(150) : kMusterEdge.withAlpha(70)),
+            border: Border.all(color: on ? _mc.teal.withAlpha(150) : _mc.edge.withAlpha(70)),
           ),
           child: Text('$p  ·  $n',
-              style: _t(12, colour: on ? kMusterTeal : Colors.white70, w: on ? FontWeight.w700 : FontWeight.w600)),
+              style: _t(12, colour: on ? _mc.teal : _mc.textSoft, w: on ? FontWeight.w700 : FontWeight.w600)),
         ),
       ),
     );
@@ -382,63 +390,72 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
     required Widget middle,
     required Widget po,
     String? hint,
-  }) =>
-      Container(
+  }) {
+    final lead = <Widget>[
+      Checkbox(
+        value: on,
+        onChanged: onChanged == null ? null : (v) => onChanged(v ?? false),
+        activeColor: colour,
+        checkColor: _mc.onTeal,
+        side: BorderSide(color: _mc.edge.withAlpha(160)),
+      ),
+      Icon(icon, size: 16, color: on ? colour : _mc.muted),
+      const SizedBox(width: 6),
+    ];
+    final name = Text(label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: _t(13, colour: on ? _mc.text : _mc.textDim, w: FontWeight.w700));
+    return Container(
         padding: const EdgeInsets.fromLTRB(6, 6, 12, 6),
         decoration: BoxDecoration(
-          color: on ? colour.withAlpha(16) : kMusterField.withAlpha(150),
+          color: on ? colour.withAlpha(16) : _mc.field.withAlpha(150),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: on ? colour.withAlpha(90) : kMusterEdge.withAlpha(60)),
+          border: Border.all(color: on ? colour.withAlpha(90) : _mc.edge.withAlpha(60)),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Checkbox(
-              value: on,
-              onChanged: onChanged == null ? null : (v) => onChanged(v ?? false),
-              activeColor: colour,
-              checkColor: Colors.black,
-              side: BorderSide(color: kMusterEdge.withAlpha(160)),
-            ),
-            Icon(icon, size: 16, color: on ? colour : kMusterMuted),
-            const SizedBox(width: 6),
-            SizedBox(
-              width: 96,
-              child: Text(label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: _t(13, colour: on ? Colors.white : Colors.white60, w: FontWeight.w700)),
-            ),
-            Expanded(child: Align(alignment: Alignment.centerLeft, child: middle)),
-            const SizedBox(width: 10),
-            SizedBox(width: 230, child: po),
-          ]),
+          // A phone: the head count and the PO go under the name.
+          if (_narrow) ...[
+            Row(children: [...lead, Expanded(child: name)]),
+            Padding(padding: const EdgeInsets.only(left: 12), child: middle),
+            const SizedBox(height: 6),
+            Padding(padding: const EdgeInsets.only(left: 12), child: po),
+          ] else
+            Row(children: [
+              ...lead,
+              SizedBox(width: 96, child: name),
+              Expanded(child: Align(alignment: Alignment.centerLeft, child: middle)),
+              const SizedBox(width: 10),
+              SizedBox(width: 230, child: po),
+            ]),
           if (hint != null)
             Padding(
-              padding: const EdgeInsets.only(left: 48, bottom: 2),
+              padding: EdgeInsets.only(left: _narrow ? 12 : 48, bottom: 2),
               child: Text(hint,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: _t(10.5, colour: kMusterMuted, height: 1.35)),
+                  style: _t(10.5, colour: _mc.muted, height: 1.35)),
             ),
         ]),
       );
+  }
 
   Widget _poPicker(List<FillPoOption> list, String value, String hint, ValueChanged<String> onChanged) =>
       Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: kMusterField.withAlpha(170),
+          color: _mc.field.withAlpha(170),
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: kMusterEdge.withAlpha(90)),
+          border: Border.all(color: _mc.edge.withAlpha(90)),
         ),
         child: DropdownButtonHideUnderline(
           child: DropdownButton<String>(
             value: value.isEmpty ? null : value,
             isExpanded: true,
             isDense: true,
-            dropdownColor: kMusterPanel,
-            hint: Text(hint, style: _t(12, colour: kMusterMuted)),
-            icon: const Icon(Icons.arrow_drop_down, color: kMusterMuted),
+            dropdownColor: _mc.panel,
+            hint: Text(hint, style: _t(12, colour: _mc.muted)),
+            icon: Icon(Icons.arrow_drop_down, color: _mc.muted),
             items: [
               for (final p in list)
                 DropdownMenuItem(
@@ -460,11 +477,11 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
             width: 28,
             height: 28,
             decoration: BoxDecoration(
-              color: kMusterTeal.withAlpha(26),
+              color: _mc.teal.withAlpha(26),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: kMusterTeal.withAlpha(70)),
+              border: Border.all(color: _mc.teal.withAlpha(70)),
             ),
-            child: Icon(icon, color: kMusterTeal, size: 15),
+            child: Icon(icon, color: _mc.teal, size: 15),
           ),
         ),
       );
@@ -477,9 +494,9 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(7),
-              border: Border.all(color: kMusterEdge.withAlpha(80)),
+              border: Border.all(color: _mc.edge.withAlpha(80)),
             ),
-            child: Text(label, style: _t(10, colour: Colors.white70, w: FontWeight.w700)),
+            child: Text(label, style: _t(10, colour: _mc.textSoft, w: FontWeight.w700)),
           ),
         ),
       );
@@ -499,13 +516,14 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
     }
     return Container(
       decoration: BoxDecoration(
-        color: kMusterField.withAlpha(140),
+        color: _mc.field.withAlpha(140),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: kMusterEdge.withAlpha(50)),
+        border: Border.all(color: _mc.edge.withAlpha(50)),
       ),
       child: ListView.builder(
         key: const Key('fill-days'),
         shrinkWrap: true,
+        physics: _narrow ? const NeverScrollableScrollPhysics() : null,
         padding: const EdgeInsets.symmetric(vertical: 6),
         itemCount: items.length,
         itemBuilder: (_, i) {
@@ -514,7 +532,7 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
             return Padding(
               padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
               child: Text(it.toUpperCase(),
-                  style: _t(9, colour: kMusterMuted, w: FontWeight.w800).copyWith(letterSpacing: 1.1)),
+                  style: _t(9, colour: _mc.muted, w: FontWeight.w800).copyWith(letterSpacing: 1.1)),
             );
           }
           return _dayRow(it as FillDay, ticked);
@@ -527,8 +545,8 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
     final on = ticked.contains(d.dateKey);
     final note = d.note;
     final needs = <Widget>[
-      if (d.manpowerOpen) _need('Manpower', kMusterTeal, active: _manpower),
-      if (d.workshopOpen) _need('Workshop', kMusterAmber, active: _workshop),
+      if (d.manpowerOpen) _need('Manpower', _mc.teal, active: _manpower),
+      if (d.workshopOpen) _need('Workshop', _mc.amber, active: _workshop),
     ];
     final held = [
       if (d.hasManpower) 'manpower already booked',
@@ -536,63 +554,75 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
       if (d.hasWorkshop) 'workshop already booked',
       if (d.workshopHeldBy != null) 'workshop booked to ${d.workshopHeldBy}',
     ];
+    final tick = Checkbox(
+      value: on,
+      onChanged: (v) => setState(() => v == true ? ticked.add(d.dateKey) : ticked.remove(d.dateKey)),
+      activeColor: _mc.teal,
+      checkColor: _mc.onTeal,
+      side: BorderSide(color: _mc.edge.withAlpha(160)),
+    );
+    final when = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      Text(DateFormat('EEE, d MMM yyyy').format(d.date),
+          maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(12.5, w: FontWeight.w700)),
+      Text(
+          '${d.sessions} session${d.sessions == 1 ? '' : 's'}'
+          '${d.tracks.isEmpty ? '' : ' · ${d.tracks.join(', ')}'}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: _t(10.5, colour: _mc.muted)),
+    ]);
+    final what = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      Wrap(spacing: 5, runSpacing: 4, children: needs),
+      if (held.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(held.join(' · '),
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(10, colour: _mc.muted)),
+        ),
+    ]);
+    final why = note == null
+        ? null
+        : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(note.reason.meansEntryMissing ? Icons.error_outline : Icons.sticky_note_2_outlined,
+                size: 13, color: note.reason.meansEntryMissing ? _mc.amber : _mc.muted),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(fillNoteText(note),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: _t(10.5,
+                      colour: note.reason.meansEntryMissing ? _mc.amber : _mc.textSoft,
+                      height: 1.35)),
+            ),
+          ]);
     return InkWell(
       onTap: () => setState(() => on ? ticked.remove(d.dateKey) : ticked.add(d.dateKey)),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Row(children: [
-          Checkbox(
-            value: on,
-            onChanged: (v) => setState(() => v == true ? ticked.add(d.dateKey) : ticked.remove(d.dateKey)),
-            activeColor: kMusterTeal,
-            checkColor: Colors.black,
-            side: BorderSide(color: kMusterEdge.withAlpha(160)),
-          ),
-          SizedBox(
-            width: 170,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(DateFormat('EEE, d MMM yyyy').format(d.date),
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(12.5, w: FontWeight.w700)),
-              Text(
-                  '${d.sessions} session${d.sessions == 1 ? '' : 's'}'
-                  '${d.tracks.isEmpty ? '' : ' · ${d.tracks.join(', ')}'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: _t(10.5, colour: kMusterMuted)),
-            ]),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Wrap(spacing: 5, runSpacing: 4, children: needs),
-              if (held.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(held.join(' · '),
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(10, colour: kMusterMuted)),
+        // A phone: the day, what it needs and its note, one under another.
+        child: _narrow
+            ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                tick,
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      when,
+                      const SizedBox(height: 4),
+                      what,
+                      if (why != null) ...[const SizedBox(height: 4), why],
+                    ]),
+                  ),
                 ),
-            ]),
-          ),
-          const SizedBox(width: 10),
-          SizedBox(
-            width: 220,
-            child: note == null
-                ? const SizedBox.shrink()
-                : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Icon(note.reason.meansEntryMissing ? Icons.error_outline : Icons.sticky_note_2_outlined,
-                        size: 13, color: note.reason.meansEntryMissing ? kMusterAmber : kMusterMuted),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(fillNoteText(note),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: _t(10.5,
-                              colour: note.reason.meansEntryMissing ? kMusterAmber : Colors.white70,
-                              height: 1.35)),
-                    ),
-                  ]),
-          ),
-        ]),
+              ])
+            : Row(children: [
+                tick,
+                SizedBox(width: 170, child: when),
+                const SizedBox(width: 10),
+                Expanded(child: what),
+                const SizedBox(width: 10),
+                SizedBox(width: 220, child: why ?? const SizedBox.shrink()),
+              ]),
       ),
     );
   }
@@ -602,10 +632,10 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
         decoration: BoxDecoration(
           color: active ? colour.withAlpha(30) : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: active ? colour.withAlpha(120) : kMusterEdge.withAlpha(60)),
+          border: Border.all(color: active ? colour.withAlpha(120) : _mc.edge.withAlpha(60)),
         ),
         child: Text('No ${label.toLowerCase()}',
-            style: _t(10, colour: active ? colour : kMusterMuted, w: FontWeight.w700)),
+            style: _t(10, colour: active ? colour : _mc.muted, w: FontWeight.w700)),
       );
 
   Widget _summary(FillPlan plan) {
@@ -635,25 +665,25 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: kMusterTeal.withAlpha(plan.isEmpty ? 8 : 16),
+        color: _mc.teal.withAlpha(plan.isEmpty ? 8 : 16),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: kMusterTeal.withAlpha(plan.isEmpty ? 30 : 70)),
+        border: Border.all(color: _mc.teal.withAlpha(plan.isEmpty ? 30 : 70)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(
             plan.isEmpty
                 ? 'Nothing to book yet — tick a day and switch on manpower or workshop.'
                 : 'Will book for $_programme:',
-            style: _t(12, colour: plan.isEmpty ? kMusterMuted : Colors.white, w: FontWeight.w700)),
+            style: _t(12, colour: plan.isEmpty ? _mc.muted : _mc.text, w: FontWeight.w700)),
         for (final l in lines)
           Padding(
             padding: const EdgeInsets.only(top: 3),
-            child: Text(l, style: _t(11.5, colour: Colors.white70, height: 1.35)),
+            child: Text(l, style: _t(11.5, colour: _mc.textSoft, height: 1.35)),
           ),
         for (final w in warn)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text(w, style: _t(11, colour: kMusterAmber, height: 1.35)),
+            child: Text(w, style: _t(11, colour: _mc.amber, height: 1.35)),
           ),
       ]),
     );
@@ -684,7 +714,7 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
     final n = plan.manpowerDays.length + plan.workshopDays.length;
     TableRow row(List<String> cells, {bool head = false}) => TableRow(
           decoration: head
-              ? BoxDecoration(border: Border(bottom: BorderSide(color: kMusterEdge.withAlpha(60))))
+              ? BoxDecoration(border: Border(bottom: BorderSide(color: _mc.edge.withAlpha(60))))
               : null,
           children: [
             for (final c in cells)
@@ -692,54 +722,57 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                 child: Text(c,
                     style: head
-                        ? _t(9.5, colour: kMusterMuted, w: FontWeight.w800).copyWith(letterSpacing: 0.8)
-                        : _t(12, colour: Colors.white, height: 1.45)),
+                        ? _t(9.5, colour: _mc.muted, w: FontWeight.w800).copyWith(letterSpacing: 0.8)
+                        : _t(12, colour: _mc.text, height: 1.45)),
               ),
           ],
         );
+    final table = Container(
+      decoration: BoxDecoration(
+        color: _mc.field.withAlpha(150),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _mc.edge.withAlpha(60)),
+      ),
+      child: Table(
+        columnWidths: const {
+          0: FlexColumnWidth(1.1),
+          1: FlexColumnWidth(2),
+          2: FlexColumnWidth(0.9),
+        },
+        children: [
+          row(const ['WHAT', 'DAYS', 'PO'], head: true),
+          for (final r in rows) row(r),
+        ],
+      ),
+    );
 
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
       _title('Check before booking',
           'This adds $n entr${n == 1 ? 'y' : 'ies'} to the muster for $_programme, the same as marking '
               'each day by hand. Nothing is saved until you press Book.'),
       const SizedBox(height: 16),
-      Flexible(
-        child: SingleChildScrollView(
-          child: Container(
-            decoration: BoxDecoration(
-              color: kMusterField.withAlpha(150),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: kMusterEdge.withAlpha(60)),
-            ),
-            child: Table(
-              columnWidths: const {
-                0: FlexColumnWidth(1.1),
-                1: FlexColumnWidth(2),
-                2: FlexColumnWidth(0.9),
-              },
-              children: [
-                row(const ['WHAT', 'DAYS', 'PO'], head: true),
-                for (final r in rows) row(r),
-              ],
-            ),
-          ),
+      // A phone scrolls the whole dialog (see build), so no inner scroll.
+      if (_narrow)
+        table
+      else
+        Flexible(
+          child: SingleChildScrollView(child: table),
         ),
-      ),
       if (plan.workshopDays.isNotEmpty) ...[
         const SizedBox(height: 10),
         Text(
             'Workshop is booked at the full rate as a ceiling. NATRAX often bill less '
             '(the bay is shared), so this is not money owed.',
-            style: _t(11, colour: kMusterMuted, height: 1.4)),
+            style: _t(11, colour: _mc.muted, height: 1.4)),
       ],
       const SizedBox(height: 16),
-      Row(children: [
+      _buttons(
+        apart: true,
         TextButton.icon(
           onPressed: () => setState(() => _reviewing = false),
-          icon: const Icon(Icons.arrow_back, size: 15, color: kMusterMuted),
-          label: Text('Back', style: _t(13, colour: kMusterMuted)),
+          icon: Icon(Icons.arrow_back, size: 15, color: _mc.muted),
+          label: Text('Back', style: _t(13, colour: _mc.muted)),
         ),
-        const Spacer(),
         ElevatedButton(
           key: const Key('fill-book'),
           onPressed: plan.isEmpty
@@ -752,16 +785,33 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
                     plan: plan,
                   )),
           style: ElevatedButton.styleFrom(
-            backgroundColor: kMusterTeal,
+            backgroundColor: _mc.teal,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
           ),
           child: Text('Book $n entr${n == 1 ? 'y' : 'ies'}',
-              style: _t(13, colour: Colors.black, w: FontWeight.w800)),
+              style: _t(13, colour: _mc.onTeal, w: FontWeight.w800)),
         ),
-      ]),
+      ),
     ]);
   }
+
+  /// The two buttons at the foot: on the right ([apart]: at either end). On
+  /// a phone they wrap rather than run off the side.
+  Widget _buttons(Widget first, Widget second, {bool apart = false}) => _narrow
+      ? SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: apart ? WrapAlignment.spaceBetween : WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [first, second],
+          ),
+        )
+      : Row(children: apart
+          ? [first, const Spacer(), second]
+          : [const Spacer(), first, const SizedBox(width: 8), second]);
 }
 
 /// The note's reason, as the day list shows it.

@@ -18,8 +18,9 @@ import '../../services/po_budget_loader.dart';
 import '../../services/project_registry.dart';
 import 'new_project_dialog.dart';
 import '../../services/session_keepalive.dart';
-import '../../services/session_status.dart';
 import '../../services/spend_breakdown_service.dart';
+import '../../theme/admin_tone.dart';
+import 'projects_page_reads.dart';
 import 'spend_detail_dialog.dart';
 
 // ─── Project metadata registry ────────────────────────────────────────────────
@@ -563,8 +564,50 @@ const double _kLiftRoom = 6;
 /// for "needs a look".
 const Color _kIdleColor = Color(0xFFFFB547);
 
+/// Below this width the page is laid out for a phone (9 Dec 2026, the
+/// owner: Projects is the home page of the Android app too). The page is at
+/// least 680 px wide whenever the window is 900 px or more (the side rail
+/// takes 220), so the desktop layout never takes these branches.
+const double _kPhoneWidth = 600;
+
+/// The page's colours by theme (lib/theme/admin_tone.dart). On the website
+/// (dark) each is exactly the colour the page always used; in the Android
+/// Admin app (light, the owner, 9 Dec 2026) each reads at 4.5:1 or better.
+class _Tone {
+  const _Tone(this.light);
+  final bool light;
+
+  /// The web's cyan as text, icons and edges; teal on light.
+  Color get cyan => light ? LightTone.teal : const Color(0xFF00F3FF);
+
+  /// Headings and figures.
+  Color get ink => light ? LightTone.ink : Colors.white;
+
+  /// Hairlines and faint fills, always at a low alpha: white on dark, the
+  /// navy ink on light.
+  Color get hair => light ? const Color(0xFF0A1025) : Colors.white;
+
+  /// Second-line text.
+  Color get slate => light ? LightTone.inkSoft : const Color(0xFF94A3B8);
+
+  Color get red => light ? LightTone.red : const Color(0xFFFF6B6B);
+
+  /// The dark fill behind the header and the badges on a card's picture;
+  /// white on light.
+  Color get deep => light ? LightTone.card : const Color(0xFF030712);
+
+  /// A programme's or a status's own colour used as text: as it is on
+  /// dark, darkened to 4.5:1 on light.
+  Color text(Color c) => light ? readableOnLight(c) : c;
+}
+
 class ProjectSelectionScreen extends StatefulWidget {
-  const ProjectSelectionScreen({super.key});
+  const ProjectSelectionScreen({super.key, this.reads});
+
+  /// Where the page's rows come from: the database unless a test hands in
+  /// its own.
+  final ProjectsPageReads? reads;
+
   @override
   State<ProjectSelectionScreen> createState() => _ProjectSelectionScreenState();
 }
@@ -574,6 +617,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   bool _isLoading = true;
   List<_ProjectCard> _projects = [];
   int? _hoveredIndex;
+
+  _Tone get _tone => _Tone(context.isLight);
 
   /// Why the last load failed, or null if it did not. Kept separate from an
   /// empty project list: "nothing came back" and "the query never landed"
@@ -733,7 +778,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       _error = null;
     });
     try {
-      final client = Supabase.instance.client;
+      final reads = widget.reads ?? const ProjectsPageReads();
 
       // Every read the page needs starts at once (8 Dec 2026). One after
       // another they were the wait: the sessions, then their services, then
@@ -743,17 +788,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       // fail on their own without taking the page down; the sessions read is
       // the one the page cannot do without, so its failure still lands in
       // the catch below.
-      final registryF = ProjectRegistry.instance.load();
+      final registryF = reads.registry();
       final spendF = registryF
-          .then((_) => SpendBreakdownService.load())
+          .then((_) => reads.spend())
           .then<SpendBreakdown?>((s) => s)
           .catchError((Object _) => null);
-      final poInputsF = PoBudgetLoader.loadInputs();
-      final sessionsRaw = await client
-          .from('engineer_sessions')
-          .select('id, started_at, total_cost, project_name, session_status')
-          .inFilter('session_status', kBillableSessionStatuses)
-          .order('started_at', ascending: false);
+      final poInputsF = reads.poInputs();
+      final sessionsRaw = await reads.sessions();
       await registryF;
       final spend = await spendF;
 
@@ -762,13 +803,10 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       final Map<String, double> svcCostMap = {};
       if (spend == null) {
         final sessionIds =
-            (sessionsRaw as List).map((s) => s['id'] as String).toList();
+            sessionsRaw.map((s) => s['id'] as String).toList();
         if (sessionIds.isNotEmpty) {
-          final svcsRaw = await client
-              .from('session_additional_services')
-              .select('session_id, total_cost')
-              .inFilter('session_id', sessionIds);
-          for (final s in svcsRaw as List) {
+          final svcsRaw = await reads.services(sessionIds);
+          for (final s in svcsRaw) {
             final sid = s['session_id'] as String;
             final cost = (s['total_cost'] as num?)?.toDouble() ?? 0.0;
             svcCostMap[sid] = (svcCostMap[sid] ?? 0) + cost;
@@ -916,7 +954,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           _spend = spend;
           _poBudget = budget;
           _cardsByKey = cardMap;
-          _sessionRows = (sessionsRaw as List).cast<Map<String, dynamic>>();
+          _sessionRows = sessionsRaw;
           _timeline = _buildTimeline();
           _isLoading = false;
         });
@@ -973,14 +1011,17 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
 
   @override
   Widget build(BuildContext context) {
+    final light = context.isLight;
     return Scaffold(
-      backgroundColor: const Color(0xFF030712),
+      backgroundColor: light ? LightTone.page : const Color(0xFF030712),
       body: Stack(
         children: [
           // Animated starfield / deep space background
           // Painted once, on its own layer: nothing in front of it repaints it.
-          const Positioned.fill(
-              child: RepaintBoundary(child: _DeepSpaceBackground())),
+          // The light app has a plain page.
+          if (!light)
+            const Positioned.fill(
+                child: RepaintBoundary(child: _DeepSpaceBackground())),
           // Content
           SafeArea(
             child: _isLoading
@@ -1000,12 +1041,12 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         SizedBox(
           width: 56, height: 56,
-          child: CircularProgressIndicator(color: const Color(0xFF00F3FF), strokeWidth: 1.5),
+          child: CircularProgressIndicator(color: _tone.cyan, strokeWidth: 1.5),
         ),
         const SizedBox(height: 20),
         Text('INITIALISING R&D SUITE…',
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 11, color: const Color(0xFF94A3B8), letterSpacing: 2)),
+                fontSize: 11, color: _tone.slate, letterSpacing: 2)),
       ]),
     );
   }
@@ -1025,26 +1066,26 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                   Container(
                     width: 56, height: 56,
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFF6B6B).withOpacity(0.08),
+                      color: _tone.red.withOpacity(0.08),
                       shape: BoxShape.circle,
                       border: Border.all(
-                          color: const Color(0xFFFF6B6B).withOpacity(0.3)),
+                          color: _tone.red.withOpacity(0.3)),
                     ),
-                    child: const Icon(Icons.cloud_off_rounded,
-                        color: Color(0xFFFF6B6B), size: 24),
+                    child: Icon(Icons.cloud_off_rounded,
+                        color: _tone.red, size: 24),
                   ),
                   const SizedBox(height: 20),
                   Text('COULD NOT LOAD PROGRAMMES',
                       textAlign: TextAlign.center,
                       style: GoogleFonts.spaceGrotesk(
                           fontSize: 11, fontWeight: FontWeight.w700,
-                          color: const Color(0xFFFF6B6B), letterSpacing: 2)),
+                          color: _tone.red, letterSpacing: 2)),
                   const SizedBox(height: 12),
                   Text(_error!,
                       textAlign: TextAlign.center,
                       style: GoogleFonts.spaceGrotesk(
                           fontSize: 13, height: 1.5,
-                          color: const Color(0xFF94A3B8))),
+                          color: _tone.slate)),
                   const SizedBox(height: 24),
                   GestureDetector(
                     onTap: _retry,
@@ -1054,19 +1095,19 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 24, vertical: 14),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF00F3FF).withOpacity(0.08),
+                          color: _tone.cyan.withOpacity(0.08),
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
-                              color: const Color(0xFF00F3FF).withOpacity(0.3)),
+                              color: _tone.cyan.withOpacity(0.3)),
                         ),
                         child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          const Icon(Icons.refresh_rounded,
-                              color: Color(0xFF00F3FF), size: 18),
+                          Icon(Icons.refresh_rounded,
+                              color: _tone.cyan, size: 18),
                           const SizedBox(width: 10),
                           Text('RETRY',
                               style: GoogleFonts.spaceGrotesk(
                                   fontSize: 12, fontWeight: FontWeight.w700,
-                                  color: const Color(0xFF00F3FF),
+                                  color: _tone.cyan,
                                   letterSpacing: 2)),
                         ]),
                       ),
@@ -1082,123 +1123,218 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   }
 
   Widget _buildContent() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildTopBar(),
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(28, 16, 28, 28),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return LayoutBuilder(builder: (ctx, page) {
+      final body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Headline and live stats, side by side where there is room.
+          // Each section rises into place a beat after the one above
+          // (9 Dec 2026); the cards follow one by one inside the rail.
+          EntranceReveal(child: _buildHeroHeadline()),
+          const SizedBox(height: 18),
+          // Running vs completed - two views of the same rail.
+          _buildRailTabs(),
+          const SizedBox(height: 12),
+          // Every programme on one rail.
+          LayoutBuilder(
+              builder: (ctx, c) => _buildProjectCarousel(c.maxWidth)),
+          const SizedBox(height: 18),
+          // When things ran, and how much PO money is left to run on.
+          EntranceReveal(
+              delay: const Duration(milliseconds: 460),
+              child: _buildInsights()),
+          const SizedBox(height: 20),
+          _buildAllProjectsButton(),
+        ],
+      );
+      if (page.maxWidth >= _kPhoneWidth) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildTopBar(),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(28, 16, 28, 28),
+                child: body,
+              ),
+            ),
+          ],
+        );
+      }
+      // A phone: the header scrolls away with the page instead of holding
+      // a slice of a small screen, and 16 px a side leaves the cards room.
+      return SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildTopBar(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+              child: body,
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildTopBar() {
+    return LayoutBuilder(builder: (ctx, c) {
+      if (c.maxWidth < _kPhoneWidth) return _buildPhoneTopBar();
+      return ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(28, 20, 28, 16),
+            decoration: BoxDecoration(
+              color: _tone.deep.withOpacity(0.6),
+              border: Border(bottom: BorderSide(color: _tone.hair.withOpacity(0.06))),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                // Headline and live stats, side by side where there is room.
-                // Each section rises into place a beat after the one above
-                // (9 Dec 2026); the cards follow one by one inside the rail.
-                EntranceReveal(child: _buildHeroHeadline()),
-                const SizedBox(height: 18),
-                // Running vs completed - two views of the same rail.
-                _buildRailTabs(),
-                const SizedBox(height: 12),
-                // Every programme on one rail.
-                LayoutBuilder(
-                    builder: (ctx, c) => _buildProjectCarousel(c.maxWidth)),
-                const SizedBox(height: 18),
-                // When things ran, and how much PO money is left to run on.
-                EntranceReveal(
-                    delay: const Duration(milliseconds: 460),
-                    child: _buildInsights()),
-                const SizedBox(height: 20),
-                _buildAllProjectsButton(),
+                // Brand
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('NATRAX TRACK LOG',
+                      style: GoogleFonts.spaceGrotesk(
+                          fontSize: 10, fontWeight: FontWeight.w700,
+                          color: _tone.cyan, letterSpacing: 3)),
+                  const SizedBox(height: 3),
+                  Text('Vehicle Validation Team',
+                      style: GoogleFonts.spaceGrotesk(
+                          fontSize: 20, fontWeight: FontWeight.w800, color: _tone.ink)),
+                ]),
+
+                const Spacer(),
+
+                // Status badge
+                _liveBadge(),
+
+                Container(margin: const EdgeInsets.symmetric(horizontal: 20), width: 1, height: 36,
+                  color: _tone.hair.withOpacity(0.1)),
+
+                // Goodyear SightLine logo
+                _poweredBy(),
               ],
             ),
           ),
         ),
-      ],
+      );
+    });
+  }
+
+  /// The header on a phone: the brand on its own line at full size, then the
+  /// live count and "POWERED BY" Goodyear SightLine, right-aligned as on the
+  /// web (the owner, 9 Dec 2026: "I should be able to see goodyear
+  /// sightline"). The logo is 7:1, so beside the brand on a 360 px phone it
+  /// squeezed both. No blur: on a phone the header scrolls with the page,
+  /// over a background that does not move, where a blur shows nothing.
+  Widget _buildPhoneTopBar() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: BoxDecoration(
+        // White on light, with a hairline under it.
+        color: _tone.light ? LightTone.card : const Color(0xFF030712).withValues(alpha: 0.6),
+        border: Border(bottom: BorderSide(
+            color: _tone.light ? LightTone.line : Colors.white.withValues(alpha: 0.06))),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('NATRAX TRACK LOG',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.fade,
+            style: GoogleFonts.spaceGrotesk(
+                fontSize: 10, fontWeight: FontWeight.w700,
+                color: _tone.cyan, letterSpacing: 2.5)),
+        const SizedBox(height: 3),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text('Vehicle Validation Team',
+              maxLines: 1,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 20, fontWeight: FontWeight.w800, color: _tone.ink)),
+        ),
+        const SizedBox(height: 12),
+        Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+          _liveBadge(),
+          const SizedBox(width: 12),
+          // Whatever room is left; at 360 px that is the logo's full 156 px.
+          // Narrower still, the logo shrinks rather than runs off the edge.
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: _poweredBy(logoHeight: 22),
+            ),
+          ),
+        ]),
+      ]),
     );
   }
 
-  Widget _buildTopBar() {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(28, 20, 28, 16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF030712).withOpacity(0.6),
-            border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.06))),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              // Brand
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('NATRAX TRACK LOG',
-                    style: GoogleFonts.spaceGrotesk(
-                        fontSize: 10, fontWeight: FontWeight.w700,
-                        color: const Color(0xFF00F3FF), letterSpacing: 3)),
-                const SizedBox(height: 3),
-                Text('Vehicle Validation Team',
-                    style: GoogleFonts.spaceGrotesk(
-                        fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white)),
-              ]),
-
-              const Spacer(),
-
-              // Status badge
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF00F3FF).withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0xFF00F3FF).withOpacity(0.3)),
-                ),
-                child: Row(children: [
-                  AnimatedBuilder(
-                    animation: _pulseAnim,
-                    builder: (_, __) => Container(
-                      width: 6, height: 6,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF00F3FF),
-                        shape: BoxShape.circle,
-                        boxShadow: [BoxShadow(
-                          color: const Color(0xFF00F3FF).withOpacity(0.4 + _pulseAnim.value * 0.4),
-                          blurRadius: 6,
-                        )],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text('LIVE · ${_projects.length} Projects',
-                      style: GoogleFonts.spaceGrotesk(
-                          fontSize: 11, fontWeight: FontWeight.w700,
-                          color: const Color(0xFF00F3FF))),
-                ]),
-              ),
-
-              Container(margin: const EdgeInsets.symmetric(horizontal: 20), width: 1, height: 36,
-                color: Colors.white.withOpacity(0.1)),
-
-              // Goodyear SightLine logo
-              Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
-                Text('POWERED BY',
-                    style: GoogleFonts.spaceGrotesk(fontSize: 8, color: const Color(0xFF94A3B8), letterSpacing: 2)),
-                const SizedBox(height: 6),
-                ColorFiltered(
-                  colorFilter: const ColorFilter.matrix(<double>[
-                    -1, 0, 0, 0, 255,
-                     0,-1, 0, 0, 255,
-                     0, 0,-1, 0, 255,
-                     0, 0, 0, 1,   0,
-                  ]),
-                  child: Image.asset('assets/images/goodyear_sightline_logo.png', height: 28, fit: BoxFit.contain),
-                ),
-              ]),
-            ],
+  /// "LIVE · 4 Projects", with its breathing dot.
+  Widget _liveBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: _tone.cyan.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: _tone.cyan.withOpacity(0.3)),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        AnimatedBuilder(
+          animation: _pulseAnim,
+          builder: (_, __) => Container(
+            width: 6, height: 6,
+            decoration: BoxDecoration(
+              color: _tone.cyan,
+              shape: BoxShape.circle,
+              boxShadow: [BoxShadow(
+                color: _tone.cyan.withOpacity(0.4 + _pulseAnim.value * 0.4),
+                blurRadius: 6,
+              )],
+            ),
           ),
         ),
-      ),
+        const SizedBox(width: 8),
+        Text('LIVE · ${_projects.length} Projects',
+            style: GoogleFonts.spaceGrotesk(
+                fontSize: 11, fontWeight: FontWeight.w700,
+                color: _tone.cyan)),
+      ]),
     );
+  }
+
+  /// The Goodyear SightLine logo, under "POWERED BY". Never removed. On
+  /// light, the black logo as it is; on the dark web, the same logo turned
+  /// white.
+  Widget _poweredBy({double logoHeight = 28}) {
+    if (_tone.light) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
+        Text('POWERED BY',
+            style: GoogleFonts.spaceGrotesk(fontSize: 8, color: LightTone.faint, letterSpacing: 2)),
+        const SizedBox(height: 6),
+        Image.asset(LightTone.logo,
+            height: logoHeight,
+            fit: BoxFit.contain,
+            semanticLabel: 'Goodyear SightLine logo'),
+      ]);
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
+      Text('POWERED BY',
+          style: GoogleFonts.spaceGrotesk(fontSize: 8, color: const Color(0xFF94A3B8), letterSpacing: 2)),
+      const SizedBox(height: 6),
+      ColorFiltered(
+        colorFilter: const ColorFilter.matrix(<double>[
+          -1, 0, 0, 0, 255,
+           0,-1, 0, 0, 255,
+           0, 0,-1, 0, 255,
+           0, 0, 0, 1,   0,
+        ]),
+        child: Image.asset('assets/images/goodyear_sightline_logo.png', height: logoHeight, fit: BoxFit.contain),
+      ),
+    ]);
   }
 
   Widget _buildHeroHeadline() {
@@ -1233,18 +1369,20 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     final budget = _poBudget;
     final forecast = _poForecast;
 
-    final title = Column(
+    // [headline] is the "Select your Project" size: 30, or 24 on a phone,
+    // where 30 takes two lines.
+    Widget titleOf(double headline) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         Row(children: [
           // Live: the same pulse as a running programme's badge.
-          const PulseDot(color: Color(0xFF00F3FF), size: 6, box: 14),
+          PulseDot(color: _tone.cyan, size: 6, box: 14),
           const SizedBox(width: 6),
           Text('ACTIVE PROJECTS',
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 10, fontWeight: FontWeight.w700,
-                  color: const Color(0xFF00F3FF), letterSpacing: 3)),
+                  color: _tone.cyan, letterSpacing: 3)),
         ]),
         const SizedBox(height: 8),
         // One line rather than two — the headline used to eat 78px of the
@@ -1254,16 +1392,19 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             TextSpan(
               text: 'Select your ',
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 30, fontWeight: FontWeight.w800,
-                  color: Colors.white, height: 1.1),
+                  fontSize: headline, fontWeight: FontWeight.w800,
+                  color: _tone.ink, height: 1.1),
             ),
             TextSpan(
               text: 'Project',
               style: GoogleFonts.spaceGrotesk(
-                fontSize: 30, fontWeight: FontWeight.w800, height: 1.1,
-                foreground: Paint()..shader = const LinearGradient(
+                fontSize: headline, fontWeight: FontWeight.w800, height: 1.1,
+                // On light, teal to a deep blue, both 4.5:1 on the page.
+                foreground: Paint()..shader = (_tone.light
+                    ? const LinearGradient(colors: [LightTone.teal, LightTone.blue])
+                    : const LinearGradient(
                   colors: [Color(0xFF00F3FF), Color(0xFF4A9EFF)],
-                ).createShader(const Rect.fromLTWH(0, 0, 220, 38)),
+                )).createShader(const Rect.fromLTWH(0, 0, 220, 38)),
               ),
             ),
           ]),
@@ -1272,24 +1413,21 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         Text(
           'Goodyear SightLine PoC validation · NATRAX Proving Ground, Indore',
           style: GoogleFonts.spaceGrotesk(
-              fontSize: 12, color: const Color(0xFF94A3B8)),
+              fontSize: 12, color: _tone.slate),
         ),
       ],
     );
 
-    final stats = Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-      decoration: glassPanel(edge: const Color(0xFF00F3FF).withOpacity(0.18)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
+    // The tiles, in order. [phone] only changes their type size.
+    List<Widget> tilesOf(bool phone) => [
           _statItem(
             label: 'ACTIVE PoCs',
             value: '$activeCount / ${all.length}',
-            color: const Color(0xFF00F3FF),
+            color: _tone.cyan,
             icon: Icons.science_rounded,
             hint: activeHint.isEmpty ? null : activeHint,
+            phone: phone,
           ),
-          _statDivider(),
           _statItem(
             label: 'TOTAL SESSIONS',
             value: '$totalSessions',
@@ -1297,8 +1435,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             countFormat: (v) => v.round().toString(),
             color: const Color(0xFF4A9EFF),
             icon: Icons.directions_car_rounded,
+            phone: phone,
           ),
-          _statDivider(),
           _statItem(
             label: 'TOTAL SPEND',
             value: _inrCompact.format(totalSpendInclGst),
@@ -1310,9 +1448,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             onTap: _spend == null
                 ? null
                 : () => SpendDetailDialog.show(context, _spend!),
+            phone: phone,
           ),
-          if (_spend != null) ...[
-            _statDivider(),
+          if (_spend != null)
             _statItem(
               label: '${monthName(lastMonth).toUpperCase()} SPEND',
               value: inrShort(lastSpend),
@@ -1324,10 +1462,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                   ? 'none in ${monthName(priorMonth)}'
                   : '${monthChange >= 0 ? '▲' : '▼'} '
                       '${(monthChange.abs() * 100).round()}% vs ${monthName(priorMonth)}',
+              phone: phone,
             ),
-          ],
-          if (budget != null) ...[
-            _statDivider(),
+          if (budget != null)
             _statItem(
               label: budget.isShort ? 'PO SHORT BY' : 'PO FREE TO BOOK',
               value: inrShort(budget.free.abs()),
@@ -1347,11 +1484,44 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                           ? 'PO Tracker ›'
                           : 'lasts to ~${DateFormat("MMM ''yy").format(budget.runsOutAround!)} ›',
               onTap: () => context.go(AppRoutes.poTracker),
+              phone: phone,
             ),
+        ];
+
+    // One row of tiles with a rule between each, as it always was.
+    Widget tileRow(List<Widget> tiles,
+            {CrossAxisAlignment align = CrossAxisAlignment.center}) =>
+        Row(crossAxisAlignment: align, children: [
+          for (var i = 0; i < tiles.length; i++) ...[
+            if (i > 0) _statDivider(),
+            tiles[i],
           ],
-        ]),
+        ]);
+
+    // A phone: two tiles to a row, a line between rows; an odd last tile
+    // has the row to itself (the PO tile, whose hint is the longest). Tops
+    // line up, as one hint may take two lines and the other none.
+    Widget tileGrid(List<Widget> tiles) => Column(children: [
+          for (var i = 0; i < tiles.length; i += 2) ...[
+            if (i > 0)
+              Container(
+                height: 1,
+                margin: const EdgeInsets.symmetric(vertical: 10),
+                color: _tone.hair.withValues(alpha: 0.06),
+              ),
+            tileRow(tiles.sublist(i, math.min(i + 2, tiles.length)),
+                align: CrossAxisAlignment.start),
+          ],
+        ]);
+
+    Widget statsOf(bool phone) => Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: glassPanel(
+          edge: _tone.cyan.withOpacity(0.18), light: _tone.light),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        phone ? tileGrid(tilesOf(true)) : tileRow(tilesOf(false)),
         const SizedBox(height: 12),
-        Container(height: 1, color: Colors.white.withOpacity(0.06)),
+        Container(height: 1, color: _tone.hair.withOpacity(0.06)),
         const SizedBox(height: 10),
         // Feature pills on a single scrollable line. They used to wrap onto
         // two or three rows and push the cards below the fold.
@@ -1366,18 +1536,22 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               return Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF00F3FF).withOpacity(0.07),
+                  color: _tone.cyan.withOpacity(0.07),
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                      color: const Color(0xFF00F3FF).withOpacity(0.18)),
+                      color: _tone.cyan.withOpacity(0.18)),
                 ),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(f.icon, color: const Color(0xFF00F3FF), size: 11),
+                  Icon(f.icon, color: _tone.cyan, size: 11),
                   const SizedBox(width: 5),
                   Text(f.name,
                       style: GoogleFonts.spaceGrotesk(
                           fontSize: 10, fontWeight: FontWeight.w600,
-                          color: const Color(0xFF00F3FF).withOpacity(0.9))),
+                          // Full strength on light: 90% teal on its tint
+                          // would fall under 4.5:1.
+                          color: _tone.light
+                              ? LightTone.teal
+                              : const Color(0xFF00F3FF).withOpacity(0.9))),
                 ]),
               );
             },
@@ -1387,19 +1561,20 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     );
 
     return LayoutBuilder(builder: (ctx, c) {
+      final phone = c.maxWidth < _kPhoneWidth;
       // Six tiles since 8 Dec 2026: below ~1200 the title and the tiles stop
       // fitting beside each other legibly, so the title goes on top.
       if (c.maxWidth < 1200) {
         return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          title,
-          const SizedBox(height: 16),
-          stats,
+          titleOf(phone ? 24 : 30),
+          SizedBox(height: phone ? 14 : 16),
+          statsOf(phone),
         ]);
       }
       return Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-        SizedBox(width: 330, child: title),
+        SizedBox(width: 330, child: titleOf(30)),
         const SizedBox(width: 28),
-        Expanded(child: stats),
+        Expanded(child: statsOf(false)),
       ]);
     });
   }
@@ -1415,22 +1590,26 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     // [value]; the last frame is [value] exactly.
     double? countTo,
     String Function(double)? countFormat,
+    // A phone: a size up throughout, and the hint may take two lines, as
+    // there are two tiles to a row rather than five.
+    bool phone = false,
   }) {
+    final ink = PanelInk.of(context);
     final valueStyle = GoogleFonts.spaceGrotesk(
-        fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white, height: 1.1);
+        fontSize: phone ? 20 : 18, fontWeight: FontWeight.w800, color: _tone.ink, height: 1.1);
     // The colour is on the icon only; the words stay in the text inks so a
     // tile reads the same whoever is looking (and in a screenshot).
     final body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
-        Icon(icon, color: color, size: 12),
+        Icon(icon, color: _tone.text(color), size: phone ? 13 : 12),
         const SizedBox(width: 5),
         Flexible(
           child: Text(label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 8.5, fontWeight: FontWeight.w700,
-                  color: kInkSecondary, letterSpacing: 1.2)),
+                  fontSize: phone ? 9.5 : 8.5, fontWeight: FontWeight.w700,
+                  color: ink.secondary, letterSpacing: phone ? 1 : 1.2)),
         ),
       ]),
       const SizedBox(height: 5),
@@ -1447,11 +1626,11 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         Padding(
           padding: const EdgeInsets.only(top: 2),
           child: Text(hint,
-              maxLines: 1,
+              maxLines: phone ? 2 : 1,
               overflow: TextOverflow.ellipsis,
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 9.5, fontWeight: FontWeight.w600,
-                  color: onTap == null ? kInkMuted : kInkSecondary)),
+                  fontSize: phone ? 10.5 : 9.5, fontWeight: FontWeight.w600,
+                  color: onTap == null ? ink.muted : ink.secondary)),
         ),
     ]);
     return Expanded(
@@ -1465,7 +1644,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   }
 
   Widget _statDivider() => Container(
-        width: 1, height: 36, color: Colors.white.withOpacity(0.08),
+        width: 1, height: 36, color: _tone.hair.withOpacity(0.08),
         margin: const EdgeInsets.symmetric(horizontal: 12),
       );
 
@@ -1499,6 +1678,10 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     final extent = cardWidth + gap;
     final overflows = _rail.length > shown;
     final steps = overflows ? _rail.length - shown : 0;
+    // A phone: one card at a time, swiped, settling on a whole card. The
+    // arrows are left off: at this width they sit over the card's own
+    // words. The dots below still show where you are, and still move it.
+    final phone = totalWidth < _kPhoneWidth;
     bool atStart(double at) => at <= 1;
     bool atEnd(double at) => steps == 0 || at >= extent * steps - 1;
 
@@ -1519,9 +1702,12 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             scrollDirection: Axis.horizontal,
             // Room above each card, so lifting on hover is not clipped.
             padding: const EdgeInsets.only(top: _kLiftRoom),
-            physics: overflows
-                ? const BouncingScrollPhysics()
-                : const NeverScrollableScrollPhysics(),
+            physics: !overflows
+                ? const NeverScrollableScrollPhysics()
+                : phone
+                    ? _CardSnapPhysics(
+                        extent: extent, parent: const BouncingScrollPhysics())
+                    : const BouncingScrollPhysics(),
             itemCount: _rail.length,
             separatorBuilder: (_, __) => const SizedBox(width: gap),
             itemBuilder: (ctx, i) => SizedBox(
@@ -1535,7 +1721,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               ),
             ),
           ),
-          if (overflows) ...[
+          if (overflows && !phone) ...[
             Positioned(
               left: -6, top: 0, bottom: 0,
               child: Center(
@@ -1567,19 +1753,25 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             final active = (at / extent).round() == i;
             return GestureDetector(
               onTap: () => _scrollRailTo(extent * i),
+              // A phone: the dot's tap area reaches past the 7 px dot.
+              behavior: phone ? HitTestBehavior.opaque : null,
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 220),
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  margin: phone
+                      ? const EdgeInsets.symmetric(horizontal: 6, vertical: 10)
+                      : const EdgeInsets.symmetric(horizontal: 4),
                   width: active ? 22 : 7,
                   height: 7,
                   decoration: BoxDecoration(
                     color: active
-                        ? const Color(0xFF00F3FF)
-                        : Colors.white.withOpacity(0.22),
+                        ? _tone.cyan
+                        : _tone.light
+                            ? LightTone.lineStrong.withAlpha(110)
+                            : Colors.white.withOpacity(0.22),
                     borderRadius: BorderRadius.circular(4),
-                    boxShadow: active
+                    boxShadow: active && !_tone.light
                         ? [
                             BoxShadow(
                                 color: const Color(0xFF00F3FF).withOpacity(0.5),
@@ -1600,28 +1792,45 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   /// rail shows one set at a time. The default view is only what is live;
   /// completed programmes keep their billing history one click away.
   Widget _buildRailTabs() {
-    return Row(children: [
-      if (_completed.isNotEmpty) ...[
-        _railTab(
+    Widget running() => _railTab(
           label: 'RUNNING',
           count: _projects.length,
           selected: !_showCompleted,
-          color: const Color(0xFF00F3FF),
+          color: _tone.cyan,
           onTap: () => _switchRail(false),
-        ),
-        const SizedBox(width: 10),
-        _railTab(
+        );
+    Widget completed() => _railTab(
           label: 'COMPLETED',
           count: _completed.length,
           selected: _showCompleted,
-          color: const Color(0xFF22C55E),
+          color: _tone.light ? LightTone.green : const Color(0xFF22C55E),
           onTap: () => _switchRail(true),
-        ),
-      ],
-      const Spacer(),
-      // A new programme, added here rather than in the code (19 Nov 2026).
-      _newProjectButton(),
-    ]);
+        );
+    return LayoutBuilder(builder: (ctx, c) {
+      // A phone: the two tabs and NEW PROJECT do not fit on one line, so
+      // NEW PROJECT goes to the next one instead of off the edge.
+      if (c.maxWidth < _kPhoneWidth) {
+        return Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (_completed.isNotEmpty) ...[running(), completed()],
+            _newProjectButton(),
+          ],
+        );
+      }
+      return Row(children: [
+        if (_completed.isNotEmpty) ...[
+          running(),
+          const SizedBox(width: 10),
+          completed(),
+        ],
+        const Spacer(),
+        // A new programme, added here rather than in the code (19 Nov 2026).
+        _newProjectButton(),
+      ]);
+    });
   }
 
   Widget _newProjectButton() => MouseRegion(
@@ -1643,19 +1852,19 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0xFF00F3FF).withOpacity(0.08),
+              color: _tone.cyan.withOpacity(0.08),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFF00F3FF).withOpacity(0.5)),
+              border: Border.all(color: _tone.cyan.withOpacity(0.5)),
             ),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              const Icon(Icons.add_rounded, size: 15, color: Color(0xFF00F3FF)),
+              Icon(Icons.add_rounded, size: 15, color: _tone.cyan),
               const SizedBox(width: 6),
               Text('NEW PROJECT',
                   style: GoogleFonts.spaceGrotesk(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 1.6,
-                      color: const Color(0xFF00F3FF))),
+                      color: _tone.cyan)),
             ]),
           ),
         ),
@@ -1676,12 +1885,14 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
-            color: selected ? color.withOpacity(0.12) : Colors.white.withOpacity(0.03),
+            color: selected
+                ? color.withOpacity(0.12)
+                : _tone.light ? LightTone.card : Colors.white.withOpacity(0.03),
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: selected ? color.withOpacity(0.55) : Colors.white.withOpacity(0.08),
+              color: selected ? color.withOpacity(0.55) : _tone.hair.withOpacity(0.08),
             ),
-            boxShadow: selected
+            boxShadow: selected && !_tone.light
                 ? [BoxShadow(color: color.withOpacity(0.18), blurRadius: 14)]
                 : null,
           ),
@@ -1689,7 +1900,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             Container(
               width: 6, height: 6,
               decoration: BoxDecoration(
-                color: selected ? color : const Color(0xFF5A6480),
+                color: selected ? color : _tone.light ? LightTone.faint : const Color(0xFF5A6480),
                 shape: BoxShape.circle,
               ),
             ),
@@ -1699,15 +1910,15 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.8,
-                    color: selected ? color : const Color(0xFF8892B0))),
+                    color: selected ? color : _tone.light ? LightTone.inkSoft : const Color(0xFF8892B0))),
             const SizedBox(width: 8),
             Text('$count',
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
                     color: selected
-                        ? Colors.white
-                        : const Color(0xFF5A6480))),
+                        ? _tone.ink
+                        : _tone.light ? LightTone.faint : const Color(0xFF5A6480))),
           ]),
         ),
       ),
@@ -1735,15 +1946,19 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           child: Container(
             width: 40, height: 40,
             decoration: BoxDecoration(
-              color: const Color(0xFF0D1520).withOpacity(0.9),
+              color: _tone.light
+                  ? LightTone.card
+                  : const Color(0xFF0D1520).withOpacity(0.9),
               shape: BoxShape.circle,
               border:
-                  Border.all(color: const Color(0xFF00F3FF).withOpacity(0.35)),
+                  Border.all(color: _tone.cyan.withOpacity(0.35)),
               boxShadow: [
-                BoxShadow(color: Colors.black.withOpacity(0.55), blurRadius: 16),
+                BoxShadow(
+                    color: Colors.black.withOpacity(_tone.light ? 0.15 : 0.55),
+                    blurRadius: 16),
               ],
             ),
-            child: Icon(icon, color: const Color(0xFF00F3FF), size: 22),
+            child: Icon(icon, color: _tone.cyan, size: 22),
           ),
         ),
       ),
@@ -1794,18 +2009,19 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
+              // A white card on light, with the programme's colour as a tint.
               colors: [
                 Color.alphaBlend(
                     accent.withOpacity(isHovered ? 0.10 : 0.04),
-                    const Color(0xFF111A2B)),
-                const Color(0xFF0A111E),
+                    _tone.light ? LightTone.card : const Color(0xFF111A2B)),
+                _tone.light ? LightTone.card : const Color(0xFF0A111E),
               ],
             ),
             borderRadius: BorderRadius.circular(24),
             border: Border.all(
               color: isHovered
                   ? accent.withOpacity(0.6)
-                  : Colors.white.withOpacity(0.07),
+                  : _tone.light ? LightTone.line : Colors.white.withOpacity(0.07),
               width: isHovered ? 1.5 : 1,
             ),
             boxShadow: isHovered
@@ -1815,7 +2031,11 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                         blurRadius: 40,
                         spreadRadius: -4)
                   ]
-                : [BoxShadow(color: Colors.black.withOpacity(0.4), blurRadius: 20)],
+                : [
+                    BoxShadow(
+                        color: Colors.black.withOpacity(_tone.light ? 0.07 : 0.4),
+                        blurRadius: 20)
+                  ],
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(24),
@@ -1846,14 +2066,14 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     style: GoogleFonts.spaceGrotesk(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white)),
+                        color: _tone.ink)),
                 const SizedBox(height: 2),
                 Row(children: [
                   Icon(
                       meta.vehicleType.contains('Electric')
                           ? Icons.electric_bolt_rounded
                           : Icons.local_gas_station_rounded,
-                      color: accent,
+                      color: _tone.text(accent),
                       size: 12),
                   const SizedBox(width: 4),
                   Flexible(
@@ -1863,7 +2083,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                         style: GoogleFonts.spaceGrotesk(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w600,
-                            color: accent)),
+                            color: _tone.text(accent))),
                   ),
                 ]),
                 const SizedBox(height: 8),
@@ -1871,7 +2091,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                 const Spacer(),
                 _trendRow(p, accent),
                 const SizedBox(height: 8),
-                Container(height: 1, color: Colors.white.withOpacity(0.06)),
+                Container(height: 1, color: _tone.hair.withOpacity(0.06)),
                 const SizedBox(height: 10),
                 _kpiRow(p, accent, glow, lastAct, isHovered),
               ],
@@ -1945,7 +2165,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   }
 
   TextStyle _specChipStyle(Color accent) => GoogleFonts.spaceGrotesk(
-      fontSize: 9, fontWeight: FontWeight.w700, color: accent, letterSpacing: 1);
+      fontSize: 9, fontWeight: FontWeight.w700, color: _tone.text(accent), letterSpacing: 1);
 
   Widget _specChipLine(_ProjectMeta meta, Color accent) {
     return SizedBox(
@@ -1988,7 +2208,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             const SizedBox(width: 12),
             // An idle programme's last day is the point, so it is in amber.
             _miniKpi('LAST ACTIVE', lastAct, const Color(0xFF94A3B8),
-                valueColor: p.isIdle ? _kIdleColor : null),
+                valueColor: p.isIdle ? _tone.text(_kIdleColor) : null),
           ]),
         ),
       ),
@@ -2005,12 +2225,15 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               ? [BoxShadow(color: glow.withOpacity(0.5), blurRadius: 12)]
               : [],
         ),
-        child: Icon(Icons.arrow_forward_rounded, color: accent, size: 15),
+        child: Icon(Icons.arrow_forward_rounded, color: _tone.text(accent), size: 15),
       ),
     ]);
   }
 
   Widget _buildVehicleHero(_ProjectMeta meta, Color accent, _ProjectCard p, bool isHovered) {
+    // On light the picture is shown as it is and fades into the white card;
+    // the badges over it sit on white.
+    final light = _tone.light;
     return SizedBox(
       height: _kHeroHeight,
       child: Stack(
@@ -2025,7 +2248,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                   end: Alignment.bottomRight,
                   colors: [
                     accent.withOpacity(0.15),
-                    const Color(0xFF030712).withOpacity(0.85),
+                    light
+                        ? accent.withValues(alpha: 0.04)
+                        : const Color(0xFF030712).withOpacity(0.85),
                   ],
                 ),
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
@@ -2056,7 +2281,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     // Pulls the scenery down towards the card's own darkness so
                     // it sits behind the copy rather than competing with it.
                     colorFilter: ColorFilter.mode(
-                      const Color(0xFF030712).withOpacity(0.55),
+                      light
+                          ? Colors.white.withValues(alpha: 0.12)
+                          : const Color(0xFF030712).withOpacity(0.55),
                       BlendMode.srcOver,
                     ),
                     child: AnimatedScale(
@@ -2117,7 +2344,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                 gradient: LinearGradient(
                   begin: Alignment.bottomCenter,
                   end: Alignment.topCenter,
-                  colors: [
+                  colors: light
+                      ? [
+                          LightTone.card.withValues(alpha: 0.9),
+                          LightTone.card.withValues(alpha: 0.25),
+                          Colors.transparent,
+                        ]
+                      : [
                     const Color(0xFF0D1520).withOpacity(0.85),
                     const Color(0xFF0D1520).withOpacity(0.2),
                     Colors.transparent,
@@ -2134,7 +2367,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                   begin: Alignment.centerLeft,
                   end: Alignment.centerRight,
                   colors: [
-                    accent.withOpacity(0.55),
+                    accent.withOpacity(light ? 0.3 : 0.55),
                     accent.withOpacity(0.1),
                     Colors.transparent,
                   ],
@@ -2149,7 +2382,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           // code change, a web build and a deploy.
           Builder(builder: (_) {
             final st = p.status;
-            final statusColor = st.color(accent);
+            final statusColor = _tone.text(st.color(accent));
             final hasNote = p.statusNotes.isNotEmpty;
             final idle = p.isIdle;
             final chip = GestureDetector(
@@ -2161,7 +2394,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: statusColor.withOpacity(0.15),
+                      color: light
+                          ? LightTone.card.withValues(alpha: 0.94)
+                          : statusColor.withOpacity(0.15),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(color: statusColor.withOpacity(0.4)),
                     ),
@@ -2186,11 +2421,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                       if (hasNote) ...[
                         const SizedBox(width: 5),
                         Icon(Icons.sticky_note_2_outlined,
-                            size: 9, color: statusColor.withOpacity(0.8)),
+                            size: 9,
+                            color: light ? statusColor : statusColor.withOpacity(0.8)),
                       ],
                       const SizedBox(width: 4),
                       Icon(Icons.edit_outlined,
-                          size: 8, color: statusColor.withOpacity(0.55)),
+                          size: 8,
+                          color: light ? statusColor : statusColor.withOpacity(0.55)),
                     ]),
                   ),
                 ),
@@ -2214,18 +2451,20 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                       padding:
                           const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF030712).withOpacity(0.7),
+                        color: light
+                            ? LightTone.card.withValues(alpha: 0.94)
+                            : const Color(0xFF030712).withOpacity(0.7),
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(color: _kIdleColor.withOpacity(0.55)),
                       ),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        const Icon(Icons.pause_circle_outline_rounded,
-                            size: 10, color: _kIdleColor),
+                        Icon(Icons.pause_circle_outline_rounded,
+                            size: 10, color: _tone.text(_kIdleColor)),
                         const SizedBox(width: 4),
                         Text('IDLE · ${p.idleDays} DAYS',
                             style: GoogleFonts.spaceGrotesk(
                                 fontSize: 8, fontWeight: FontWeight.w700,
-                                color: _kIdleColor, letterSpacing: 1.2)),
+                                color: _tone.text(_kIdleColor), letterSpacing: 1.2)),
                       ]),
                     ),
                   ),
@@ -2241,7 +2480,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               bottom: 6,
               child: Text(meta.imageCredit!,
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 8, color: Colors.white.withOpacity(0.45))),
+                      fontSize: 8,
+                      color: light ? LightTone.faint : Colors.white.withOpacity(0.45))),
             ),
 
           // INR value badge (top right)
@@ -2251,14 +2491,17 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF030712).withOpacity(0.7),
+                  color: light
+                      ? LightTone.card.withValues(alpha: 0.94)
+                      : const Color(0xFF030712).withOpacity(0.7),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white.withOpacity(0.1)),
+                  border: Border.all(color: _tone.hair.withOpacity(0.1)),
                 ),
                 child: Text(
                   _inrCompact.format(p.totalInclGst),
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 9, fontWeight: FontWeight.w700, color: Colors.white70),
+                      fontSize: 9, fontWeight: FontWeight.w700,
+                      color: light ? LightTone.ink : Colors.white70),
                 ),
               ),
             ),
@@ -2299,6 +2542,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             onOpen: () => context.go(AppRoutes.poTracker),
           );
     return LayoutBuilder(builder: (ctx, c) {
+      if (_tone.light && c.maxWidth < _kPhoneWidth) {
+        return _buildFolds(timeline, budget);
+      }
       if (timelinePanel != null && budgetPanel != null && c.maxWidth >= 1100) {
         return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(child: timelinePanel),
@@ -2315,6 +2561,82 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     });
   }
 
+  /// The Android app on a phone (the owner, 9 Dec 2026: "admin apk is very
+  /// cluttered"): the timeline, the PO budget and the next PO each folded
+  /// to one line that gives its main figure, opened in place with a tap.
+  /// The figures are the panels' own, worded as the headline tiles word
+  /// them; only the layout changes. The website keeps the full panels.
+  Widget _buildFolds(ProgrammeTimeline? timeline, PoBudget? budget) {
+    final forecast = budget == null ? null : _poForecast;
+    return Column(children: [
+      if (timeline != null)
+        FoldPanel(
+          key: const ValueKey('fold-timeline'),
+          icon: Icons.view_timeline_outlined,
+          title: 'Programme timeline',
+          summary: _timelineSummary(timeline),
+          child: ProgrammeTimelinePanel(
+            timeline: timeline,
+            accentFor: (key) =>
+                _cardsByKey[key]?.meta.accentColor ?? const Color(0xFF94A3B8),
+            bare: true,
+          ),
+        ),
+      if (budget != null) ...[
+        if (timeline != null) const SizedBox(height: 12),
+        FoldPanel(
+          key: const ValueKey('fold-budget'),
+          icon: Icons.account_balance_wallet_outlined,
+          title: 'NATRAX PO budget',
+          summary: budget.isShort
+              ? 'short by ${inrShort(budget.free.abs())}'
+              : '${inrShort(budget.free.abs())} free to book',
+          alert: budget.isShort,
+          child: PoBudgetPanel(
+            budget: budget,
+            onOpen: () => context.go(AppRoutes.poTracker),
+            bare: true,
+          ),
+        ),
+      ],
+      if (budget != null && forecast != null) ...[
+        const SizedBox(height: 12),
+        FoldPanel(
+          key: const ValueKey('fold-next-po'),
+          icon: Icons.request_quote_outlined,
+          title: 'Next PO',
+          summary: _nextPoSummary(forecast, budget),
+          child: NextPoPanel(forecast: forecast, budget: budget, bare: true),
+        ),
+      ],
+    ]);
+  }
+
+  /// "2 active · 2 upcoming · 1 closed": the timeline's rows by status.
+  static String _timelineSummary(ProgrammeTimeline t) {
+    int count(ProgrammeStatus s) => t.rows.where((r) => r.status == s).length;
+    final parts = [
+      for (final (s, word) in const [
+        (ProgrammeStatus.active, 'active'),
+        (ProgrammeStatus.paused, 'paused'),
+        (ProgrammeStatus.upcoming, 'upcoming'),
+        (ProgrammeStatus.completed, 'closed'),
+      ])
+        if (count(s) > 0) '${count(s)} $word',
+    ];
+    return parts.isEmpty ? 'No programmes yet' : parts.join(' · ');
+  }
+
+  /// "₹55L by ~4 May 2027": the next PO's figure and when, as the Next PO
+  /// section itself says it.
+  static String _nextPoSummary(PoForecast f, PoBudget b) {
+    if (!f.isNeeded) return 'None needed in the next ${f.planningMonths} months';
+    final ask = inrShort(f.ask);
+    if (f.raiseBy == null) return '$ask to raise';
+    if (!f.raiseBy!.isAfter(b.asOf)) return '$ask to raise now';
+    return '$ask by ~${DateFormat('d MMM yyyy').format(f.raiseBy!)}';
+  }
+
   Widget _buildAllProjectsButton() {
     return GestureDetector(
       onTap: () => context.push('/monthly-invoices-screen', extra: null),
@@ -2324,33 +2646,35 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            gradient: LinearGradient(colors: [
+            gradient: LinearGradient(colors: _tone.light
+                ? [LightTone.card, Color.alphaBlend(LightTone.teal.withAlpha(12), LightTone.card)]
+                : [
               const Color(0xFF00F3FF).withOpacity(0.06),
               const Color(0xFF4A9EFF).withOpacity(0.04),
             ]),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF00F3FF).withOpacity(0.25)),
-            boxShadow: [BoxShadow(color: const Color(0xFF00F3FF).withOpacity(0.06), blurRadius: 20)],
+            border: Border.all(color: _tone.cyan.withOpacity(0.25)),
+            boxShadow: [BoxShadow(color: _tone.cyan.withOpacity(0.06), blurRadius: 20)],
           ),
           child: Row(children: [
             Container(
               width: 44, height: 44,
               decoration: BoxDecoration(
-                color: const Color(0xFF00F3FF).withOpacity(0.1),
+                color: _tone.cyan.withOpacity(0.1),
                 shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFF00F3FF).withOpacity(0.3)),
+                border: Border.all(color: _tone.cyan.withOpacity(0.3)),
               ),
-              child: const Icon(Icons.analytics_outlined, color: Color(0xFF00F3FF), size: 20),
+              child: Icon(Icons.analytics_outlined, color: _tone.cyan, size: 20),
             ),
             const SizedBox(width: 16),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('All Projects — Consolidated View',
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white)),
+                      fontSize: 15, fontWeight: FontWeight.w700, color: _tone.ink)),
               Text('Combined KPIs, expense trends, and session logs across all PoCs',
-                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF94A3B8))),
+                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: _tone.slate)),
             ])),
-            const Icon(Icons.arrow_forward_ios_rounded, color: Color(0xFF00F3FF), size: 16),
+            Icon(Icons.arrow_forward_ios_rounded, color: _tone.cyan, size: 16),
           ]),
         ),
       ),
@@ -2362,18 +2686,63 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   Widget _miniKpi(String label, String value, Color color,
       {double? countTo, Color? valueColor}) {
     final style = GoogleFonts.spaceGrotesk(
-        fontSize: 12, fontWeight: FontWeight.w700, color: valueColor ?? Colors.white);
+        fontSize: 12, fontWeight: FontWeight.w700, color: valueColor ?? _tone.ink);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(label,
           maxLines: 1,
           style: GoogleFonts.spaceGrotesk(
-              fontSize: 8, fontWeight: FontWeight.w700, color: color.withOpacity(0.7), letterSpacing: 1.5)),
+              fontSize: 8, fontWeight: FontWeight.w700,
+              // Full strength on light: at 70% a label would fall under 4.5:1.
+              color: _tone.light ? readableOnLight(color) : color.withOpacity(0.7),
+              letterSpacing: 1.5)),
       const SizedBox(height: 2),
       countTo == null
           ? Text(value, maxLines: 1, style: style)
           : CountUp(value: countTo, format: _fmtUsd, style: style, maxLines: 1),
     ]);
   }
+}
+
+// ─── Card rail on a phone ─────────────────────────────────────────────────────
+/// Lets a swipe settle on a whole card ([extent] = card + gap) rather than
+/// stopping part-way between two. PageScrollPhysics would snap to the
+/// viewport's width, which is one gap short of a card step, so each swipe
+/// would drift. Used on a phone only; wider screens scroll freely as before.
+class _CardSnapPhysics extends ScrollPhysics {
+  final double extent;
+  const _CardSnapPhysics({required this.extent, super.parent});
+
+  @override
+  _CardSnapPhysics applyTo(ScrollPhysics? ancestor) =>
+      _CardSnapPhysics(extent: extent, parent: buildParent(ancestor));
+
+  double _target(ScrollMetrics position, Tolerance tolerance, double velocity) {
+    var card = position.pixels / extent;
+    if (velocity < -tolerance.velocity) {
+      card -= 0.5;
+    } else if (velocity > tolerance.velocity) {
+      card += 0.5;
+    }
+    return (card.roundToDouble() * extent)
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+  }
+
+  @override
+  Simulation? createBallisticSimulation(ScrollMetrics position, double velocity) {
+    // At either end, let the parent bounce back as it would anyway.
+    if ((velocity <= 0.0 && position.pixels <= position.minScrollExtent) ||
+        (velocity >= 0.0 && position.pixels >= position.maxScrollExtent)) {
+      return super.createBallisticSimulation(position, velocity);
+    }
+    final tolerance = toleranceFor(position);
+    final target = _target(position, tolerance, velocity);
+    if ((target - position.pixels).abs() < tolerance.distance) return null;
+    return ScrollSpringSimulation(spring, position.pixels, target, velocity,
+        tolerance: tolerance);
+  }
+
+  @override
+  bool get allowImplicitScrolling => false;
 }
 
 // ─── Deep Space Background ─────────────────────────────────────────────────────

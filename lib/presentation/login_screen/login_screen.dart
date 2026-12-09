@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/admin_tone.dart';
 import '../../services/engineer_auth_service.dart';
 import '../../services/supabase_service.dart';
 import '../../routes/app_routes.dart';
@@ -13,8 +14,32 @@ import '../../services/biometric_service.dart';
 import '../../services/pin_lock_service.dart';
 import '../../widgets/pin_pad.dart';
 
+/// The wallpaper in the light Android app: still the brand picture, washed
+/// almost to the page colour (LightTone.page at 95%) so it reads as a faint
+/// texture. Under it the darkest pixel of the picture is still 4.7:1 for
+/// LightTone.faint, the palest text drawn straight on the page.
+const _kLightWash = Color(0xF2F4F6FA);
+
+/// What a test says this device offers besides the password, in place of
+/// asking the fingerprint and PIN plugins (which a test does not have).
+@visibleForTesting
+class LoginDeviceLocks {
+  const LoginDeviceLocks({this.fingerprint = false, this.pin = false});
+
+  /// The device has a fingerprint reader: shows "Sign In with Fingerprint".
+  final bool fingerprint;
+
+  /// A PIN is saved on this device: shows "Unlock with PIN".
+  final bool pin;
+}
+
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.deviceLocks});
+
+  /// Read from the device unless a test hands in its own. Given, the screen
+  /// skips the device checks and the automatic fingerprint prompt.
+  @visibleForTesting
+  final LoginDeviceLocks? deviceLocks;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -79,8 +104,14 @@ class _LoginScreenState extends State<LoginScreen>
       ),
     );
     _cardAnimController.forward();
-    _checkBiometrics();
-    _checkPin();
+    final locks = widget.deviceLocks;
+    if (locks == null) {
+      _checkBiometrics();
+      _checkPin();
+    } else {
+      _biometricHardwareSupported = locks.fingerprint;
+      _pinEnabled = locks.pin;
+    }
   }
 
   /// Does this device already hold a PIN?
@@ -203,17 +234,18 @@ class _LoginScreenState extends State<LoginScreen>
             // Scrolls rather than overflowing: a long list or a small laptop
             // screen otherwise pushes the buttons off the bottom, out of reach.
             scrollable: true,
-            backgroundColor: const Color(0xFF0A1025),
+            backgroundColor: context.tone(const Color(0xFF0A1025), LightTone.card),
             title: Text(
               'Biometrics Not Set Up',
               style: GoogleFonts.spaceGrotesk(
-                color: Colors.white,
+                color: context.tone(Colors.white, LightTone.ink),
                 fontWeight: FontWeight.bold,
               ),
             ),
             content: Text(
               'No fingerprint or Face ID is registered on this device.\n\nPlease enroll your biometrics in your device\'s system settings first.',
-              style: GoogleFonts.spaceGrotesk(color: Colors.white70),
+              style: GoogleFonts.spaceGrotesk(
+                  color: context.tone(Colors.white70, LightTone.inkSoft)),
             ),
             actions: [
               TextButton(
@@ -221,7 +253,7 @@ class _LoginScreenState extends State<LoginScreen>
                 child: Text(
                   'OK',
                   style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF00F3FF),
+                    color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -242,17 +274,18 @@ class _LoginScreenState extends State<LoginScreen>
             // Scrolls rather than overflowing: a long list or a small laptop
             // screen otherwise pushes the buttons off the bottom, out of reach.
             scrollable: true,
-            backgroundColor: const Color(0xFF0A1025),
+            backgroundColor: context.tone(const Color(0xFF0A1025), LightTone.card),
             title: Text(
               'Fingerprint Login Not Enabled',
               style: GoogleFonts.spaceGrotesk(
-                color: Colors.white,
+                color: context.tone(Colors.white, LightTone.ink),
                 fontWeight: FontWeight.bold,
               ),
             ),
             content: Text(
               'Fingerprint login is not enabled for your account yet.\n\nPlease sign in manually with email and password once to enable it.',
-              style: GoogleFonts.spaceGrotesk(color: Colors.white70),
+              style: GoogleFonts.spaceGrotesk(
+                  color: context.tone(Colors.white70, LightTone.inkSoft)),
             ),
             actions: [
               TextButton(
@@ -260,7 +293,7 @@ class _LoginScreenState extends State<LoginScreen>
                 child: Text(
                   'OK',
                   style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF00F3FF),
+                    color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -291,10 +324,11 @@ class _LoginScreenState extends State<LoginScreen>
       barrierColor: Colors.black.withAlpha(160),
       builder: (ctx) {
         return Dialog(
-          backgroundColor: const Color(0xFF0A1025),
+          backgroundColor: context.tone(const Color(0xFF0A1025), LightTone.card),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20.0),
-            side: BorderSide(color: Colors.white.withAlpha(20)),
+            side: BorderSide(
+                color: context.tone(Colors.white.withAlpha(20), LightTone.line)),
           ),
           // Height-capped and scrollable: on a laptop this dialog ran past
           // the bottom of the screen and its buttons could not be reached,
@@ -315,12 +349,13 @@ class _LoginScreenState extends State<LoginScreen>
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF00F3FF).withAlpha(25),
+                        color: context.tone(
+                            const Color(0xFF00F3FF).withAlpha(25), LightTone.tealSoft),
                         borderRadius: BorderRadius.circular(10.0),
                       ),
-                      child: const Icon(
+                      child: Icon(
                         Icons.fingerprint_rounded,
-                        color: Color(0xFF00F3FF),
+                        color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                         size: 20,
                       ),
                     ),
@@ -331,7 +366,7 @@ class _LoginScreenState extends State<LoginScreen>
                         style: GoogleFonts.spaceGrotesk(
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
-                          color: Colors.white,
+                          color: context.tone(Colors.white, LightTone.ink),
                         ),
                       ),
                     ),
@@ -342,7 +377,7 @@ class _LoginScreenState extends State<LoginScreen>
                   'Would you like to enable fingerprint login for faster access to TrackLog next time?',
                   style: GoogleFonts.spaceGrotesk(
                     fontSize: 13,
-                    color: Colors.white.withAlpha(140),
+                    color: context.tone(Colors.white.withAlpha(140), LightTone.inkSoft),
                     height: 1.5,
                   ),
                 ),
@@ -352,12 +387,16 @@ class _LoginScreenState extends State<LoginScreen>
                   children: [
                     TextButton(
                       onPressed: () => Navigator.of(ctx).pop(false),
-                      child: const Text('No thanks', style: TextStyle(color: Colors.white70)),
+                      child: Text('No thanks',
+                          style: TextStyle(
+                              color: context.tone(Colors.white70, LightTone.inkSoft))),
                     ),
                     const SizedBox(width: 12),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF00F3FF),
+                        // White text on cyan is 1.4:1; teal carries it at 5.9:1.
+                        backgroundColor:
+                            context.tone(const Color(0xFF00F3FF), LightTone.teal),
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10.0),
@@ -454,7 +493,9 @@ class _LoginScreenState extends State<LoginScreen>
           await _offerPinSetup();
         }
         if (mounted) {
-          context.go(kIsWeb ? AppRoutes.projectSelection : AppRoutes.activeSession);
+          // Projects is the home page on the website and the phone alike
+          // (the owner, 9 Dec 2026); the live session screen is in the menu.
+          context.go(AppRoutes.projectSelection);
         }
       }
     } on AuthException catch (e) {
@@ -481,10 +522,11 @@ class _LoginScreenState extends State<LoginScreen>
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             return Dialog(
-              backgroundColor: const Color(0xFF0A1025),
+              backgroundColor: context.tone(const Color(0xFF0A1025), LightTone.card),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20.0),
-                side: BorderSide(color: Colors.white.withAlpha(20)),
+                side: BorderSide(
+                    color: context.tone(Colors.white.withAlpha(20), LightTone.line)),
               ),
               // Height-capped and scrollable: on a laptop this dialog ran past
               // the bottom of the screen and its buttons could not be reached,
@@ -505,12 +547,13 @@ class _LoginScreenState extends State<LoginScreen>
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF00F3FF).withAlpha(25),
+                            color: context.tone(
+                                const Color(0xFF00F3FF).withAlpha(25), LightTone.tealSoft),
                             borderRadius: BorderRadius.circular(10.0),
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.lock_reset_rounded,
-                            color: Color(0xFF00F3FF),
+                            color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                             size: 20,
                           ),
                         ),
@@ -521,7 +564,7 @@ class _LoginScreenState extends State<LoginScreen>
                             style: GoogleFonts.spaceGrotesk(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: context.tone(Colors.white, LightTone.ink),
                             ),
                           ),
                         ),
@@ -529,7 +572,8 @@ class _LoginScreenState extends State<LoginScreen>
                           onTap: () => Navigator.of(ctx).pop(),
                           child: Icon(
                             Icons.close_rounded,
-                            color: Colors.white.withAlpha(120),
+                            color: context.tone(
+                                Colors.white.withAlpha(120), LightTone.faint),
                             size: 20,
                           ),
                         ),
@@ -541,7 +585,8 @@ class _LoginScreenState extends State<LoginScreen>
                         'Enter your registered email address and we\'ll send you a password reset link.',
                         style: GoogleFonts.spaceGrotesk(
                           fontSize: 13,
-                          color: Colors.white.withAlpha(140),
+                          color: context.tone(
+                              Colors.white.withAlpha(140), LightTone.inkSoft),
                           height: 1.5,
                         ),
                       ),
@@ -550,38 +595,41 @@ class _LoginScreenState extends State<LoginScreen>
                         controller: resetEmailController,
                         keyboardType: TextInputType.emailAddress,
                         style: GoogleFonts.spaceGrotesk(
-                          color: const Color(0xFFdfe2f0),
+                          color: context.tone(const Color(0xFFdfe2f0), LightTone.ink),
                           fontSize: 14,
                         ),
                         decoration: InputDecoration(
                           hintText: 'engineer@goodyear.com',
                           hintStyle: GoogleFonts.spaceGrotesk(
-                            color: const Color(0xFF6B7490),
+                            color: context.tone(const Color(0xFF6B7490), LightTone.faint),
                             fontSize: 13,
                           ),
-                          prefixIcon: const Icon(
+                          prefixIcon: Icon(
                             Icons.email_outlined,
-                            color: Color(0xFF6B7490),
+                            color: context.tone(const Color(0xFF6B7490), LightTone.faint),
                             size: 20,
                           ),
                           filled: true,
-                          fillColor: Colors.white.withAlpha(10),
+                          fillColor:
+                              context.tone(Colors.white.withAlpha(10), LightTone.card),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                             borderSide: BorderSide(
-                              color: Colors.white.withAlpha(20),
+                              color: context.tone(
+                                  Colors.white.withAlpha(20), LightTone.lineStrong),
                             ),
                           ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                             borderSide: BorderSide(
-                              color: Colors.white.withAlpha(20),
+                              color: context.tone(
+                                  Colors.white.withAlpha(20), LightTone.lineStrong),
                             ),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(
-                              color: Color(0xFF00F3FF),
+                            borderSide: BorderSide(
+                              color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                               width: 1.5,
                             ),
                           ),
@@ -599,16 +647,18 @@ class _LoginScreenState extends State<LoginScreen>
                             vertical: 8,
                           ),
                           decoration: BoxDecoration(
-                            color: AppTheme.error.withAlpha(25),
+                            color: context.tone(
+                                AppTheme.error.withAlpha(25), LightTone.redSoft),
                             borderRadius: BorderRadius.circular(8.0),
                             border: Border.all(
-                              color: AppTheme.error.withAlpha(70),
+                              color: context.tone(AppTheme.error.withAlpha(70),
+                                  LightTone.red.withValues(alpha: 0.35)),
                             ),
                           ),
                           child: Text(
                             dialogError!,
                             style: GoogleFonts.spaceGrotesk(
-                              color: AppTheme.error,
+                              color: context.tone(AppTheme.error, LightTone.red),
                               fontSize: 12,
                             ),
                           ),
@@ -659,11 +709,13 @@ class _LoginScreenState extends State<LoginScreen>
                                   }
                                 },
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF00F3FF),
+                            // White text on cyan is 1.4:1; teal carries it.
+                            backgroundColor:
+                                context.tone(const Color(0xFF00F3FF), LightTone.teal),
                             foregroundColor: Colors.white,
-                            disabledBackgroundColor: const Color(
-                              0xFF00F3FF,
-                            ).withAlpha(80),
+                            disabledBackgroundColor: context.tone(
+                                const Color(0xFF00F3FF).withAlpha(80),
+                                LightTone.teal.withValues(alpha: 0.4)),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(12.0),
                             ),
@@ -693,17 +745,19 @@ class _LoginScreenState extends State<LoginScreen>
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: AppTheme.success.withAlpha(20),
+                          color: context.tone(
+                              AppTheme.success.withAlpha(20), LightTone.greenSoft),
                           borderRadius: BorderRadius.circular(12.0),
                           border: Border.all(
-                            color: AppTheme.success.withAlpha(60),
+                            color: context.tone(AppTheme.success.withAlpha(60),
+                                LightTone.green.withValues(alpha: 0.35)),
                           ),
                         ),
                         child: Column(
                           children: [
-                            const Icon(
+                            Icon(
                               Icons.mark_email_read_outlined,
-                              color: AppTheme.success,
+                              color: context.tone(AppTheme.success, LightTone.green),
                               size: 36,
                             ),
                             const SizedBox(height: 12),
@@ -712,7 +766,7 @@ class _LoginScreenState extends State<LoginScreen>
                               style: GoogleFonts.spaceGrotesk(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w700,
-                                color: AppTheme.success,
+                                color: context.tone(AppTheme.success, LightTone.green),
                               ),
                             ),
                             const SizedBox(height: 6),
@@ -720,7 +774,8 @@ class _LoginScreenState extends State<LoginScreen>
                               'Check your inbox at ${resetEmailController.text.trim()} and follow the link to reset your password.',
                               style: GoogleFonts.spaceGrotesk(
                                 fontSize: 12,
-                                color: Colors.white.withAlpha(160),
+                                color: context.tone(
+                                    Colors.white.withAlpha(160), LightTone.inkSoft),
                                 height: 1.5,
                               ),
                               textAlign: TextAlign.center,
@@ -734,7 +789,7 @@ class _LoginScreenState extends State<LoginScreen>
                         child: Text(
                           'Back to Sign In',
                           style: GoogleFonts.spaceGrotesk(
-                            color: const Color(0xFF00F3FF),
+                            color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                             fontWeight: FontWeight.w700,
                             fontSize: 14,
                           ),
@@ -767,9 +822,13 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
+    // The light Android app: a plain light page with the wallpaper washed
+    // out and no glows (the owner, 9 Dec 2026: "make it light the admin
+    // app"). The website keeps every layer below as it was.
+    final light = context.isLight;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF050811),
+      backgroundColor: context.tone(const Color(0xFF050811), LightTone.page),
       body: Stack(
         children: [
           // ── Background: aerial track image ──────────────────────────
@@ -779,12 +838,16 @@ class _LoginScreenState extends State<LoginScreen>
               fit: BoxFit.cover,
               semanticLabel:
                   'Goodyear racing team wallpaper with race cars on track',
-              errorBuilder: (_, __, ___) =>
-                  Container(color: const Color(0xFF050811)),
+              errorBuilder: (_, __, ___) => Container(
+                  color: context.tone(const Color(0xFF050811), LightTone.page)),
             ),
           ),
 
           // ── Multi-layer dark gradient overlay ───────────────────────
+          // (light: one wash of the page colour over the picture)
+          if (light)
+            const Positioned.fill(child: ColoredBox(color: _kLightWash))
+          else
           Positioned.fill(
             child: AnimatedBuilder(
               animation: _bgPulseAnim,
@@ -808,6 +871,8 @@ class _LoginScreenState extends State<LoginScreen>
             ),
           ),
 
+          // The three glows are the website's only.
+          if (!light) ...[
           // ── Animated teal accent glow (top-right) ───────────────────
           Positioned(
             top: -80,
@@ -877,6 +942,7 @@ class _LoginScreenState extends State<LoginScreen>
               ),
             ),
           ),
+          ],
 
           // ── NATRAX orange top accent bar ────────────────────────────
           Positioned(
@@ -885,14 +951,18 @@ class _LoginScreenState extends State<LoginScreen>
             right: 0,
             child: Container(
               height: 3,
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Color(0xFF00F3FF),
-                    Color(0xFF7000FF),
-                    Color(0xFF00F3FF),
-                  ],
-                ),
+              decoration: BoxDecoration(
+                gradient: light
+                    ? const LinearGradient(
+                        colors: [LightTone.teal, LightTone.violet, LightTone.teal],
+                      )
+                    : const LinearGradient(
+                        colors: [
+                          Color(0xFF00F3FF),
+                          Color(0xFF7000FF),
+                          Color(0xFF00F3FF),
+                        ],
+                      ),
               ),
             ),
           ),
@@ -938,9 +1008,10 @@ class _LoginScreenState extends State<LoginScreen>
                 Container(
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: Colors.white.withAlpha(8),
+                    color: context.tone(Colors.white.withAlpha(8), LightTone.card),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.white.withAlpha(15)),
+                    border: Border.all(
+                        color: context.tone(Colors.white.withAlpha(15), LightTone.line)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -949,13 +1020,16 @@ class _LoginScreenState extends State<LoginScreen>
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF00F3FF).withAlpha(25),
+                            color: context.tone(
+                                const Color(0xFF00F3FF).withAlpha(25), LightTone.tealSoft),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text('GOODYEAR SIGHTLINE™',
                               style: GoogleFonts.spaceGrotesk(
                                   fontSize: 9, fontWeight: FontWeight.w800,
-                                  color: const Color(0xFF00F3FF), letterSpacing: 1.5)),
+                                  color: context.tone(
+                                      const Color(0xFF00F3FF), LightTone.teal),
+                                  letterSpacing: 1.5)),
                         ),
                       ]),
                       const SizedBox(height: 10),
@@ -963,13 +1037,15 @@ class _LoginScreenState extends State<LoginScreen>
                         'Tire Intelligence Platform\nfor Real-World Validation',
                         style: GoogleFonts.spaceGrotesk(
                             fontSize: 18, fontWeight: FontWeight.w700,
-                            color: Colors.white, height: 1.4),
+                            color: context.tone(Colors.white, LightTone.ink), height: 1.4),
                       ),
                       const SizedBox(height: 8),
                       Text(
                         'Friction estimation · Aquaplaning detection\nPressure & load sensing · Predictive maintenance',
                         style: GoogleFonts.spaceGrotesk(
-                            fontSize: 12, color: Colors.white.withAlpha(120), height: 1.6),
+                            fontSize: 12,
+                            color: context.tone(Colors.white.withAlpha(120), LightTone.faint),
+                            height: 1.6),
                       ),
                     ],
                   ),
@@ -1029,6 +1105,7 @@ class _LoginScreenState extends State<LoginScreen>
 
   // ── Header ────────────────────────────────────────────────────────────
   Widget _buildHeader() {
+    final light = context.isLight;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1057,15 +1134,20 @@ class _LoginScreenState extends State<LoginScreen>
               ),
             ),
             const SizedBox(width: 10),
-            Container(width: 1, height: 28, color: Colors.white.withAlpha(40)),
+            Container(
+                width: 1,
+                height: 28,
+                color: context.tone(Colors.white.withAlpha(40), LightTone.line)),
             const SizedBox(width: 10),
-            // Goodyear logo pill
+            // Goodyear logo pill (already the black logo, LightTone.logo; on
+            // light the white pill gets an edge so it shows on the page)
             Container(
               height: 36,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(6.0),
+                border: light ? Border.all(color: LightTone.line) : null,
               ),
               child: Image.asset(
                 'assets/images/goodyear-sightline-logo-single-black-1779279917234.png',
@@ -1087,10 +1169,23 @@ class _LoginScreenState extends State<LoginScreen>
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 32,
                 fontWeight: FontWeight.w800,
-                color: Colors.white,
+                color: context.tone(Colors.white, LightTone.ink),
                 height: 1.1,
               ),
             ),
+            // Light: plain teal. The cyan end of the web's gradient would be
+            // 1.4:1 on the page.
+            if (light)
+              Text(
+                'Log',
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 32,
+                  fontWeight: FontWeight.w800,
+                  color: LightTone.teal,
+                  height: 1.1,
+                ),
+              )
+            else
             ShaderMask(
               shaderCallback: (bounds) => const LinearGradient(
                 colors: [Color(0xFF00F3FF), Color(0xFF7000FF)],
@@ -1113,7 +1208,7 @@ class _LoginScreenState extends State<LoginScreen>
           style: GoogleFonts.spaceGrotesk(
             fontSize: 13,
             fontWeight: FontWeight.w400,
-            color: Colors.white.withAlpha(160),
+            color: context.tone(Colors.white.withAlpha(160), LightTone.inkSoft),
             letterSpacing: 0.3,
           ),
         ),
@@ -1135,16 +1230,29 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Widget _statChip(String value, String label) {
+    final light = context.isLight;
     return Expanded(
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color: Colors.white.withAlpha(10),
+          color: context.tone(Colors.white.withAlpha(10), LightTone.card),
           borderRadius: BorderRadius.circular(10.0),
-          border: Border.all(color: Colors.white.withAlpha(20)),
+          border: Border.all(
+              color: context.tone(Colors.white.withAlpha(20), LightTone.line)),
         ),
         child: Column(
           children: [
+            // Light: plain teal, as the "Log" of the title.
+            if (light)
+              Text(
+                value,
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: LightTone.teal,
+                ),
+              )
+            else
             ShaderMask(
               shaderCallback: (bounds) => const LinearGradient(
                 colors: [Color(0xFF00F3FF), Color(0xFF7000FF)],
@@ -1164,7 +1272,7 @@ class _LoginScreenState extends State<LoginScreen>
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 10,
                 fontWeight: FontWeight.w500,
-                color: Colors.white.withAlpha(120),
+                color: context.tone(Colors.white.withAlpha(120), LightTone.faint),
                 letterSpacing: 0.3,
               ),
             ),
@@ -1191,12 +1299,14 @@ class _LoginScreenState extends State<LoginScreen>
             child: Container(
               width: 52, height: 52,
               decoration: BoxDecoration(
-                color: AppTheme.success.withAlpha(28),
+                color: context.tone(AppTheme.success.withAlpha(28), LightTone.greenSoft),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppTheme.success.withAlpha(80)),
+                border: Border.all(
+                    color: context.tone(AppTheme.success.withAlpha(80),
+                        LightTone.green.withValues(alpha: 0.35))),
               ),
-              child: const Icon(Icons.mark_email_unread_outlined,
-                  color: AppTheme.success, size: 26),
+              child: Icon(Icons.mark_email_unread_outlined,
+                  color: context.tone(AppTheme.success, LightTone.green), size: 26),
             ),
           ),
           const SizedBox(height: 16),
@@ -1205,14 +1315,16 @@ class _LoginScreenState extends State<LoginScreen>
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 17,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white)),
+                  color: context.tone(Colors.white, LightTone.ink))),
           const SizedBox(height: 8),
           Text(
             'Your account is created. We have sent a confirmation link to '
             '$email. Open it and you can sign in.',
             textAlign: TextAlign.center,
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 13, height: 1.5, color: const Color(0xFF9AA3BE)),
+                fontSize: 13,
+                height: 1.5,
+                color: context.tone(const Color(0xFF9AA3BE), LightTone.inkSoft)),
           ),
           const SizedBox(height: 6),
           Text(
@@ -1220,7 +1332,9 @@ class _LoginScreenState extends State<LoginScreen>
             'soon.',
             textAlign: TextAlign.center,
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 11.5, height: 1.45, color: const Color(0xFF6B7490)),
+                fontSize: 11.5,
+                height: 1.45,
+                color: context.tone(const Color(0xFF6B7490), LightTone.faint)),
           ),
           const SizedBox(height: 20),
           SizedBox(
@@ -1228,18 +1342,20 @@ class _LoginScreenState extends State<LoginScreen>
             child: OutlinedButton(
               onPressed: _resending ? null : _resendConfirmation,
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF00F3FF),
-                side: BorderSide(color: const Color(0xFF00F3FF).withAlpha(110)),
+                foregroundColor: context.tone(const Color(0xFF00F3FF), LightTone.teal),
+                side: BorderSide(
+                    color: context.tone(const Color(0xFF00F3FF).withAlpha(110),
+                        LightTone.teal.withValues(alpha: 0.45))),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12)),
               ),
               child: _resending
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 18, height: 18,
                       child: CircularProgressIndicator(
                           strokeWidth: 2.2,
-                          valueColor:
-                              AlwaysStoppedAnimation<Color>(Color(0xFF00F3FF))))
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                              context.tone(const Color(0xFF00F3FF), LightTone.teal))))
                   : Text('Send the link again',
                       style: GoogleFonts.spaceGrotesk(
                           fontSize: 13.5, fontWeight: FontWeight.w700)),
@@ -1253,7 +1369,8 @@ class _LoginScreenState extends State<LoginScreen>
             }),
             child: Text('Back to sign in',
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 13, color: const Color(0xFF9AA3BE))),
+                    fontSize: 13,
+                    color: context.tone(const Color(0xFF9AA3BE), LightTone.inkSoft))),
           ),
         ],
       ),
@@ -1286,7 +1403,10 @@ class _LoginScreenState extends State<LoginScreen>
       content: Text(msg,
           style: GoogleFonts.spaceGrotesk(
               color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-      backgroundColor: error ? AppTheme.error : AppTheme.success,
+      // Light: the palette's red and green, which carry white text at 5:1.
+      backgroundColor: error
+          ? context.tone(AppTheme.error, LightTone.red)
+          : context.tone(AppTheme.success, LightTone.green),
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       margin: const EdgeInsets.all(16),
@@ -1294,21 +1414,27 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Widget _buildLoginCard() {
+    final light = context.isLight;
     return ClipRRect(
       borderRadius: BorderRadius.circular(20),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
         child: Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF0A1025).withAlpha(230),
+        // Light: an opaque white card with a thin edge and a soft shadow.
+        color: context.tone(const Color(0xFF0A1025).withAlpha(230), LightTone.card),
         borderRadius: BorderRadius.circular(20.0),
-        border: Border.all(color: const Color(0xFF00F3FF).withAlpha(35), width: 1),
+        border: Border.all(
+            color: context.tone(const Color(0xFF00F3FF).withAlpha(35), LightTone.line),
+            width: 1),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withAlpha(100),
+            color: context.tone(
+                Colors.black.withAlpha(100), LightTone.ink.withValues(alpha: 0.07)),
             blurRadius: 40,
             offset: const Offset(0, 20),
           ),
+          if (!light)
           BoxShadow(
             color: const Color(0xFF00F3FF).withAlpha(30),
             blurRadius: 80,
@@ -1326,7 +1452,8 @@ class _LoginScreenState extends State<LoginScreen>
               gradient: LinearGradient(
                 colors: [
                   Colors.transparent,
-                  const Color(0xFF00F3FF).withAlpha(120),
+                  context.tone(const Color(0xFF00F3FF).withAlpha(120),
+                      LightTone.teal.withValues(alpha: 0.35)),
                   Colors.transparent,
                 ],
               ),
@@ -1341,7 +1468,8 @@ class _LoginScreenState extends State<LoginScreen>
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
             decoration: BoxDecoration(
               border: Border(
-                bottom: BorderSide(color: Colors.white.withAlpha(12)),
+                bottom: BorderSide(
+                    color: context.tone(Colors.white.withAlpha(12), LightTone.line)),
               ),
             ),
             child: Row(
@@ -1350,7 +1478,7 @@ class _LoginScreenState extends State<LoginScreen>
                   width: 3,
                   height: 18,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF00F3FF),
+                    color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                     borderRadius: BorderRadius.circular(2.0),
                   ),
                 ),
@@ -1360,7 +1488,7 @@ class _LoginScreenState extends State<LoginScreen>
                   style: GoogleFonts.spaceGrotesk(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
-                    color: Colors.white,
+                    color: context.tone(Colors.white, LightTone.ink),
                   ),
                 ),
                 const Spacer(),
@@ -1370,16 +1498,18 @@ class _LoginScreenState extends State<LoginScreen>
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: AppTheme.primary.withAlpha(25),
+                    color: context.tone(AppTheme.primary.withAlpha(25), LightTone.tealSoft),
                     borderRadius: BorderRadius.circular(6.0),
-                    border: Border.all(color: AppTheme.primary.withAlpha(60)),
+                    border: Border.all(
+                        color: context.tone(AppTheme.primary.withAlpha(60),
+                            LightTone.teal.withValues(alpha: 0.35))),
                   ),
                   child: Text(
                     'SECURE',
                     style: GoogleFonts.spaceGrotesk(
                       fontSize: 9,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.primary,
+                      color: context.tone(AppTheme.primary, LightTone.teal),
                       letterSpacing: 1.2,
                     ),
                   ),
@@ -1462,7 +1592,7 @@ class _LoginScreenState extends State<LoginScreen>
                     obscureText: _obscurePassword,
                     autofillHints: const [AutofillHints.password],
                     style: GoogleFonts.spaceGrotesk(
-                      color: const Color(0xFFdfe2f0),
+                      color: context.tone(const Color(0xFFdfe2f0), LightTone.ink),
                       fontSize: 14,
                     ),
                     decoration: _inputDecoration(
@@ -1475,7 +1605,7 @@ class _LoginScreenState extends State<LoginScreen>
                           _obscurePassword
                               ? Icons.visibility_off_outlined
                               : Icons.visibility_outlined,
-                          color: const Color(0xFF6B7490),
+                          color: context.tone(const Color(0xFF6B7490), LightTone.faint),
                           size: 20,
                         ),
                         onPressed: () => setState(
@@ -1504,7 +1634,7 @@ class _LoginScreenState extends State<LoginScreen>
                         child: Text(
                           'Forgot Password?',
                           style: GoogleFonts.spaceGrotesk(
-                            color: const Color(0xFF00F3FF),
+                            color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1521,15 +1651,17 @@ class _LoginScreenState extends State<LoginScreen>
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: AppTheme.error.withAlpha(25),
+                        color: context.tone(AppTheme.error.withAlpha(25), LightTone.redSoft),
                         borderRadius: BorderRadius.circular(10.0),
-                        border: Border.all(color: AppTheme.error.withAlpha(70)),
+                        border: Border.all(
+                            color: context.tone(AppTheme.error.withAlpha(70),
+                                LightTone.red.withValues(alpha: 0.35))),
                       ),
                       child: Row(
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.error_outline_rounded,
-                            color: AppTheme.error,
+                            color: context.tone(AppTheme.error, LightTone.red),
                             size: 16,
                           ),
                           const SizedBox(width: 8),
@@ -1537,7 +1669,7 @@ class _LoginScreenState extends State<LoginScreen>
                             child: Text(
                               _errorMessage!,
                               style: GoogleFonts.spaceGrotesk(
-                                color: AppTheme.error,
+                                color: context.tone(AppTheme.error, LightTone.red),
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
                               ),
@@ -1555,7 +1687,12 @@ class _LoginScreenState extends State<LoginScreen>
                     height: 52,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        gradient: _isLoading
+                        // Light: solid teal under the white words (5.9:1).
+                        // White on the web's cyan end would be 1.4:1.
+                        color: light ? LightTone.teal : null,
+                        gradient: light
+                            ? null
+                            : _isLoading
                             ? const LinearGradient(
                                 colors: [Color(0xFF00F3FF), Color(0xFF7000FF)],
                                 begin: Alignment.centerLeft,
@@ -1569,7 +1706,8 @@ class _LoginScreenState extends State<LoginScreen>
                         borderRadius: BorderRadius.circular(12),
                         boxShadow: [
                           BoxShadow(
-                            color: const Color(0xFF00F3FF).withAlpha(60),
+                            color: context.tone(const Color(0xFF00F3FF).withAlpha(60),
+                                LightTone.teal.withValues(alpha: 0.12)),
                             blurRadius: 20,
                             offset: const Offset(0, 8),
                           ),
@@ -1625,16 +1763,20 @@ class _LoginScreenState extends State<LoginScreen>
                     const SizedBox(height: 12),
                     DecoratedBox(
                       decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF00F3FF), Color(0xFF7000FF)],
-                        ),
+                        // Light: a plain teal edge round a white button.
+                        color: light ? LightTone.teal : null,
+                        gradient: light
+                            ? null
+                            : const LinearGradient(
+                                colors: [Color(0xFF00F3FF), Color(0xFF7000FF)],
+                              ),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(1.5),
                         child: DecoratedBox(
                           decoration: BoxDecoration(
-                            color: const Color(0xFF050811),
+                            color: context.tone(const Color(0xFF050811), LightTone.card),
                             borderRadius: BorderRadius.circular(10.5),
                           ),
                           child: SizedBox(
@@ -1645,14 +1787,18 @@ class _LoginScreenState extends State<LoginScreen>
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  const Icon(Icons.fingerprint_rounded, size: 22, color: Color(0xFF00F3FF)),
+                                  Icon(Icons.fingerprint_rounded,
+                                      size: 22,
+                                      color: context.tone(
+                                          const Color(0xFF00F3FF), LightTone.teal)),
                                   const SizedBox(width: 8),
                                   Text(
                                     'Sign In with Fingerprint',
                                     style: GoogleFonts.spaceGrotesk(
                                       fontSize: 15,
                                       fontWeight: FontWeight.bold,
-                                      color: const Color(0xFF00F3FF),
+                                      color: context.tone(
+                                          const Color(0xFF00F3FF), LightTone.teal),
                                     ),
                                   ),
                                 ],
@@ -1669,7 +1815,9 @@ class _LoginScreenState extends State<LoginScreen>
                     const SizedBox(height: 12),
                     DecoratedBox(
                       decoration: BoxDecoration(
-                        border: Border.all(color: Colors.white.withAlpha(36)),
+                        border: Border.all(
+                            color: context.tone(
+                                Colors.white.withAlpha(36), LightTone.line)),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: SizedBox(
@@ -1680,15 +1828,16 @@ class _LoginScreenState extends State<LoginScreen>
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              const Icon(Icons.dialpad_rounded,
-                                  size: 20, color: Colors.white70),
+                              Icon(Icons.dialpad_rounded,
+                                  size: 20,
+                                  color: context.tone(Colors.white70, LightTone.inkSoft)),
                               const SizedBox(width: 8),
                               Text(
                                 'Unlock with PIN',
                                 style: GoogleFonts.spaceGrotesk(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w600,
-                                  color: Colors.white70,
+                                  color: context.tone(Colors.white70, LightTone.inkSoft),
                                 ),
                               ),
                             ],
@@ -1717,7 +1866,7 @@ class _LoginScreenState extends State<LoginScreen>
         Text(
           _isSignUp ? 'Already have a profile? ' : 'New engineer? ',
           style: GoogleFonts.spaceGrotesk(
-            color: Colors.white.withAlpha(140),
+            color: context.tone(Colors.white.withAlpha(140), LightTone.inkSoft),
             fontSize: 13,
           ),
         ),
@@ -1726,7 +1875,7 @@ class _LoginScreenState extends State<LoginScreen>
           child: Text(
             _isSignUp ? 'Sign In' : 'Create Profile',
             style: GoogleFonts.spaceGrotesk(
-              color: const Color(0xFF00F3FF),
+              color: context.tone(const Color(0xFF00F3FF), LightTone.teal),
               fontSize: 13,
               fontWeight: FontWeight.w700,
             ),
@@ -1738,23 +1887,24 @@ class _LoginScreenState extends State<LoginScreen>
 
   // ── Footer ────────────────────────────────────────────────────────────
   Widget _buildFooter() {
+    final rule = context.tone(Colors.white.withAlpha(25), LightTone.line);
     return Column(
       children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Container(width: 40, height: 1, color: Colors.white.withAlpha(25)),
+            Container(width: 40, height: 1, color: rule),
             const SizedBox(width: 12),
             Text(
               'NATRAX · Pithampur, Madhya Pradesh',
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 10,
-                color: Colors.white.withAlpha(60),
+                color: context.tone(Colors.white.withAlpha(60), LightTone.faint),
                 letterSpacing: 0.5,
               ),
             ),
             const SizedBox(width: 12),
-            Container(width: 40, height: 1, color: Colors.white.withAlpha(25)),
+            Container(width: 40, height: 1, color: rule),
           ],
         ),
         const SizedBox(height: 6),
@@ -1762,7 +1912,7 @@ class _LoginScreenState extends State<LoginScreen>
           'Asia\'s Largest Automotive Proving Ground',
           style: GoogleFonts.spaceGrotesk(
             fontSize: 10,
-            color: Colors.white.withAlpha(40),
+            color: context.tone(Colors.white.withAlpha(40), LightTone.faint),
             letterSpacing: 0.3,
           ),
           textAlign: TextAlign.center,
@@ -1774,10 +1924,11 @@ class _LoginScreenState extends State<LoginScreen>
             'Privacy Policy',
             style: GoogleFonts.spaceGrotesk(
               fontSize: 11,
-              color: AppTheme.primary.withAlpha(180),
+              color: context.tone(AppTheme.primary.withAlpha(180), LightTone.teal),
               fontWeight: FontWeight.w500,
               decoration: TextDecoration.underline,
-              decorationColor: AppTheme.primary.withAlpha(120),
+              decorationColor: context.tone(AppTheme.primary.withAlpha(120),
+                  LightTone.teal.withValues(alpha: 0.6)),
             ),
           ),
         ),
@@ -1790,7 +1941,7 @@ class _LoginScreenState extends State<LoginScreen>
     return Text(
       label,
       style: GoogleFonts.spaceGrotesk(
-        color: Colors.white.withAlpha(160),
+        color: context.tone(Colors.white.withAlpha(160), LightTone.inkSoft),
         fontSize: 12,
         fontWeight: FontWeight.w600,
         letterSpacing: 0.3,
@@ -1803,35 +1954,40 @@ class _LoginScreenState extends State<LoginScreen>
     required IconData icon,
     Widget? suffix,
   }) {
+    // Light: white boxes with the grey edge of adminLightTheme's inputs.
+    final edge = context.tone(Colors.white.withAlpha(20), LightTone.lineStrong);
+    final error = context.tone(AppTheme.error, LightTone.red);
     return InputDecoration(
       hintText: hint,
       hintStyle: GoogleFonts.spaceGrotesk(
-        color: const Color(0xFF6B7490),
+        color: context.tone(const Color(0xFF6B7490), LightTone.faint),
         fontSize: 13,
       ),
-      prefixIcon: Icon(icon, color: const Color(0xFF6B7490), size: 20),
+      prefixIcon: Icon(icon,
+          color: context.tone(const Color(0xFF6B7490), LightTone.faint), size: 20),
       suffixIcon: suffix,
       filled: true,
-      fillColor: Colors.white.withAlpha(10),
+      fillColor: context.tone(Colors.white.withAlpha(10), LightTone.card),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: Colors.white.withAlpha(20)),
+        borderSide: BorderSide(color: edge),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: Colors.white.withAlpha(20)),
+        borderSide: BorderSide(color: edge),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFF00F3FF), width: 1.5),
+        borderSide: BorderSide(
+            color: context.tone(const Color(0xFF00F3FF), LightTone.teal), width: 1.5),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppTheme.error),
+        borderSide: BorderSide(color: error),
       ),
       focusedErrorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppTheme.error, width: 1.5),
+        borderSide: BorderSide(color: error, width: 1.5),
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     );
@@ -1851,7 +2007,8 @@ class _LoginScreenState extends State<LoginScreen>
       keyboardType: keyboardType,
       textCapitalization: textCapitalization,
       autofillHints: autofillHints,
-      style: GoogleFonts.spaceGrotesk(color: const Color(0xFFdfe2f0), fontSize: 14),
+      style: GoogleFonts.spaceGrotesk(
+          color: context.tone(const Color(0xFFdfe2f0), LightTone.ink), fontSize: 14),
       decoration: _inputDecoration(hint: hint, icon: icon),
       validator: validator,
     );

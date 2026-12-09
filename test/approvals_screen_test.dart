@@ -1,17 +1,22 @@
 import 'dart:async';
 
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import 'package:tracklog/presentation/approvals_screen/approval_card.dart';
 import 'package:tracklog/presentation/approvals_screen/approvals_backend.dart';
 import 'package:tracklog/presentation/approvals_screen/approvals_screen.dart';
+import 'package:tracklog/presentation/approvals_screen/approvals_style.dart';
 import 'package:tracklog/presentation/approvals_screen/field_account_guard.dart';
 import 'package:tracklog/services/field_submission.dart';
 import 'package:tracklog/services/field_submission_service.dart' show ApprovalContext, FieldUser;
 import 'package:tracklog/services/muster_service.dart';
+import 'package:tracklog/theme/app_theme.dart';
 
 /// Approvals (9 Dec 2026): the owner's side of the field apps, with prices.
 /// Laid out at phone and desktop sizes; the money shown is FieldMergePlan's.
@@ -114,7 +119,12 @@ class FakeApprovals implements ApprovalsBackend {
   }
 
   @override
-  Future<List<FieldUser>> fieldUsers() async => users;
+  Future<List<FieldUser>> fieldUsers() async {
+    if (usersError != null) throw usersError!;
+    return users;
+  }
+
+  Object? usersError;
   @override
   Future<void> decideFieldUser(String id, {required bool approve}) async {
     decisions.add((id, approve));
@@ -147,13 +157,13 @@ Future<void> _settle(WidgetTester t, [int frames = 8]) async {
   }
 }
 
-Future<void> _pump(WidgetTester t, ApprovalsBackend b, Size size) async {
+Future<void> _pump(WidgetTester t, ApprovalsBackend b, Size size, {ThemeData? theme}) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.resetPhysicalSize);
   addTearDown(t.view.resetDevicePixelRatio);
   await t.pumpWidget(MaterialApp(
-    theme: ThemeData.dark(useMaterial3: true),
+    theme: theme ?? ThemeData.dark(useMaterial3: true),
     home: ApprovalsScreen(backend: b, clock: () => _now),
   ));
   await _settle(t);
@@ -221,7 +231,9 @@ void main() {
           _sub(id: 'old', day: DateTime(2026, 12, 5)).copyWith(status: FieldStatus.approved),
         ];
       await _pump(t, b, size);
-      expect(find.text('Waiting (1)'), findsOneWidget);
+      // One entry and Mohan Lal's phone asking for access: both wait for the owner.
+      expect(find.text('Waiting (2)'), findsOneWidget);
+      expect(find.text('Technicians (1)'), findsOneWidget);
       expect(find.text('Head count 2'), findsOneWidget);
       expect(find.text('Ravi Kumar'), findsOneWidget);
       expect(find.text('09:00 – 17:00'), findsOneWidget);
@@ -250,7 +262,7 @@ void main() {
       await _settle(t);
       expect(find.byKey(const Key('decided-c-old')), findsOneWidget);
       await _scrollThrough(t);
-      await t.tap(find.byKey(const Key('tab-technicians')));
+      await _tap(t, find.byKey(const Key('tab-technicians')));
       await _settle(t);
       expect(await _reveal(t, find.text('Mohan Lal')), findsOneWidget);
       await _scrollThrough(t);
@@ -271,10 +283,122 @@ void main() {
       expect(a.plan.muster.map((m) => m['kind']), ['manpower']);
       expect(a.plan.lines.firstWhere((l) => l.key == 'workshop').leftOut, isTrue);
       expect(find.textContaining('Approved 9 Dec. Saved: 2 muster days'), findsOneWidget);
-      expect(find.text('Waiting (0)'), findsOneWidget);
-      expect(find.byKey(const Key('waiting-empty')), findsOneWidget);
+      // The entry is gone; Mohan Lal's phone still asks, so it is not "nothing waiting".
+      expect(find.text('Waiting (1)'), findsOneWidget);
+      expect(find.byKey(const Key('waiting-empty')), findsNothing);
+      expect(find.byType(ApprovalCard), findsNothing);
+      expect(find.byKey(const Key('ask-u-mohan')), findsOneWidget);
     });
   }
+
+  // 9 Dec 2026: a phone signed in by name sat only on the Technicians tab,
+  // with Waiting (0) saying nothing was waiting. Now it is on top of Waiting.
+  for (final size in const [Size(360, 780), Size(390, 844), Size(1280, 900)]) {
+    final label = '${size.width.toInt()}×${size.height.toInt()}';
+
+    testWidgets('a phone asking for access is on top of Waiting, counted, approved by id ($label)', (t) async {
+      final b = FakeApprovals()
+        ..users = [
+          // As in the database: a name-only sign-in, no email, no phone.
+          FieldUser(id: 'u-dhrupad', userId: 'auth-d', displayName: 'Dhrupad', requestedAt: DateTime(2026, 12, 9, 9)),
+          FieldUser(id: 'u-ravi', email: 'ravi@example.com', displayName: 'Ravi Kumar', status: 'approved'),
+        ];
+      await _pump(t, b, size);
+      expect(find.text('Waiting (2)'), findsOneWidget);
+      expect(find.text('Technicians (1)'), findsOneWidget);
+      expect(find.text('PHONES ASKING TO JOIN (1)'), findsOneWidget);
+      expect(find.text('ENTRIES (1)'), findsOneWidget);
+      expect(find.byKey(const Key('waiting-empty')), findsNothing);
+
+      Finder inCard(Finder f) => find.descendant(of: find.byKey(const Key('ask-u-dhrupad')), matching: f);
+      expect(inCard(find.text('Dhrupad')), findsOneWidget);
+      expect(inCard(find.text('asked on 9 Dec 2026')), findsOneWidget);
+      expect(inCard(find.textContaining('@')), findsNothing);
+      expect(inCard(find.textContaining('₹')), findsNothing);
+      // Above the entry.
+      expect(t.getTopLeft(find.byKey(const Key('ask-u-dhrupad'))).dy,
+          lessThan(t.getTopLeft(find.byType(ApprovalCard)).dy));
+
+      await _tap(t, inCard(find.byKey(const Key('ask-approve-u-dhrupad'))));
+      expect(b.decisions, [('u-dhrupad', true)]);
+      expect(find.text('Dhrupad can now send entries from the field app.'), findsOneWidget);
+      expect(find.byKey(const Key('ask-u-dhrupad')), findsNothing);
+      expect(find.text('Waiting (1)'), findsOneWidget);
+      expect(find.text('Technicians'), findsOneWidget);
+      expect(find.byType(ApprovalCard), findsOneWidget, reason: 'the entry still waits');
+      expect(b.approvals, isEmpty, reason: 'approving a phone approves no entry');
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('only a phone waiting: not "nothing waiting"; Block, then it is', (t) async {
+    final b = FakeApprovals()
+      ..waitingList = []
+      ..users = [FieldUser(id: 'u-x', displayName: 'Dhrupad', phone: '98765 43210', requestedAt: DateTime(2026, 12, 9))];
+    await _pump(t, b, const Size(390, 844));
+    expect(find.text('Waiting (1)'), findsOneWidget);
+    expect(find.byKey(const Key('waiting-empty')), findsNothing);
+    expect(find.text('ENTRIES (0)'), findsNothing);
+    expect(find.text('98765 43210 · asked on 9 Dec 2026'), findsOneWidget);
+    await _tap(t, find.byKey(const Key('ask-block-u-x')));
+    expect(b.decisions, [('u-x', false)]);
+    expect(find.text('Dhrupad is blocked from the field app.'), findsOneWidget);
+    expect(find.text('Waiting (0)'), findsOneWidget);
+    expect(find.byKey(const Key('waiting-empty')), findsOneWidget);
+  });
+
+  testWidgets('nothing at all waiting: says so', (t) async {
+    final b = FakeApprovals()
+      ..waitingList = []
+      ..users = [FieldUser(id: 'u-ravi', displayName: 'Ravi Kumar', status: 'approved')];
+    await _pump(t, b, const Size(390, 844));
+    expect(find.text('Waiting (0)'), findsOneWidget);
+    expect(find.text('Technicians'), findsOneWidget);
+    expect(find.byKey(const Key('waiting-empty')), findsOneWidget);
+  });
+
+  testWidgets('requests not readable: said, and never "nothing waiting"', (t) async {
+    final b = FakeApprovals()
+      ..waitingList = []
+      ..usersError = Exception('SocketException: Failed host lookup');
+    await _pump(t, b, const Size(390, 844));
+    expect(find.byKey(const Key('asking-error')), findsOneWidget);
+    expect(find.textContaining("Couldn't check for phones asking to join."), findsOneWidget);
+    expect(find.byKey(const Key('waiting-empty')), findsNothing);
+  });
+
+  testWidgets('approved on the Technicians tab: the Waiting count follows', (t) async {
+    final b = FakeApprovals();
+    await _pump(t, b, const Size(1280, 900));
+    expect(find.text('Waiting (2)'), findsOneWidget);
+    await t.tap(find.byKey(const Key('tab-technicians')));
+    await _settle(t);
+    await _tap(t, find.byKey(const Key('approve-u-mohan')));
+    expect(b.decisions, [('u-mohan', true)]);
+    expect(find.text('Waiting (1)'), findsOneWidget);
+    expect(find.text('Technicians'), findsOneWidget);
+  });
+
+  // TrackLog Admin is light (9 Dec 2026); the website stays dark.
+  testWidgets('light theme at 390×844: fits, no cyan text, every colour readable', (t) async {
+    final b = FakeApprovals()
+      ..users = [
+        FieldUser(id: 'u-dhrupad', displayName: 'Dhrupad', requestedAt: DateTime(2026, 12, 9)),
+      ]
+      ..decidedList = [
+        _sub(id: 'old', day: DateTime(2026, 12, 5)).copyWith(status: FieldStatus.approved),
+      ];
+    await _pump(t, b, const Size(390, 844), theme: AppTheme.lightTheme);
+    final c = ApColors.light;
+    expect(t.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor, c.bg);
+    for (final tab in ['tab-waiting', 'tab-decided', 'tab-technicians']) {
+      await _tap(t, find.byKey(Key(tab)));
+      await _settle(t);
+      await _scrollThrough(t);
+      expect(t.takeException(), isNull, reason: 'no overflow on $tab');
+      _expectReadable(t, on: c.surface, tab: tab);
+    }
+  });
 
   testWidgets('not approved needs a reason, which is passed on', (t) async {
     final b = FakeApprovals();
@@ -336,7 +460,7 @@ void main() {
   testWidgets('technicians: approve, block, add and hide names', (t) async {
     final b = FakeApprovals();
     await _pump(t, b, const Size(412, 915));
-    await t.tap(find.byKey(const Key('tab-technicians')));
+    await _tap(t, find.byKey(const Key('tab-technicians')));
     await _settle(t);
     await _tap(t, find.byKey(const Key('approve-u-mohan')));
     expect(b.decisions, [('u-mohan', true)]);
@@ -496,4 +620,41 @@ void main() {
     expect(mergedSummary({'muster_rows': 1, 'service_lines': 2, 'people': 1, 'new_names': 1}),
         '1 muster day · 2 service lines · 1 person on the attendance list · 1 new name');
   });
+}
+
+double _ratio(Color a, Color b) {
+  final x = a.computeLuminance(), y = b.computeLuminance();
+  return (max(x, y) + 0.05) / (min(x, y) + 0.05);
+}
+
+/// Every text colour on screen reaches 4.5:1 on white and on the page
+/// colour, and none is the bright cyan; icons reach 3:1 (the bar for
+/// graphics). Text on a filled button or in a snackbar sits on its own dark
+/// fill, so it is left out.
+void _expectReadable(WidgetTester t, {required Color on, required String tab}) {
+  final page = ApColors.light.bg;
+  final onFill = <Element>{
+    for (final type in [FilledButton, SnackBar])
+      ...find.descendant(of: find.byType(type), matching: find.byType(RichText)).evaluate(),
+  };
+  final icons = find.descendant(of: find.byType(Icon), matching: find.byType(RichText)).evaluate().toSet();
+  var checked = 0;
+  for (final e in find.byType(RichText).evaluate()) {
+    if (onFill.contains(e)) continue;
+    final need = icons.contains(e) ? 3.0 : 4.5;
+    final rt = e.widget as RichText;
+    rt.text.visitChildren((span) {
+      final c = span.style?.color;
+      if (c == null) return true;
+      final text = span.toPlainText();
+      expect(c, isNot(AppTheme.primary), reason: '"$text" on $tab is the bright cyan');
+      for (final bg in [on, page]) {
+        expect(_ratio(Color.alphaBlend(c, bg), bg), greaterThanOrEqualTo(need),
+            reason: '"$text" on $tab: ${_ratio(Color.alphaBlend(c, bg), bg).toStringAsFixed(2)}:1');
+      }
+      checked++;
+      return true;
+    });
+  }
+  expect(checked, greaterThan(3), reason: 'texts checked on $tab');
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthException, AuthRetryableFetchException;
 import 'package:tracklog/presentation/field_app/field_app.dart';
@@ -282,6 +283,10 @@ Future<void> _scrollThrough(WidgetTester t, String listKey) async {
 String _desc(Size size, FieldLang lang) => '${size.width.toInt()}×${size.height.toInt()} ${lang.name}';
 
 void main() {
+  // The theme is the web's (Space Grotesk via google_fonts): no font
+  // downloads in tests, as the other screen tests do.
+  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+
   for (final size in _sizes) {
     for (final lang in FieldLang.values) {
       final s = FieldStrings(lang);
@@ -293,6 +298,9 @@ void main() {
           ..accountName = null;
         await _pump(t, b, size, lang);
         expect(find.text(s.appTitle), findsWidgets);
+        // Goodyear SightLine, large, with the web's brand line under it.
+        expect(find.byKey(const Key('signin-logo')), findsOneWidget);
+        expect(find.text(s.poweredBy), findsOneWidget);
         expect(find.text(s.signInIntro), findsOneWidget);
         expect(find.text(s.yourName), findsOneWidget);
         expect(find.byKey(const Key('lang-en')), findsOneWidget);
@@ -317,6 +325,7 @@ void main() {
         // Straight to the waiting page: no second form to fill.
         expect(find.byKey(const Key('access-waiting')), findsOneWidget);
         expect(find.text(s.waitingTitle), findsOneWidget);
+        expect(find.byKey(const Key('appbar-brand')), findsOneWidget);
 
         await _tap(t, 'access-refresh');
         expect(find.text(s.stillWaiting), findsOneWidget);
@@ -325,6 +334,7 @@ void main() {
         await _tap(t, 'access-refresh');
         await _settle(t);
         expect(find.byKey(const Key('head-count')), findsOneWidget);
+        expect(find.byKey(const Key('appbar-brand')), findsOneWidget);
 
         // The name typed at sign-in goes with each entry ("From …").
         await _tap(t, 'person-Suresh Patel');

@@ -92,8 +92,17 @@ class FieldSubmissionService {
   SupabaseClient get _db => Supabase.instance.client;
   static const _outboxKey = 'tracklog_field_outbox_v1';
 
-  /// Entries waiting for approval, for the badge on the Approvals tab.
+  /// What waits for the owner, for the badge on the Approvals tab: entries
+  /// waiting for approval plus phones asking for access. Both are on the
+  /// Waiting tab, so both count.
   final ValueNotifier<int> pendingCount = ValueNotifier(0);
+
+  /// The two halves of [pendingCount], each as last read. A read that fails
+  /// leaves its half as it was.
+  int _entriesWaiting = 0;
+  int _phonesAsking = 0;
+
+  void _publishPending() => pendingCount.value = _entriesWaiting + _phonesAsking;
 
   /// Entries still on this phone, not yet in the database.
   final ValueNotifier<int> outboxCount = ValueNotifier(0);
@@ -462,14 +471,28 @@ class FieldSubmissionService {
 
   // ── Owner side ──────────────────────────────────────────────────────────
 
+  /// Entries waiting plus phones asking for access (status 'requested').
   Future<int> refreshPendingCount() async {
-    try {
-      final rows = await _db.from('field_submissions').select('id').eq('status', 'pending');
-      pendingCount.value = (rows as List).length;
-    } catch (_) {
-      // The table may not exist yet (migration not applied): no badge.
-    }
+    // Each read on its own, so one failing does not hide the other.
+    final (entries, asking) = await (
+      _countRows(() => _db.from('field_submissions').select('id').eq('status', 'pending')),
+      _countRows(() => _db.from('field_users').select('id').eq('status', 'requested')),
+    ).wait;
+    if (entries != null) _entriesWaiting = entries;
+    if (asking != null) _phonesAsking = asking;
+    // Both failed (no connection, tables not there yet): the badge stays as it was.
+    if (entries != null || asking != null) _publishPending();
     return pendingCount.value;
+  }
+
+  /// How many rows [read] gives back, or null when it fails: the table may
+  /// not exist yet (migration not applied), or there is no connection.
+  static Future<int?> _countRows(Future<List<dynamic>> Function() read) async {
+    try {
+      return (await read()).length;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Entries waiting, oldest day first; or the last [days] of decided ones.
@@ -489,7 +512,10 @@ class FieldSubmissionService {
             .order('entry_date')
             .order('submitted_at');
     final list = [for (final r in (rows as List)) FieldSubmission.fromJson(r.cast<String, dynamic>())];
-    if (!decided) pendingCount.value = list.length;
+    if (!decided) {
+      _entriesWaiting = list.length;
+      _publishPending();
+    }
     return list;
   }
 
@@ -578,7 +604,10 @@ class FieldSubmissionService {
   /// Every access request, newest first.
   Future<List<FieldUser>> fieldUsers() async {
     final rows = await _db.from('field_users').select().order('requested_at', ascending: false);
-    return [for (final r in (rows as List)) FieldUser.fromJson(r.cast<String, dynamic>())];
+    final list = [for (final r in (rows as List)) FieldUser.fromJson(r.cast<String, dynamic>())];
+    _phonesAsking = list.where((u) => u.status == 'requested').length;
+    _publishPending();
+    return list;
   }
 
   /// Approves or blocks the request with row id [id]. By id, not email: a
@@ -593,6 +622,7 @@ class FieldSubmissionService {
         })
         .eq('id', id)
         .select('id');
+    await refreshPendingCount(); // the badge counts requests too
     // No row back: it was removed meanwhile, or the update was not allowed.
     // Saying "approved" then would be wrong.
     if ((rows as List).isEmpty) {

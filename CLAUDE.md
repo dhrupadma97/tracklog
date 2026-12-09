@@ -28,7 +28,41 @@
 - Daily Log = `SessionHistoryScreen`, router branch 14 (`/daily-log-screen`).
   Branch 1 is still named `AppRoutes.sessionHistory` but renders `TracksScreen`;
   do not confuse the two.
-- Mobile shows all tabs
+- The bottom bar under 900 px (9 Dec 2026, the owner: "admin apk is very
+  cluttered ... I dont want all options"):
+  - **TrackLog Admin app (Android):** Projects, Approvals (writers only,
+    amber count), Muster, Settings, and nothing else: no More
+    (`_appBarBranches`). Other screens are reached only from the Projects
+    page (a card opens the Analyser, the PO tile and fold open the PO
+    Tracker). The old live session screen is no longer on the app's menu.
+  - **Website in a narrow window:** Projects, Approvals, Muster, Analyser and
+    More (`_webBarBranches`). More lists every other tab in
+    `app_navigation.dart`'s `_tabs`, in order, with the same role rules.
+  - Both open on Projects (splash and login). Goodyear SightLine is in the
+    Projects header and the website's More sheet. `AppNavigation(web:)` and
+    `loadRole` are test seams (`kIsWeb` is always false in a test).
+- **The Admin app is light; the website stays dark** (9 Dec 2026, "make it
+  light the admin app"). main.dart: `themeMode: kIsWeb ? dark : light`, with
+  `adminLightTheme()` (lib/theme/admin_tone.dart, built on
+  `AppTheme.lightTheme` with primary teal 006A72; `AppTheme.lightTheme`
+  itself is unchanged because TrackLog Field builds on it).
+  - A screen asks `context.isLight` and uses `context.tone(dark, light)` /
+    `LightTone`. The dark value must be the exact old one, so the web is
+    unchanged; this was checked pixel for pixel on Projects, the narrow bar,
+    Settings, login and splash.
+  - On light, text is ≥4.5:1, the web cyan 00F3FF is a fill only (accent text
+    is `LightTone.teal`), `readableOnLight()` darkens a programme's colour,
+    and the logo is the black `LightTone.logo`.
+  - Light so far: Projects + dashboard_panels, the bar and frame
+    (app_scaffold.dart), Settings, login, splash, and Muster and Approvals
+    (their own palettes, by brightness). Every other page is still drawn
+    dark, so `AppScaffold._lightPages` gives it the dark theme and wallpaper
+    in the app (the Analyser, the PO Tracker). Add a page there once it reads
+    well on light.
+  - Still dark on light: the PIN pad (pin_pad.dart), the invoice
+    scan-and-upload sheet, and the Projects page's dialogs (status, new
+    project, spend detail). They draw their own dark panels, so they are
+    readable.
 - `ProjectManager` is the single source of truth for active project across all screens
 - Workshop rental hardcoded: ₹5,000/operational day (matches VBA macro).
   Recorded in two places on purpose: as a WORKSHOP service line in Manual Entry
@@ -157,6 +191,26 @@ and drawn by `dashboard_panels.dart`:
   tests must not `pumpAndSettle` while a `PulseDot` is pulsing — it never
   settles. Headless screenshots catch counters mid-count at random; that is
   the capture, not the app.
+- **On a phone** (9 Dec 2026; page narrower than `_kPhoneWidth` = 600 px,
+  which a window of 900 px or more never gives): the header scrolls with the
+  page (brand, then LIVE count and POWERED BY Goodyear SightLine), the
+  headline tiles go two to a row, the rail tabs wrap, the rail shows one card
+  that a swipe settles on (`_CardSnapPhysics`, no arrows), and the timeline
+  puts each name above its own full-width row below 480 px of panel
+  (`ProgrammeTimelinePanel._stackBelow`), an end date that does not fit after
+  its line going beside the name. Layout only: no figure moved. The desktop
+  page was compared pixel for pixel before and after at 680–1700 px: no
+  difference. The page's reads go through `ProjectsPageReads`, so
+  `test/projects_phone_layout_test.dart` lays the real page out with sample
+  rows; `test/phone_menu_test.dart` covers the bar and More.
+  - **In the light Admin app, the phone page is folded.** The timeline, the
+    NATRAX PO budget and the Next PO are each a `FoldPanel`: one tappable
+    line with the main figure in words, worded as the tiles word it, which
+    opens in place. Examples: "2 active · 2 upcoming · 1 closed", "₹50.8L
+    free to book", "₹55.0L by ~4 May 2027". Inside the folds are the panels'
+    `bare:` forms plus `NextPoPanel`.
+  - The website, at any width, keeps the full panels.
+  - Tests: `test/app_frame_light_test.dart` covers the frame.
 Performance: the page's reads run in parallel (and `SpendBreakdownService.load`'s
 muster reads), the background is static (it was three blurred circles redrawn
 every frame), cards have no BackdropFilter, and rail scrolling rebuilds only the

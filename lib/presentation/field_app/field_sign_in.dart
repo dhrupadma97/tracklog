@@ -70,8 +70,18 @@ class _FieldSignInScreenState extends State<FieldSignInScreen> {
               child: Form(
                 key: _form,
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  const Icon(Icons.badge_outlined, size: 64, color: FieldColors.teal),
+                  // Goodyear SightLine, large, with the web's brand line.
+                  const FieldLogo(key: Key('signin-logo'), height: 40),
                   const SizedBox(height: 10),
+                  Text(s.poweredBy,
+                      key: const Key('signin-powered-by'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.6,
+                          color: FieldColors.inkSoft)),
+                  const SizedBox(height: 22),
                   Text(s.appTitle,
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800)),

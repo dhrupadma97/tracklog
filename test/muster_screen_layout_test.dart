@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:tracklog/core/app_export.dart';
@@ -6,6 +8,7 @@ import 'package:tracklog/presentation/muster_screen/muster_fill.dart';
 import 'package:tracklog/presentation/muster_screen/muster_fill_dialog.dart';
 import 'package:tracklog/presentation/muster_screen/muster_month.dart';
 import 'package:tracklog/presentation/muster_screen/muster_month_strip.dart';
+import 'package:tracklog/presentation/muster_screen/muster_palette.dart';
 import 'package:tracklog/services/day_note_service.dart';
 import 'package:tracklog/services/muster_service.dart';
 
@@ -330,4 +333,106 @@ void main() {
     expect(find.text('Fill from sessions'), findsNothing);
     expect(result(), isNull);
   });
+
+  // TrackLog Admin is light (9 Dec 2026); the website stays dark. A phone is
+  // 390 wide and the screen pads 20 a side.
+  testWidgets('light theme at 390×844: strip, calendar and fill dialog fit and read', (tester) async {
+    await setSize(tester, const Size(390, 844));
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.lightTheme,
+      home: Builder(
+        builder: (ctx) => Scaffold(
+          backgroundColor: MusterColours.of(ctx).field,
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              MusterMonthStrip(
+                month: MonthFigures.of(december(), '2026-12'),
+                monthLabel: 'December 2026',
+                nextPo: '8242399275',
+                nextPosition: const ManpowerPosition(
+                  poNumber: '8242399275',
+                  daysContracted: 60,
+                  ratePerDay: 1800,
+                  manDaysOpening: 0,
+                  manDaysMustered: 52,
+                  manDaysInvoiced: 30,
+                ),
+                onOpenPoTracker: () {},
+                toCheck: 3,
+                onFill: () {},
+              ),
+              MusterMonthSection(
+                monthKey: '2026-12',
+                entries: december(),
+                expanded: true,
+                onToggle: () {},
+                today: today,
+                sessionDays: const {'2026-12-02', '2026-12-08'},
+                owedDays: const {'2026-12-08'},
+              ),
+              ElevatedButton(
+                key: const Key('open-fill'),
+                onPressed: () => showDialog<FillRequest>(context: ctx, builder: (_) => dialog()),
+                child: const Text('open'),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'no overflow at 390 wide');
+    final panel = tester.getRect(find.byType(MusterMonthSection));
+    expect(tester.getRect(find.text('31')).right, lessThanOrEqualTo(panel.right));
+    expect(panel.right, lessThanOrEqualTo(390 - 20));
+    expectMusterReadable(tester, 'the page');
+
+    await tester.ensureVisible(find.byKey(const Key('open-fill')));
+    await tester.tap(find.byKey(const Key('open-fill')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'the fill dialog fits 390 wide');
+    expect(find.text('3 of 4 days ticked'), findsOneWidget);
+    // The dialog scrolls as a whole on a phone, so the day list keeps its rows.
+    expect(tester.getSize(find.byKey(const Key('fill-days'))).height, greaterThan(150));
+    expectMusterReadable(tester, 'the fill dialog');
+    await tester.ensureVisible(find.byKey(const Key('fill-review')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('fill-review')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'the check step fits 390 wide');
+    expect(find.text('Book 5 entries'), findsOneWidget);
+  });
+}
+
+double _ratio(Color a, Color b) {
+  final x = a.computeLuminance(), y = b.computeLuminance();
+  return (max(x, y) + 0.05) / (min(x, y) + 0.05);
+}
+
+/// Every text colour on screen reaches 4.5:1 on the light panel and page,
+/// and none is the bright cyan; icons reach 3:1 (the bar for graphics).
+/// Text on a filled button sits on its own fill, so it is left out.
+void expectMusterReadable(WidgetTester tester, String where) {
+  const c = MusterColours.light;
+  final onFill = find.descendant(of: find.byType(ElevatedButton), matching: find.byType(RichText)).evaluate().toSet();
+  final icons = find.descendant(of: find.byType(Icon), matching: find.byType(RichText)).evaluate().toSet();
+  var checked = 0;
+  for (final e in find.byType(RichText).evaluate()) {
+    if (onFill.contains(e)) continue;
+    final need = icons.contains(e) ? 3.0 : 4.5;
+    (e.widget as RichText).text.visitChildren((span) {
+      final colour = span.style?.color;
+      if (colour == null) return true;
+      final text = span.toPlainText();
+      expect(colour, isNot(AppTheme.primary), reason: '"$text" in $where is the bright cyan');
+      for (final bg in [c.panel, c.field]) {
+        final r = _ratio(Color.alphaBlend(colour, bg), bg);
+        expect(r, greaterThanOrEqualTo(need), reason: '"$text" in $where: ${r.toStringAsFixed(2)}:1');
+      }
+      checked++;
+      return true;
+    });
+  }
+  expect(checked, greaterThan(10), reason: 'texts checked in $where');
 }

@@ -18,13 +18,48 @@ import '../../services/pin_lock_service.dart';
 import '../../widgets/pin_pad.dart';
 import '../../services/project_manager.dart';
 import '../../services/supabase_service.dart';
+import '../../theme/admin_tone.dart';
 import '../../theme/app_theme.dart';
 import '../../routes/app_routes.dart';
 import '../../core/app_version.dart';
 import '../../services/session_status.dart';
 
+/// Sample rows for [SettingsScreen] in place of the database, for a test or
+/// a preview that has no Supabase. The app never makes one.
+@visibleForTesting
+class SettingsReads {
+  const SettingsReads({
+    this.profile,
+    this.invoices = const [],
+    this.poRows = const [],
+    this.sessionRows = const [],
+    this.canWrite = false,
+  });
+
+  /// The signed-in person; null reads as not signed in.
+  final EngineerProfile? profile;
+
+  /// `natrax_invoices` rows, newest first.
+  final List<NatraxInvoice> invoices;
+
+  /// `po_trackers` rows: po_number, category, vendor_name, po_status.
+  final List<Map<String, dynamic>> poRows;
+
+  /// Billable `engineer_sessions` rows: started_at, project_name.
+  final List<Map<String, dynamic>> sessionRows;
+
+  /// Whether the workshop dates can be edited (`tracklog_writers`).
+  final bool canWrite;
+}
+
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.reads});
+
+  /// Where the page's rows come from: the database unless a test or a
+  /// preview hands in its own.
+  @visibleForTesting
+  final SettingsReads? reads;
+
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -77,6 +112,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool get _canEditInvoices => !(_profile?.isReadOnly ?? true);
 
+  // ─── Colours ───────────────────────────────────────────────────────────────
+  // The website is dark and keeps exactly the colours it had; the Android
+  // Admin app is light (the owner, 9 Dec 2026: "make it light the admin
+  // app"). Every colour on this page is tone(<the old dark one>, <light>).
+
+  /// Titles, names and main figures.
+  Color get _ink => context.tone(const Color(0xFFdfe2f0), LightTone.ink);
+
+  /// Hints, subtitles and small labels.
+  Color get _muted => context.tone(const Color(0xFF6B7490), LightTone.faint);
+
+  /// Second lines in rows and dialogs.
+  Color get _soft => context.tone(const Color(0xFF8A94B0), LightTone.inkSoft);
+
+  /// Text that was pure white on the dark page.
+  Color get _white => context.tone(Colors.white, LightTone.ink);
+
+  /// Accent text, icons and edges. The web's cyan is 1.4:1 on white, so the
+  /// light app uses teal.
+  Color get _accent => context.tone(AppTheme.primary, LightTone.teal);
+
+  /// Dialog background.
+  Color get _dialogBg => context.tone(const Color(0xFF0A1025), LightTone.card);
+
+  /// The shade behind a dialog: lighter on the light app.
+  Color get _barrier =>
+      context.tone(Colors.black.withAlpha(160), Colors.black.withAlpha(110));
+
   @override
   void initState() {
     super.initState();
@@ -122,7 +185,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         style: GoogleFonts.spaceGrotesk(
             color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
       ),
-      backgroundColor: AppTheme.success,
+      // White on the web's green is 2.2:1; on LightTone.green it is 5.5:1.
+      backgroundColor: context.tone(AppTheme.success, LightTone.green),
       behavior: SnackBarBehavior.floating,
     ));
   }
@@ -140,38 +204,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final passCtrl = TextEditingController();
     final password = await showDialog<String>(
       context: context,
-      barrierColor: Colors.black.withAlpha(160),
+      barrierColor: _barrier,
       builder: (ctx) => AlertDialog(
         // Scrolls rather than overflowing: a long list or a small laptop
         // screen otherwise pushes the buttons off the bottom, out of reach.
         scrollable: true,
-        backgroundColor: const Color(0xFF0A1025),
+        backgroundColor: _dialogBg,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: Colors.white.withAlpha(20)),
+          side: BorderSide(
+              color: context.tone(Colors.white.withAlpha(20), LightTone.line)),
         ),
         title: Text('Confirm your password',
             style: GoogleFonts.spaceGrotesk(
-                color: Colors.white, fontSize: 16,
+                color: _white, fontSize: 16,
                 fontWeight: FontWeight.w700)),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(
             'The PIN releases this login on this device, so the password has '
             'to be checked once before it can be stored.',
             style: GoogleFonts.spaceGrotesk(
-                color: const Color(0xFF8A94B0), fontSize: 12),
+                color: _soft, fontSize: 12),
           ),
           const SizedBox(height: 14),
           TextField(
             controller: passCtrl,
             obscureText: true,
             autofocus: true,
-            style: GoogleFonts.spaceGrotesk(color: Colors.white),
+            style: GoogleFonts.spaceGrotesk(color: _white),
             decoration: InputDecoration(
               hintText: 'Password',
-              hintStyle: GoogleFonts.spaceGrotesk(color: Colors.white38),
+              hintStyle: GoogleFonts.spaceGrotesk(
+                  color: context.tone(Colors.white38, LightTone.faint)),
               filled: true,
-              fillColor: Colors.white.withAlpha(13),
+              fillColor: context.tone(
+                  Colors.white.withAlpha(13), LightTone.ink.withAlpha(13)),
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
                   borderSide: BorderSide.none),
@@ -183,12 +250,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
               child: Text('Cancel',
-                  style: GoogleFonts.spaceGrotesk(color: Colors.white54))),
+                  style: GoogleFonts.spaceGrotesk(
+                      color: context.tone(Colors.white54, LightTone.inkSoft)))),
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(passCtrl.text),
               child: Text('Continue',
                   style: GoogleFonts.spaceGrotesk(
-                      color: const Color(0xFF00F3FF),
+                      color: context.tone(
+                          const Color(0xFF00F3FF), LightTone.teal),
                       fontWeight: FontWeight.w700))),
         ],
       ),
@@ -207,7 +276,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     String? chosen;
     await showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withAlpha(160),
+      barrierColor: _barrier,
       builder: (ctx) => PinPad(
         title: 'Set a PIN for this device',
         subtitle: 'Signs you in without typing your password. The PIN stays '
@@ -227,7 +296,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     var confirmed = false;
     await showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withAlpha(160),
+      barrierColor: _barrier,
       builder: (ctx) => PinPad(
         title: 'Confirm your PIN',
         length: PinLockService.pinLength,
@@ -259,7 +328,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadProfile() async {
-    final p = await EngineerAuthService.instance.getCurrentProfile();
+    final reads = widget.reads;
+    final p = reads != null
+        ? await Future<EngineerProfile?>.value(reads.profile)
+        : await EngineerAuthService.instance.getCurrentProfile();
     if (mounted) setState(() { _profile = p; _loadingProfile = false; });
   }
 
@@ -306,20 +378,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadInvoices() async {
     try {
-      final client = SupabaseService.instance.client;
-      final invoices = await InvoiceService.instance.list();
-      final poRows = await client
-          .from('po_trackers')
-          .select('po_number, category, vendor_name, po_status')
-          .order('category');
+      final reads = widget.reads;
+      final List<NatraxInvoice> invoices;
+      final List<Map<String, dynamic>> poRows;
+      final List<Map<String, dynamic>> sessionRows;
+      if (reads != null) {
+        await Future<void>.value(); // answers later, as the database would
+        invoices = reads.invoices;
+        poRows = reads.poRows;
+        sessionRows = reads.sessionRows;
+      } else {
+        final client = SupabaseService.instance.client;
+        invoices = await InvoiceService.instance.list();
+        poRows = await client
+            .from('po_trackers')
+            .select('po_number, category, vendor_name, po_status')
+            .order('category');
 
-      // Months that actually had track activity — these are the months an
-      // invoice is expected for, so a missing one is visible rather than
-      // simply absent from the list.
-      final sessionRows = await client
-          .from('engineer_sessions')
-          .select('started_at, project_name')
-          .inFilter('session_status', kBillableSessionStatuses);
+        // Months that actually had track activity — these are the months an
+        // invoice is expected for, so a missing one is visible rather than
+        // simply absent from the list.
+        sessionRows = await client
+            .from('engineer_sessions')
+            .select('started_at, project_name')
+            .inFilter('session_status', kBillableSessionStatuses);
+      }
 
       final pm = ProjectManager.instance;
       final months = <String>{};
@@ -378,41 +461,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final confirmed = await showDialog<bool>(
       context: context,
-      barrierColor: Colors.black.withAlpha(160),
+      barrierColor: _barrier,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           // Scrolls rather than overflowing: a long list or a small laptop
           // screen otherwise pushes the buttons off the bottom, out of reach.
           scrollable: true,
-          backgroundColor: const Color(0xFF0A1025),
+          backgroundColor: _dialogBg,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
-            side: BorderSide(color: Colors.white.withAlpha(20)),
+            side: BorderSide(
+                color: context.tone(Colors.white.withAlpha(20), LightTone.line)),
           ),
           title: Text('Change PO',
               style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white,
+                  color: _white,
                   fontSize: 16,
                   fontWeight: FontWeight.w700)),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             Text(
               '${inv.invoiceNumber} — ${_inr.format(inv.amountExclGst)} excl GST',
               style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF8A94B0), fontSize: 12),
+                  color: _soft, fontSize: 12),
             ),
             const SizedBox(height: 6),
             Text('Currently on ${inv.poNumber ?? 'no PO'}',
                 style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF8A94B0), fontSize: 11)),
+                    color: _soft, fontSize: 11)),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
               value: chosen,
               isExpanded: true,
-              dropdownColor: const Color(0xFF0A1025),
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(
+              dropdownColor: _dialogBg,
+              style: TextStyle(color: _white),
+              decoration: InputDecoration(
                 labelText: 'Draws down PO',
-                labelStyle: TextStyle(color: Colors.white70),
+                labelStyle: TextStyle(
+                    color: context.tone(Colors.white70, LightTone.inkSoft)),
               ),
               items: [
                 for (final r in _poOptions)
@@ -433,12 +518,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             TextButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
                 child: Text('Cancel',
-                    style: GoogleFonts.spaceGrotesk(color: Colors.white54))),
+                    style: GoogleFonts.spaceGrotesk(
+                        color: context.tone(Colors.white54, LightTone.inkSoft)))),
             TextButton(
                 onPressed: () => Navigator.of(ctx).pop(true),
                 child: Text('Move',
                     style: GoogleFonts.spaceGrotesk(
-                        color: AppTheme.primary,
+                        color: _accent,
                         fontWeight: FontWeight.w700))),
           ],
         ),
@@ -471,28 +557,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // Scrolls rather than overflowing: a long list or a small laptop
         // screen otherwise pushes the buttons off the bottom, out of reach.
         scrollable: true,
-        backgroundColor: const Color(0xFF0A1025),
+        backgroundColor: _dialogBg,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: Colors.redAccent.withAlpha(60)),
+          side: BorderSide(
+              color: context.tone(
+                  Colors.redAccent.withAlpha(60), LightTone.red.withAlpha(60))),
         ),
         title: Text('Remove invoice?',
             style: GoogleFonts.spaceGrotesk(
-                color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
+                color: _white, fontWeight: FontWeight.w800, fontSize: 16)),
         content: Text(
           'Invoice ${inv.invoiceNumber} (${_inr.format(inv.totalAmount)}) and its '
           'stored PDF will be deleted. The PO reconciliation will change.',
           style: GoogleFonts.spaceGrotesk(
-              color: const Color(0xFF8A94B0), fontSize: 12, height: 1.5),
+              color: _soft, fontSize: 12, height: 1.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
             child: Text('Cancel',
-                style: GoogleFonts.spaceGrotesk(color: Colors.white70)),
+                style: GoogleFonts.spaceGrotesk(
+                    color: context.tone(Colors.white70, LightTone.inkSoft))),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            // On light: white on LightTone.red, 5.6:1. (Null leaves the web's
+            // button exactly as it was.)
+            style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    context.tone(Colors.redAccent, LightTone.red),
+                foregroundColor: context.isLight ? Colors.white : null),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Delete'),
           ),
@@ -543,7 +637,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(msg, style: GoogleFonts.spaceGrotesk(
           color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-      backgroundColor: error ? AppTheme.error : AppTheme.success,
+      // White text: 5.6:1 on LightTone.red, 5.5:1 on LightTone.green.
+      backgroundColor: error
+          ? context.tone(AppTheme.error, LightTone.red)
+          : context.tone(AppTheme.success, LightTone.green),
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       margin: const EdgeInsets.all(16),
@@ -559,45 +656,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
       backgroundColor: Colors.transparent,
       body: Stack(
         children: [
-          // Background ambient glows
-          Positioned(
-            top: -120,
-            left: -80,
-            child: Container(
-              width: 480,
-              height: 380,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    AppTheme.primary.withOpacity(0.12), // Primary/Cyan glow
-                    Colors.transparent,
-                  ],
+          // Background ambient glows. The web's only: on the light app they
+          // were the clutter the owner asked to lose.
+          if (!context.isLight) ...[
+            Positioned(
+              top: -120,
+              left: -80,
+              child: Container(
+                width: 480,
+                height: 380,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      AppTheme.primary.withOpacity(0.12), // Primary/Cyan glow
+                      Colors.transparent,
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          Positioned(
-            bottom: -80,
-            right: -60,
-            child: Container(
-              width: 400,
-              height: 320,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    const Color(0xFFA855F7).withOpacity(0.10), // Purple glow
-                    Colors.transparent,
-                  ],
+            Positioned(
+              bottom: -80,
+              right: -60,
+              child: Container(
+                width: 400,
+                height: 320,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      const Color(0xFFA855F7).withOpacity(0.10), // Purple glow
+                      Colors.transparent,
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
+          ],
           SafeArea(
             bottom: false,
             child: _loadingProfile
-                ? const Center(child: CircularProgressIndicator(color: AppTheme.primary))
+                ? Center(child: CircularProgressIndicator(color: _accent))
                 : CustomScrollView(
                     physics: const BouncingScrollPhysics(),
                     slivers: [
@@ -628,29 +728,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Container(
           width: 40, height: 40,
           decoration: BoxDecoration(
-            color: AppTheme.primary.withAlpha(25),
+            color: context.tone(
+                AppTheme.primary.withAlpha(25), LightTone.teal.withAlpha(20)),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.primary.withAlpha(70)),
+            border: Border.all(
+                color: context.tone(
+                    AppTheme.primary.withAlpha(70), LightTone.teal.withAlpha(70))),
           ),
-          child: const Icon(Icons.settings_rounded, color: AppTheme.primary, size: 20),
+          child: Icon(Icons.settings_rounded, color: _accent, size: 20),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Settings', style: GoogleFonts.spaceGrotesk(
                 fontSize: 22, fontWeight: FontWeight.w800,
-                color: const Color(0xFFdfe2f0))),
+                color: _ink)),
             Text('Account, preferences & communication',
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 12, color: const Color(0xFF6B7490))),
+                    fontSize: 12, color: _muted)),
           ]),
         ),
-        Image.asset(
-          'assets/images/goodyear_sightline_logo.png',
-          height: 18,
-          color: Colors.white70,
-          fit: BoxFit.contain,
-        ),
+        // The black logo reads on white; the white-tinted one is the web's.
+        if (context.isLight)
+          Image.asset(LightTone.logo, height: 18, fit: BoxFit.contain)
+        else
+          Image.asset(
+            'assets/images/goodyear_sightline_logo.png',
+            height: 18,
+            color: Colors.white70,
+            fit: BoxFit.contain,
+          ),
       ]),
     );
   }
@@ -679,25 +786,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       horizontal: 14, vertical: 9),
                   decoration: BoxDecoration(
                     color: sel
-                        ? AppTheme.primary.withAlpha(28)
-                        : Colors.white.withAlpha(10),
+                        ? context.tone(
+                            AppTheme.primary.withAlpha(28), LightTone.tealSoft)
+                        : context.tone(
+                            Colors.white.withAlpha(10), LightTone.ink.withAlpha(8)),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
                       color: sel
-                          ? AppTheme.primary.withAlpha(110)
-                          : Colors.white.withAlpha(26),
+                          ? context.tone(AppTheme.primary.withAlpha(110),
+                              LightTone.teal.withAlpha(110))
+                          : context.tone(Colors.white.withAlpha(26), LightTone.line),
                     ),
                   ),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
                     Icon(t.icon,
                         size: 15,
-                        color: sel ? AppTheme.primary : Colors.white54),
+                        color: sel
+                            ? _accent
+                            : context.tone(Colors.white54, LightTone.inkSoft)),
                     const SizedBox(width: 7),
                     Text(t.label,
                         style: GoogleFonts.spaceGrotesk(
                           fontSize: 12.5,
                           fontWeight: sel ? FontWeight.w700 : FontWeight.w600,
-                          color: sel ? AppTheme.primary : Colors.white60,
+                          color: sel
+                              ? _accent
+                              : context.tone(Colors.white60, LightTone.inkSoft),
                         )),
                   ]),
                 ),
@@ -721,6 +835,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // left out of the sliver list, so nobody could change a password
           // from Settings at all.
           _buildAccountSection(),
+          // On the phone, Sign out was only at the foot of the last tab.
+          // This tab opens first, so the app repeats it here.
+          if (context.isLight) ...[
+            const SizedBox(height: 16),
+            _card(child: _signOutRow(label: 'Sign out')),
+          ],
         ];
       case 1:
         return [
@@ -749,7 +869,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
     child: Text(label, style: GoogleFonts.spaceGrotesk(
         fontSize: 10, fontWeight: FontWeight.w700,
-        color: const Color(0xFF6B7490), letterSpacing: 2)),
+        color: _muted, letterSpacing: 2)),
   );
 
   // ─── Profile card ──────────────────────────────────────────────────────────
@@ -765,18 +885,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Container(
           width: 56, height: 56,
           decoration: BoxDecoration(
+            // Light: teal at most 40/255 behind teal text, 5.0:1 or better.
             gradient: LinearGradient(
-              colors: [AppTheme.primary.withAlpha(90), AppTheme.primary.withAlpha(30)],
+              colors: context.isLight
+                  ? [LightTone.teal.withAlpha(40), LightTone.teal.withAlpha(12)]
+                  : [AppTheme.primary.withAlpha(90), AppTheme.primary.withAlpha(30)],
               begin: Alignment.topLeft, end: Alignment.bottomRight,
             ),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppTheme.primary.withAlpha(100)),
+            border: Border.all(
+                color: context.tone(
+                    AppTheme.primary.withAlpha(100), LightTone.teal.withAlpha(100))),
           ),
           child: Center(
             child: Text(
               name.isNotEmpty ? name[0].toUpperCase() : 'E',
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 24, fontWeight: FontWeight.w800, color: AppTheme.primary),
+                  fontSize: 24, fontWeight: FontWeight.w800, color: _accent),
             ),
           ),
         ),
@@ -784,17 +909,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(name, style: GoogleFonts.spaceGrotesk(
               fontSize: 16, fontWeight: FontWeight.w800,
-              color: const Color(0xFFdfe2f0)),
+              color: _ink),
               overflow: TextOverflow.ellipsis),
           const SizedBox(height: 2),
           Text(email, style: GoogleFonts.spaceGrotesk(
-              fontSize: 12, color: const Color(0xFFA8B0C8)),
+              fontSize: 12,
+              color: context.tone(const Color(0xFFA8B0C8), LightTone.inkSoft)),
               overflow: TextOverflow.ellipsis),
           const SizedBox(height: 8),
           Wrap(spacing: 6, children: [
-            _badge(dept, AppTheme.info),
+            _badge(dept, context.tone(AppTheme.info, LightTone.blue)),
             _badge(isAdmin ? 'Manager' : 'Engineer',
-                isAdmin ? const Color(0xFFFFB547) : AppTheme.primary),
+                isAdmin
+                    ? context.tone(const Color(0xFFFFB547), LightTone.amber)
+                    : _accent),
           ]),
         ])),
       ]),
@@ -832,16 +960,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
           width: double.infinity,
           child: ElevatedButton(
             onPressed: _savingPass ? null : _changePassword,
+            // Light: a teal button with white text (6.4:1), as the app's
+            // theme draws its main buttons.
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primary,
-              foregroundColor: const Color(0xFF001A10),
+              backgroundColor: _accent,
+              foregroundColor:
+                  context.tone(const Color(0xFF001A10), Colors.white),
               padding: const EdgeInsets.symmetric(vertical: 14),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               elevation: 0,
             ),
             child: _savingPass
-                ? const SizedBox(width: 18, height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF001A10)))
+                // The button is greyed out while this shows, so teal on light.
+                ? SizedBox(width: 18, height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2,
+                        color: context.tone(
+                            const Color(0xFF001A10), LightTone.teal)))
                 : Text('Update Password', style: GoogleFonts.spaceGrotesk(
                     fontSize: 13, fontWeight: FontWeight.w700)),
           ),
@@ -855,28 +989,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return TextField(
       controller: ctrl,
       obscureText: obscure,
-      style: GoogleFonts.spaceGrotesk(fontSize: 13, color: const Color(0xFFdfe2f0)),
+      style: GoogleFonts.spaceGrotesk(fontSize: 13, color: _ink),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 12),
+        labelStyle: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 12),
         filled: true,
-        fillColor: Colors.white.withAlpha(6),
+        fillColor: context.tone(
+            Colors.white.withAlpha(6), LightTone.ink.withAlpha(6)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         suffixIcon: GestureDetector(
           onTap: onToggle,
           child: Icon(
             obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-            color: const Color(0xFF6B7490), size: 18),
+            color: _muted, size: 18),
         ),
+        // Light: the app theme's input edge, so the box can be seen on white.
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.white.withAlpha(20))),
+            borderSide: BorderSide(
+                color: context.tone(
+                    Colors.white.withAlpha(20), LightTone.lineStrong))),
         enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.white.withAlpha(15))),
+            borderSide: BorderSide(
+                color: context.tone(
+                    Colors.white.withAlpha(15), LightTone.lineStrong))),
         focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: AppTheme.primary, width: 1.5)),
+            borderSide: BorderSide(color: _accent, width: 1.5)),
       ),
     );
   }
@@ -890,11 +1030,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 4),
         Text('Purchase orders, email reports and team communication',
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 11, color: const Color(0xFF6B7490))),
+                fontSize: 11, color: _muted)),
         const SizedBox(height: 16),
         _navRow(
           icon: Icons.email_rounded,
-          iconColor: const Color(0xFF4CAF50),
+          iconColor: context.tone(const Color(0xFF4CAF50), LightTone.green),
           title: 'Email Reports',
           subtitle: 'Send NATRAX expense updates to Harsh & team',
           onTap: () => context.push(AppRoutes.emailReports),
@@ -902,7 +1042,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _divider(),
         _navRow(
           icon: Icons.location_on_rounded,
-          iconColor: const Color(0xFFFF9800),
+          iconColor: context.tone(const Color(0xFFFF9800), LightTone.amber),
           title: 'Gate Management',
           subtitle: 'Configure geofenced track entry gates',
           onTap: () => context.go(AppRoutes.gateManagement),
@@ -910,7 +1050,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _divider(),
         _navRow(
           icon: Icons.campaign_rounded,
-          iconColor: AppTheme.primary,
+          iconColor: _accent,
           title: 'Project Updates',
           subtitle: 'Bulletin board — milestones, alerts, attachments',
           onTap: () => context.go(AppRoutes.projectUpdates),
@@ -945,19 +1085,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(title, style: GoogleFonts.spaceGrotesk(
                 fontSize: 13, fontWeight: FontWeight.w700,
-                color: const Color(0xFFdfe2f0))),
+                color: _ink)),
             Text(subtitle, style: GoogleFonts.spaceGrotesk(
-                fontSize: 11, color: const Color(0xFF6B7490))),
+                fontSize: 11, color: _muted)),
           ])),
           Icon(Icons.arrow_forward_ios_rounded,
-              size: 14, color: const Color(0xFF4A5470)),
+              size: 14,
+              color: context.tone(const Color(0xFF4A5470), LightTone.faint)),
         ]),
       ),
     );
   }
 
   Widget _divider() => Container(
-    height: 1, color: const Color(0xFF2A3450),
+    height: 1, color: context.tone(const Color(0xFF2A3450), LightTone.line),
     margin: const EdgeInsets.symmetric(vertical: 2),
   );
 
@@ -980,7 +1121,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 14),
         _toggleRow(
           icon: Icons.timer_outlined,
-          color: AppTheme.primary,
+          color: _accent,
           label: 'Session Alerts',
           subtitle: 'Session start and end notifications',
           value: _notifySession,
@@ -988,7 +1129,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _toggleRow(
           icon: Icons.email_outlined,
-          color: const Color(0xFF4CAF50),
+          color: context.tone(const Color(0xFF4CAF50), LightTone.green),
           label: 'Report Ready',
           subtitle: 'Notify when an email report is sent',
           value: _notifyReport,
@@ -996,7 +1137,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _toggleRow(
           icon: Icons.location_on_outlined,
-          color: const Color(0xFFFFB547),
+          color: context.tone(const Color(0xFFFFB547), LightTone.amber),
           label: 'Gate Alerts',
           subtitle: 'Entry / exit gate notifications',
           value: _notifyGate,
@@ -1029,13 +1170,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(label, style: GoogleFonts.spaceGrotesk(
               fontSize: 13, fontWeight: FontWeight.w600,
-              color: const Color(0xFFdfe2f0))),
+              color: _ink)),
           Text(subtitle, style: GoogleFonts.spaceGrotesk(
-              fontSize: 11, color: const Color(0xFF6B7490))),
+              fontSize: 11, color: _muted)),
         ])),
         Switch(
           value: value, onChanged: onChanged,
-          activeColor: AppTheme.primary,
+          activeColor: _accent,
           materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
       ]),
@@ -1060,14 +1201,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'spreadsheet. Four sheets, with a Summary that carries row counts '
             'and totals so it can be checked against the app.',
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 11, color: const Color(0xFF6B7490))),
+                fontSize: 11, color: _muted)),
         const SizedBox(height: 12),
         Builder(builder: (_) {
           final now = DateTime.now();
           final overdue = BackupRecency.isStale(_lastBackup, now);
           final colour = overdue
-              ? const Color(0xFFF59E0B)
-              : const Color(0xFF22C55E);
+              ? context.tone(const Color(0xFFF59E0B), LightTone.amber)
+              : context.tone(const Color(0xFF22C55E), LightTone.green);
           return Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
@@ -1092,26 +1233,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
           width: double.infinity,
           child: ElevatedButton.icon(
             onPressed: _backupBusy ? null : _downloadBackup,
+            // Light: teal with white on it (6.4:1); while busy, teal on the
+            // pale teal of the greyed-out button.
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primary,
-              disabledBackgroundColor: AppTheme.primary.withAlpha(70),
+              backgroundColor: _accent,
+              disabledBackgroundColor: context.tone(
+                  AppTheme.primary.withAlpha(70), LightTone.tealSoft),
               padding: const EdgeInsets.symmetric(vertical: 15),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12)),
             ),
             icon: _backupBusy
-                ? const SizedBox(
+                ? SizedBox(
                     width: 15,
                     height: 15,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Color(0xFF001A10)))
-                : const Icon(Icons.download_rounded,
-                    size: 18, color: Color(0xFF001A10)),
+                        strokeWidth: 2, color: _onBackupButton))
+                : Icon(Icons.download_rounded,
+                    size: 18, color: _onBackupButton),
             label: Text(_backupBusy ? 'Preparing…' : 'Download backup',
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
-                    color: const Color(0xFF001A10))),
+                    color: _onBackupButton)),
           ),
         ),
         if (_backupNote != null) ...[
@@ -1120,12 +1264,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 10.5,
                   color: _backupFailed
-                      ? const Color(0xFFEF4444)
-                      : const Color(0xFF22C55E))),
+                      ? context.tone(const Color(0xFFEF4444), LightTone.red)
+                      : context.tone(const Color(0xFF22C55E), LightTone.green))),
         ],
       ]),
     );
   }
+
+  /// Text and icon on the Download backup button.
+  Color get _onBackupButton => context.tone(const Color(0xFF001A10),
+      _backupBusy ? LightTone.teal : Colors.white);
 
   Future<void> _downloadBackup() async {
     setState(() {
@@ -1168,7 +1316,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 6),
         Text('How often activity reports are exported and sent.',
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 11, color: const Color(0xFF6B7490))),
+                fontSize: 11, color: _muted)),
         const SizedBox(height: 14),
         Row(children: [
           Expanded(child: _freqChip('monthly', 'Monthly',
@@ -1189,31 +1337,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: sel ? AppTheme.primary.withAlpha(25) : Colors.white.withAlpha(5),
+          color: sel
+              ? context.tone(AppTheme.primary.withAlpha(25), LightTone.tealSoft)
+              : context.tone(
+                  Colors.white.withAlpha(5), LightTone.ink.withAlpha(5)),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: sel ? AppTheme.primary.withAlpha(150) : Colors.white.withAlpha(15),
+            color: sel
+                ? context.tone(AppTheme.primary.withAlpha(150), LightTone.teal)
+                : context.tone(Colors.white.withAlpha(15), LightTone.line),
             width: sel ? 1.5 : 1,
           ),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Icon(icon,
-                color: sel ? AppTheme.primary : const Color(0xFF6B7490), size: 18),
+                color: sel ? _accent : _muted, size: 18),
             const Spacer(),
             if (sel) Container(
               width: 16, height: 16,
-              decoration: const BoxDecoration(
-                  color: AppTheme.primary, shape: BoxShape.circle),
-              child: const Icon(Icons.check, size: 10, color: Color(0xFF001A10)),
+              decoration: BoxDecoration(
+                  color: _accent, shape: BoxShape.circle),
+              child: Icon(Icons.check, size: 10,
+                  color: context.tone(const Color(0xFF001A10), Colors.white)),
             ),
           ]),
           const SizedBox(height: 8),
           Text(label, style: GoogleFonts.spaceGrotesk(
               fontSize: 13, fontWeight: FontWeight.w700,
-              color: sel ? AppTheme.primary : const Color(0xFFdfe2f0))),
+              color: sel ? _accent : _ink)),
           Text(sub, style: GoogleFonts.spaceGrotesk(
-              fontSize: 10, color: const Color(0xFF6B7490))),
+              fontSize: 10, color: _muted)),
         ]),
       ),
     );
@@ -1237,31 +1391,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                 decoration: BoxDecoration(
-                  color: AppTheme.primary.withAlpha(22),
+                  color: context.tone(
+                      AppTheme.primary.withAlpha(22), LightTone.teal.withAlpha(22)),
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppTheme.primary.withAlpha(90)),
+                  border: Border.all(
+                      color: context.tone(AppTheme.primary.withAlpha(90),
+                          LightTone.teal.withAlpha(90))),
                 ),
                 child: (_uploadingInvoice || _scanning)
                     ? Row(mainAxisSize: MainAxisSize.min, children: [
-                        const SizedBox(
+                        SizedBox(
                             width: 12,
                             height: 12,
                             child: CircularProgressIndicator(
-                                strokeWidth: 2, color: AppTheme.primary)),
+                                strokeWidth: 2, color: _accent)),
                         const SizedBox(width: 7),
                         Text(_scanning ? 'Reading…' : 'Uploading…',
                             style: GoogleFonts.spaceGrotesk(
-                                color: AppTheme.primary,
+                                color: _accent,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700)),
                       ])
                     : Row(mainAxisSize: MainAxisSize.min, children: [
-                        const Icon(Icons.document_scanner_outlined,
-                            size: 13, color: AppTheme.primary),
+                        Icon(Icons.document_scanner_outlined,
+                            size: 13, color: _accent),
                         const SizedBox(width: 5),
                         Text('Scan & Upload',
                             style: GoogleFonts.spaceGrotesk(
-                                color: AppTheme.primary,
+                                color: _accent,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700)),
                       ]),
@@ -1277,7 +1434,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   'can enter it by hand.'
               : 'Invoices on file. Read-only for managers.',
           style: GoogleFonts.spaceGrotesk(
-              fontSize: 11, color: const Color(0xFF6B7490), height: 1.45),
+              fontSize: 11, color: _muted, height: 1.45),
         ),
         const SizedBox(height: 14),
 
@@ -1287,65 +1444,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
 
         if (_loadingInvoices)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 18),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 18),
             child: Center(
                 child: SizedBox(
                     width: 20,
                     height: 20,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2, color: AppTheme.primary))),
+                        strokeWidth: 2, color: _accent))),
           )
         else if (_invoices.isEmpty && _activeMonths.isEmpty)
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 14),
             decoration: BoxDecoration(
-              color: Colors.white.withAlpha(5),
+              color: context.tone(
+                  Colors.white.withAlpha(5), LightTone.ink.withAlpha(5)),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.white.withAlpha(15)),
+              border: Border.all(
+                  color: context.tone(Colors.white.withAlpha(15), LightTone.line)),
             ),
             child: Column(children: [
               Icon(Icons.description_outlined,
-                  size: 26, color: Colors.white.withAlpha(50)),
+                  size: 26,
+                  color: context.tone(
+                      Colors.white.withAlpha(50), LightTone.ink.withAlpha(60))),
               const SizedBox(height: 8),
               Text('No invoices uploaded yet',
                   style: GoogleFonts.spaceGrotesk(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: const Color(0xFF8A94B0))),
+                      color: _soft)),
               const SizedBox(height: 3),
               Text(
                   'Until an original is uploaded, the PO balance rests on '
                   'app-computed costs alone.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 10.5, color: const Color(0xFF6B7490))),
+                      fontSize: 10.5, color: _muted)),
             ]),
           )
         else ...[
           ..._invoices.map(_invoiceTile),
           const SizedBox(height: 12),
-          const Divider(color: Color(0xFF2A3450), height: 1),
+          Divider(
+              color: context.tone(const Color(0xFF2A3450), LightTone.line),
+              height: 1),
           const SizedBox(height: 12),
           Row(children: [
             Text('${totals.count} invoice${totals.count == 1 ? '' : 's'}',
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xFF8A94B0))),
+                    color: _soft)),
             const Spacer(),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
               Text('Total billed  ${_inr.format(totals.total)}',
                   style: GoogleFonts.spaceGrotesk(
                       fontSize: 13,
                       fontWeight: FontWeight.w800,
-                      color: AppTheme.primary)),
+                      color: _accent)),
               Text(
                   '${_inr.format(totals.exclGst)} excl. GST  ·  '
                   '${_inr.format(totals.gst)} GST',
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 10, color: const Color(0xFF6B7490))),
+                      fontSize: 10, color: _muted)),
             ]),
           ]),
         ],
@@ -1372,15 +1535,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 fontSize: 9.5,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.0,
-                color: const Color(0xFF6B7490))),
+                color: _muted)),
         const Spacer(),
         Text('$covered of ${_activeMonths.length} invoiced',
             style: GoogleFonts.spaceGrotesk(
                 fontSize: 9.5,
                 fontWeight: FontWeight.w700,
                 color: covered == _activeMonths.length
-                    ? const Color(0xFF4CAF50)
-                    : const Color(0xFFFFB547))),
+                    ? context.tone(const Color(0xFF4CAF50), LightTone.green)
+                    : context.tone(const Color(0xFFFFB547), LightTone.amber))),
       ]),
       const SizedBox(height: 9),
       ..._activeMonths.map((month) => _monthRow(month, byMonth[month])),
@@ -1390,8 +1553,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _monthRow(String month, List<NatraxInvoice>? invoices) {
     final has = invoices != null && invoices.isNotEmpty;
     final total = has ? invoices.fold(0.0, (s, i) => s + i.totalAmount) : 0.0;
-    final accent =
-        has ? const Color(0xFF4CAF50) : const Color(0xFFFFB547);
+    final accent = has
+        ? context.tone(const Color(0xFF4CAF50), LightTone.green)
+        : context.tone(const Color(0xFFFFB547), LightTone.amber);
 
     final parts = month.split('-');
     final label = parts.length == 2
@@ -1420,7 +1584,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               width: 66,
               child: Text(label,
                   style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white,
+                      color: _white,
                       fontSize: 12,
                       fontWeight: FontWeight.w700)),
             ),
@@ -1430,7 +1594,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? invoices.map((i) => i.invoiceNumber).join(', ')
                     : 'No invoice uploaded',
                 style: GoogleFonts.spaceGrotesk(
-                    color: has ? const Color(0xFF8A94B0) : accent,
+                    color: has ? _soft : accent,
                     fontSize: 10.5,
                     fontWeight: has ? FontWeight.w500 : FontWeight.w600),
                 maxLines: 1,
@@ -1440,13 +1604,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(width: 8),
             Text(has ? _inr.format(total) : '—',
                 style: GoogleFonts.spaceGrotesk(
-                    color: has ? Colors.white : const Color(0xFF4A5470),
+                    color: has
+                        ? _white
+                        : context.tone(const Color(0xFF4A5470), LightTone.faint),
                     fontSize: 12,
                     fontWeight: FontWeight.w800)),
             if (has && invoices.first.hasFile) ...[
               const SizedBox(width: 6),
               Icon(Icons.remove_red_eye_outlined,
-                  size: 13, color: AppTheme.primary.withAlpha(160)),
+                  size: 13,
+                  color: context.tone(
+                      AppTheme.primary.withAlpha(160), LightTone.teal)),
             ],
           ]),
         ),
@@ -1461,19 +1629,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: Colors.white.withAlpha(6),
+          color: context.tone(
+              Colors.white.withAlpha(6), LightTone.ink.withAlpha(6)),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
               color: flagged
-                  ? const Color(0xFFFFB547).withAlpha(90)
-                  : Colors.white.withAlpha(15)),
+                  ? context.tone(const Color(0xFFFFB547).withAlpha(90),
+                      LightTone.amber.withAlpha(110))
+                  : context.tone(Colors.white.withAlpha(15), LightTone.line)),
         ),
         child: Row(children: [
           Container(
             width: 36,
             height: 36,
             decoration: BoxDecoration(
-              color: AppTheme.primary.withAlpha(20),
+              color: context.tone(
+                  AppTheme.primary.withAlpha(20), LightTone.teal.withAlpha(20)),
               borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(
@@ -1481,14 +1652,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? Icons.picture_as_pdf_rounded
                     : Icons.receipt_outlined,
                 size: 17,
-                color: AppTheme.primary),
+                color: _accent),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Invoice ${inv.invoiceNumber}',
                   style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white,
+                      color: _white,
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700),
                   maxLines: 1,
@@ -1501,32 +1672,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   if ((inv.poNumber ?? '').isNotEmpty) 'PO ${inv.poNumber}',
                 ].join(' · '),
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 10, color: const Color(0xFF6B7490)),
+                    fontSize: 10, color: _muted),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
               if (flagged)
                 Text('⚠ excl + GST ≠ total',
                     style: GoogleFonts.spaceGrotesk(
-                        fontSize: 9.5, color: const Color(0xFFFFB547))),
+                        fontSize: 9.5,
+                        color: context.tone(
+                            const Color(0xFFFFB547), LightTone.amber))),
             ]),
           ),
           const SizedBox(width: 8),
           Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
             Text(_inr.format(inv.totalAmount),
                 style: GoogleFonts.spaceGrotesk(
-                    color: Colors.white,
+                    color: _white,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800)),
             Text('${_inr.format(inv.amountExclGst)} + GST',
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 9.5, color: const Color(0xFF6B7490))),
+                    fontSize: 9.5, color: _muted)),
           ]),
           if (inv.hasFile)
             IconButton(
               onPressed: () => _openInvoice(inv),
               icon: const Icon(Icons.remove_red_eye_outlined, size: 16),
-              color: AppTheme.primary,
+              color: _accent,
               tooltip: 'View original',
               visualDensity: VisualDensity.compact,
             ),
@@ -1534,7 +1707,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             IconButton(
               onPressed: () => _editInvoicePo(inv),
               icon: const Icon(Icons.edit_outlined, size: 16),
-              color: AppTheme.primary,
+              color: _accent,
               tooltip: 'Change PO',
               visualDensity: VisualDensity.compact,
             ),
@@ -1542,7 +1715,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             IconButton(
               onPressed: () => _confirmDeleteInvoice(inv),
               icon: const Icon(Icons.delete_outline_rounded, size: 16),
-              color: Colors.redAccent.withAlpha(180),
+              color: context.tone(Colors.redAccent.withAlpha(180), LightTone.red),
               tooltip: 'Remove',
               visualDensity: VisualDensity.compact,
             ),
@@ -1554,29 +1727,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // ─── Security / Forgot Password ────────────────────────────────────────────
 
   Widget _buildSecuritySection() {
+    final red = context.tone(Colors.redAccent, LightTone.red);
+    // The PIN's colour while none is set: the web's cyan, teal on white.
+    final pinAccent = context.tone(const Color(0xFF00F3FF), LightTone.teal);
     return _card(
-      borderColor: Colors.redAccent.withAlpha(60),
+      borderColor: red.withAlpha(60),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _cardTitle(Icons.security_rounded, 'Security', color: Colors.redAccent),
+        _cardTitle(Icons.security_rounded, 'Security', color: red),
         const SizedBox(height: 14),
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Colors.redAccent.withAlpha(12),
+            color: red.withAlpha(12),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.redAccent.withAlpha(40)),
+            border: Border.all(color: red.withAlpha(40)),
           ),
           child: Row(children: [
-            const Icon(Icons.lock_reset_rounded, color: Colors.redAccent, size: 20),
+            Icon(Icons.lock_reset_rounded, color: red, size: 20),
             const SizedBox(width: 12),
             Expanded(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Forgot Password',
                   style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
+                      color: _white, fontSize: 13, fontWeight: FontWeight.w700)),
               Text('Send a reset link to ${_profile?.email ?? 'your email'}',
                   style: GoogleFonts.spaceGrotesk(
-                      color: const Color(0xFF8A94B0), fontSize: 11)),
+                      color: _soft, fontSize: 11)),
             ])),
             const SizedBox(width: 8),
             GestureDetector(
@@ -1584,13 +1760,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                 decoration: BoxDecoration(
-                  color: Colors.redAccent.withAlpha(20),
+                  color: red.withAlpha(20),
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.redAccent.withAlpha(80)),
+                  border: Border.all(color: red.withAlpha(80)),
                 ),
+                // Light: red on its two pale-red tints over white, 4.7:1.
                 child: Text('Send Link',
                     style: GoogleFonts.spaceGrotesk(
-                        color: Colors.redAccent, fontSize: 11,
+                        color: red, fontSize: 11,
                         fontWeight: FontWeight.w700)),
               ),
             ),
@@ -1602,27 +1779,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Colors.white.withAlpha(10),
+            color: context.tone(
+                Colors.white.withAlpha(10), LightTone.ink.withAlpha(6)),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white.withAlpha(30)),
+            border: Border.all(
+                color: context.tone(Colors.white.withAlpha(30), LightTone.line)),
           ),
           child: Row(children: [
             Icon(_pinSet ? Icons.dialpad_rounded : Icons.dialpad_outlined,
-                color: _pinSet ? const Color(0xFF00F3FF) : Colors.white38,
+                color: _pinSet
+                    ? pinAccent
+                    : context.tone(Colors.white38, LightTone.faint),
                 size: 20),
             const SizedBox(width: 12),
             Expanded(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Sign-in PIN (this device)',
                   style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white, fontSize: 13,
+                      color: _white, fontSize: 13,
                       fontWeight: FontWeight.w700)),
               Text(
                   _pinSet
                       ? 'Set. Unlocks the saved login on this device only.'
                       : 'Not set. Needs your password once, then four digits.',
                   style: GoogleFonts.spaceGrotesk(
-                      color: const Color(0xFF8A94B0), fontSize: 11)),
+                      color: _soft, fontSize: 11)),
             ])),
             const SizedBox(width: 8),
             GestureDetector(
@@ -1631,19 +1812,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                 decoration: BoxDecoration(
-                  color: (_pinSet ? Colors.redAccent : const Color(0xFF00F3FF))
+                  color: (_pinSet ? red : pinAccent)
                       .withAlpha(20),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                       color: (_pinSet
-                              ? Colors.redAccent
-                              : const Color(0xFF00F3FF))
+                              ? red
+                              : pinAccent)
                           .withAlpha(80)),
                 ),
                 child: Text(_pinSet ? 'Remove' : 'Set PIN',
                     style: GoogleFonts.spaceGrotesk(
                         color:
-                            _pinSet ? Colors.redAccent : const Color(0xFF00F3FF),
+                            _pinSet ? red : pinAccent,
                         fontSize: 11,
                         fontWeight: FontWeight.w700)),
               ),
@@ -1652,39 +1833,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 10),
         // Sign out row
-        GestureDetector(
-          onTap: () async {
-            await EngineerAuthService.instance.signOut();
-            if (mounted) context.go('/login');
-          },
-          child: Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: Colors.white.withAlpha(5),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.white.withAlpha(10)),
-            ),
-            child: Row(children: [
-              Icon(Icons.logout_rounded,
-                  color: Colors.white.withAlpha(150), size: 18),
-              const SizedBox(width: 12),
-              Text('Sign Out',
-                  style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white.withAlpha(150),
-                      fontSize: 13, fontWeight: FontWeight.w600)),
-              const Spacer(),
-              Icon(Icons.arrow_forward_ios_rounded,
-                  size: 13, color: Colors.white.withAlpha(60)),
-            ]),
-          ),
-        ),
+        _signOutRow(label: 'Sign Out'),
         const SizedBox(height: 12),
         Center(
           child: Text('TrackLog v${AppVersion.display} · NATRAX Proving Ground',
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 10, color: const Color(0xFF3A4060))),
+                  fontSize: 10,
+                  color: context.tone(const Color(0xFF3A4060), LightTone.faint))),
         ),
       ]),
+    );
+  }
+
+  Future<void> _signOut() async {
+    await EngineerAuthService.instance.signOut();
+    if (mounted) context.go('/login');
+  }
+
+  /// The Sign out row: the Security tab's, and on the light app also the
+  /// foot of the Account tab.
+  Widget _signOutRow({required String label}) {
+    final fg = context.tone(Colors.white.withAlpha(150), LightTone.inkSoft);
+    return GestureDetector(
+      onTap: _signOut,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: context.tone(
+              Colors.white.withAlpha(5), LightTone.ink.withAlpha(5)),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+              color: context.tone(Colors.white.withAlpha(10), LightTone.line)),
+        ),
+        child: Row(children: [
+          Icon(Icons.logout_rounded, color: fg, size: 18),
+          const SizedBox(width: 12),
+          Text(label,
+              style: GoogleFonts.spaceGrotesk(
+                  color: fg,
+                  fontSize: 13, fontWeight: FontWeight.w600)),
+          const Spacer(),
+          Icon(Icons.arrow_forward_ios_rounded,
+              size: 13,
+              color: context.tone(Colors.white.withAlpha(60), LightTone.faint)),
+        ]),
+      ),
     );
   }
 
@@ -1697,8 +1890,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// dates now live in `app_settings` and are edited here.
 
   Future<void> _loadWorkshop() async {
-    await AppSettingsService.instance.load(force: true);
-    final canEdit = await EngineerAuthService.instance.canWrite();
+    final reads = widget.reads;
+    if (reads == null) await AppSettingsService.instance.load(force: true);
+    final canEdit = reads != null
+        ? await Future<bool>.value(reads.canWrite)
+        : await EngineerAuthService.instance.canWrite();
     if (!mounted) return;
     setState(() {
       _wsSettledTo  = BillingBaseline.workshopSettledTo;
@@ -1739,8 +1935,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       lastDate: DateTime(DateTime.now().year + 2),
       helpText: label,
       builder: (ctx, child) => Theme(
-        data: Theme.of(ctx).copyWith(colorScheme: const ColorScheme.dark(
-            primary: Color(0xFFFFB547), surface: Color(0xFF0A1025))),
+        // Light: the app's own scheme with amber in place of teal; white on
+        // LightTone.amber is 5.9:1.
+        data: Theme.of(ctx).copyWith(colorScheme: ctx.isLight
+            ? Theme.of(ctx).colorScheme.copyWith(
+                primary: LightTone.amber, onPrimary: Colors.white)
+            : const ColorScheme.dark(
+                primary: Color(0xFFFFB547), surface: Color(0xFF0A1025))),
         child: child!,
       ),
     );
@@ -1750,15 +1951,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildWorkshopSection() {
+    final amber = context.tone(const Color(0xFFFFB547), LightTone.amber);
+    final green = context.tone(AppTheme.success, LightTone.green);
+    final body = context.tone(const Color(0xFF9AA3BE), LightTone.inkSoft);
     if (_loadingWorkshop) {
       return _card(
-        child: const Center(
+        child: Center(
           child: Padding(
-            padding: EdgeInsets.symmetric(vertical: 18),
+            padding: const EdgeInsets.symmetric(vertical: 18),
             child: SizedBox(
               width: 22, height: 22,
               child: CircularProgressIndicator(
-                  strokeWidth: 2.4, color: Color(0xFFFFB547)),
+                  strokeWidth: 2.4, color: amber),
             ),
           ),
         ),
@@ -1771,17 +1975,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final countingFrom = _wsSettledTo?.add(const Duration(days: 1));
 
     return _card(
-      borderColor: const Color(0xFFFFB547).withAlpha(70),
+      borderColor: amber.withAlpha(70),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _cardTitle(Icons.home_repair_service_outlined, 'Workshop bay',
-            color: const Color(0xFFFFB547)),
+            color: amber),
         const SizedBox(height: 12),
         Text(
           'The bay costs ${_inr.format(BillingBaseline.workshopDayRate)} a day '
           'whether or not anyone is testing. These dates tell the manager\u2019s '
           'report when to start and stop counting.',
           style: GoogleFonts.spaceGrotesk(
-              fontSize: 12, height: 1.45, color: const Color(0xFF9AA3BE)),
+              fontSize: 12, height: 1.45, color: body),
         ),
         const SizedBox(height: 16),
         _workshopRow(
@@ -1825,13 +2029,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
-            color: (openDays > 0 ? const Color(0xFFFFB547) : AppTheme.success)
+            color: (openDays > 0 ? amber : green)
                 .withAlpha(20),
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
                 color: (openDays > 0
-                        ? const Color(0xFFFFB547)
-                        : AppTheme.success)
+                        ? amber
+                        : green)
                     .withAlpha(70)),
           ),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1844,8 +2048,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: openDays > 0
-                      ? const Color(0xFFFFB547)
-                      : AppTheme.success),
+                      ? amber
+                      : green),
             ),
             const SizedBox(height: 3),
             Text(
@@ -1854,7 +2058,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   : 'Counting from ${countingFrom == null ? '?' : _dmy.format(countingFrom)}'
                       ', and growing by ${_inr.format(BillingBaseline.workshopDayRate)} a day.',
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 11.5, color: const Color(0xFF9AA3BE)),
+                  fontSize: 11.5, color: body),
             ),
           ]),
         ),
@@ -1864,7 +2068,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'You can see these dates but not change them. Ask an owner to '
             'update them.',
             style: GoogleFonts.spaceGrotesk(
-                fontSize: 11.5, color: const Color(0xFF6B7490)),
+                fontSize: 11.5, color: _muted),
           ),
         ],
       ]),
@@ -1888,9 +2092,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           decoration: BoxDecoration(
-            color: Colors.white.withAlpha(10),
+            color: context.tone(
+                Colors.white.withAlpha(10), LightTone.ink.withAlpha(6)),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white.withAlpha(26)),
+            border: Border.all(
+                color: context.tone(Colors.white.withAlpha(26), LightTone.line)),
           ),
           child: Row(children: [
             Expanded(
@@ -1901,11 +2107,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: GoogleFonts.spaceGrotesk(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
-                          color: const Color(0xFFdfe2f0))),
+                          color: _ink)),
                   const SizedBox(height: 2),
                   Text(hint,
                       style: GoogleFonts.spaceGrotesk(
-                          fontSize: 11, color: const Color(0xFF6B7490))),
+                          fontSize: 11, color: _muted)),
                 ],
               ),
             ),
@@ -1916,15 +2122,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
                   color: value == null
-                      ? const Color(0xFF6B7490)
-                      : const Color(0xFFFFB547)),
+                      ? _muted
+                      : context.tone(const Color(0xFFFFB547), LightTone.amber)),
             ),
             if (onClear != null && !locked) ...[
               const SizedBox(width: 4),
               IconButton(
                 onPressed: _savingWorkshop ? null : onClear,
                 icon: const Icon(Icons.close_rounded, size: 16),
-                color: const Color(0xFF9AA3BE),
+                color: context.tone(const Color(0xFF9AA3BE), LightTone.inkSoft),
                 tooltip: 'Clear \u2014 the bay is still held',
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
@@ -1932,8 +2138,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ] else if (!locked) ...[
               const SizedBox(width: 6),
-              const Icon(Icons.chevron_right_rounded,
-                  size: 18, color: Color(0xFF6B7490)),
+              Icon(Icons.chevron_right_rounded, size: 18, color: _muted),
             ],
           ]),
         ),
@@ -1941,6 +2146,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
   Widget _card({required Widget child, Color? borderColor}) {
+    if (context.isLight) {
+      // A plain white card. The web's blur would only cost the phone frames:
+      // nothing shows through an opaque card.
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: LightTone.card,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: borderColor ?? LightTone.line),
+          ),
+          child: child,
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
       child: ClipRRect(
@@ -1963,7 +2184,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _cardTitle(IconData icon, String title, {Color? color}) {
-    final c = color ?? AppTheme.primary;
+    final c = color ?? _accent;
     return Row(children: [
       Container(
         width: 32, height: 32,
@@ -1977,7 +2198,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       const SizedBox(width: 10),
       Text(title, style: GoogleFonts.spaceGrotesk(
           fontSize: 14, fontWeight: FontWeight.w800,
-          color: const Color(0xFFdfe2f0))),
+          color: _ink)),
     ]);
   }
 }

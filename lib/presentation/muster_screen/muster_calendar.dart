@@ -90,13 +90,14 @@ class MusterMonthSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mc = MusterColours.of(context);
     final figures = MonthFigures.of(entries, monthKey);
     return Container(
       margin: const EdgeInsets.only(top: 12),
       decoration: BoxDecoration(
-        color: kMusterPanel.withAlpha(170),
+        color: mc.panel.withAlpha(170),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: kMusterEdge.withAlpha(expanded ? 70 : 45)),
+        border: Border.all(color: mc.edge.withAlpha(expanded ? 70 : 45)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         InkWell(
@@ -108,12 +109,12 @@ class MusterMonthSection extends StatelessWidget {
               AnimatedRotation(
                 turns: expanded ? 0.25 : 0,
                 duration: const Duration(milliseconds: 160),
-                child: const Icon(Icons.chevron_right, color: kMusterMuted, size: 18),
+                child: Icon(Icons.chevron_right, color: mc.muted, size: 18),
               ),
               const SizedBox(width: 6),
               Text(_label,
                   style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w700)),
+                      color: mc.text, fontSize: 13.5, fontWeight: FontWeight.w700)),
               const SizedBox(width: 14),
               Expanded(
                 child: Text(
@@ -121,7 +122,7 @@ class MusterMonthSection extends StatelessWidget {
                     textAlign: TextAlign.right,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.spaceGrotesk(color: kMusterMuted, fontSize: 11)),
+                    style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 11)),
               ),
             ]),
           ),
@@ -133,17 +134,19 @@ class MusterMonthSection extends StatelessWidget {
               const gap = 18.0, sideMin = 260.0;
               final cell = ((c.maxWidth - sideMin - gap) / 7).clamp(64.0, 150.0);
               final side = c.maxWidth - cell * 7 - gap;
-              final grid = _grid(cell);
               final details = _MonthDetails(entries: entries, figures: figures);
               if (side >= 220) {
                 return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  grid,
+                  _grid(mc, cell),
                   const SizedBox(width: gap),
                   Expanded(child: details),
                 ]);
               }
+              // A phone: seven 64 px days would run off the side, so the
+              // days share the width instead.
+              final fit = cell * 7 <= c.maxWidth ? cell : c.maxWidth / 7;
               return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                grid,
+                _grid(mc, fit),
                 const SizedBox(height: 14),
                 details,
               ]);
@@ -153,7 +156,7 @@ class MusterMonthSection extends StatelessWidget {
     );
   }
 
-  Widget _grid(double cell) {
+  Widget _grid(MusterColours mc, double cell) {
     final p = monthKey.split('-');
     final year = int.parse(p[0]), month = int.parse(p[1]);
     final byDay = <String, List<MusterDay>>{};
@@ -172,7 +175,7 @@ class MusterMonthSection extends StatelessWidget {
                 padding: const EdgeInsets.only(left: 6, bottom: 6),
                 child: Text(n.toUpperCase(),
                     style: GoogleFonts.spaceGrotesk(
-                        color: kMusterMuted,
+                        color: mc.muted,
                         fontSize: 9,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.8)),
@@ -231,7 +234,8 @@ class _DayCell extends StatelessWidget {
     final isToday = day.year == today.year && day.month == today.month && day.day == today.day;
     final future = DateTime(day.year, day.month, day.day)
         .isAfter(DateTime(today.year, today.month, today.day));
-    final lead = kinds.isEmpty ? null : musterKindColour(kinds.first);
+    final mc = MusterColours.of(context);
+    final lead = kinds.isEmpty ? null : mc.kind(kinds.first);
     // An amber manpower zero means "checked, nobody on site", as on the old
     // tiles; it must not read like an ordinary teal day.
     final manpower = entries.where((e) => e.kind == MusterKind.manpower).toList();
@@ -242,13 +246,13 @@ class _DayCell extends StatelessWidget {
     final pills = <Widget>[
       if (manpower.isNotEmpty)
         _Pill(
-            colour: emptyManpower ? kMusterAmber : kMusterTeal,
+            colour: emptyManpower ? mc.amber : mc.teal,
             icon: Icons.groups,
             text: '$heads'),
       for (final k in kinds)
         if (k != MusterKind.manpower)
           _Pill(
-            colour: musterKindColour(k),
+            colour: mc.kind(k),
             icon: musterKindIcon(k),
             text: k == MusterKind.other && others > 1 ? '$others' : null,
           ),
@@ -266,33 +270,40 @@ class _DayCell extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(6, 5, 5, 4),
       decoration: BoxDecoration(
         color: lead == null
-            ? kMusterField.withAlpha(future ? 60 : 130)
+            ? mc.field.withAlpha(future ? 60 : 130)
             : lead.withAlpha(24),
         borderRadius: BorderRadius.circular(9),
         border: Border.all(
           color: isToday
-              ? Colors.white.withAlpha(170)
+              ? mc.text.withAlpha(170)
               : owed
-                  ? kMusterAmber.withAlpha(150)
+                  ? mc.amber.withAlpha(150)
                   : lead == null
-                      ? kMusterEdge.withAlpha(future ? 20 : 40)
+                      ? mc.edge.withAlpha(future ? 20 : 40)
                       : lead.withAlpha(90),
           width: isToday || owed ? 1.3 : 1,
         ),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Text('${day.day}',
-              style: GoogleFonts.spaceGrotesk(
-                  color: kinds.isEmpty
-                      ? (future ? kMusterMuted.withAlpha(110) : kMusterMuted)
-                      : Colors.white,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800)),
-          const Spacer(),
+          // Expanded rather than Text + Spacer: on a phone's narrow day the
+          // flag may leave too little room, and the number is then cut off
+          // instead of overflowing.
+          Expanded(
+            child: Text('${day.day}',
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.clip,
+                style: GoogleFonts.spaceGrotesk(
+                    color: kinds.isEmpty
+                        ? (future ? (mc.isDark ? mc.muted.withAlpha(110) : mc.textFaint) : mc.muted)
+                        : mc.text,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800)),
+          ),
           if (session || owed)
             Icon(Icons.flag_rounded,
-                size: 11, color: owed ? kMusterAmber : kMusterMuted.withAlpha(200)),
+                size: 11, color: owed ? mc.amber : mc.muted.withAlpha(200)),
         ]),
         const SizedBox(height: 3),
         Expanded(
@@ -308,9 +319,9 @@ class _DayCell extends StatelessWidget {
       waitDuration: const Duration(milliseconds: 350),
       textStyle: GoogleFonts.spaceGrotesk(color: Colors.white, fontSize: 11, height: 1.45),
       decoration: BoxDecoration(
-        color: const Color(0xFF111A33),
+        color: mc.tip,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: kMusterEdge.withAlpha(80)),
+        border: Border.all(color: mc.edge.withAlpha(80)),
       ),
       child: onTap == null
           ? cell
@@ -343,9 +354,16 @@ class _Pill extends StatelessWidget {
           Icon(icon, size: 10, color: colour),
           if (text != null) ...[
             const SizedBox(width: 2),
-            Text(text!,
-                style: GoogleFonts.spaceGrotesk(
-                    color: colour, fontSize: 10, fontWeight: FontWeight.w800, height: 1.1)),
+            // Flexible: on a phone's narrow day the number is cut short
+            // rather than overflowing; where it fits nothing changes.
+            Flexible(
+              child: Text(text!,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.clip,
+                  style: GoogleFonts.spaceGrotesk(
+                      color: colour, fontSize: 10, fontWeight: FontWeight.w800, height: 1.1)),
+            ),
           ],
         ]),
       );
@@ -368,14 +386,15 @@ class _MonthDetails extends StatelessWidget {
       return out;
     }
 
+    final mc = MusterColours.of(context);
     String po(MusterDay e) => e.poNumber.trim().isEmpty ? 'no PO' : 'PO ${e.poNumber.trim()}';
     String prog(MusterDay e) => ProjectCatalog.displayName(e.projectName);
     String plural(int n, String one, [String? many]) => '$n ${n == 1 ? one : (many ?? '${one}s')}';
 
     final blocks = <Widget>[];
     if (figures.manRows > 0) {
-      blocks.add(_block(
-        colour: kMusterTeal,
+      blocks.add(_block(mc,
+        colour: mc.teal,
         title: 'Manpower',
         figure: '${plural(figures.manDays, 'man-day')} over ${plural(figures.manRows, 'day')}',
         lines: [
@@ -387,8 +406,8 @@ class _MonthDetails extends StatelessWidget {
       ));
     }
     if (figures.workshopDays > 0) {
-      blocks.add(_block(
-        colour: kMusterAmber,
+      blocks.add(_block(mc,
+        colour: mc.amber,
         title: 'Workshop',
         figure: '${plural(figures.workshopDays, 'day')} · '
             '${inrFull(figures.workshopAccrued)} accrued (worst case)',
@@ -401,8 +420,8 @@ class _MonthDetails extends StatelessWidget {
       ));
     }
     if (figures.deadWeightDays > 0) {
-      blocks.add(_block(
-        colour: kMusterDead,
+      blocks.add(_block(mc,
+        colour: mc.dead,
         title: 'Dead weight',
         figure: '${plural(figures.deadWeightDays, 'day')} · '
             '${inrFull(figures.deadWeightDays * kDeadWeightRatePerDay)}',
@@ -412,8 +431,8 @@ class _MonthDetails extends StatelessWidget {
     if (figures.otherEntries > 0) {
       final others = entries.where((e) => e.kind == MusterKind.other).toList()
         ..sort((a, b) => a.date.compareTo(b.date));
-      blocks.add(_block(
-        colour: kMusterOther,
+      blocks.add(_block(mc,
+        colour: mc.other,
         title: 'Other',
         figure: '${plural(figures.otherEntries, 'entry', 'entries')} · a record, not a cost',
         lines: [
@@ -426,7 +445,7 @@ class _MonthDetails extends StatelessWidget {
     }
     if (blocks.isEmpty) {
       return Text('Nothing recorded this month yet.',
-          style: GoogleFonts.spaceGrotesk(color: kMusterMuted, fontSize: 11));
+          style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 11));
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       for (var i = 0; i < blocks.length; i++) ...[
@@ -436,7 +455,7 @@ class _MonthDetails extends StatelessWidget {
     ]);
   }
 
-  Widget _block({
+  Widget _block(MusterColours mc, {
     required Color colour,
     required String title,
     required String figure,
@@ -454,7 +473,7 @@ class _MonthDetails extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(title.toUpperCase(),
                 style: GoogleFonts.spaceGrotesk(
-                    color: kMusterMuted,
+                    color: mc.muted,
                     fontSize: 9,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 0.8)),
@@ -463,12 +482,12 @@ class _MonthDetails extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.spaceGrotesk(
-                    color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                    color: mc.text, fontSize: 12, fontWeight: FontWeight.w700)),
             for (final l in lines)
               Text(l,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.spaceGrotesk(color: kMusterMuted, fontSize: 10.5, height: 1.45)),
+                  style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 10.5, height: 1.45)),
           ]),
         ),
       ]);

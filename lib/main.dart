@@ -6,6 +6,7 @@ import './core/app_export.dart';
 import './routes/app_routes.dart';
 import './services/session_keepalive.dart';
 import './services/supabase_service.dart';
+import './theme/admin_tone.dart';
 import './widgets/custom_error_widget.dart';
 
 void main() async {
@@ -76,9 +77,12 @@ class MyApp extends StatelessWidget {
       builder: (context, orientation, screenType) {
         return MaterialApp.router(
           title: 'tracklog',
-          theme: AppTheme.lightTheme,
+          // The website stays dark; the Android Admin app is light (the
+          // owner, 9 Dec 2026: "make it light the admin app"). See
+          // lib/theme/admin_tone.dart.
+          theme: adminLightTheme(),
           darkTheme: AppTheme.darkTheme,
-          themeMode: ThemeMode.dark,
+          themeMode: kIsWeb ? ThemeMode.dark : ThemeMode.light,
           // 🚨 CRITICAL: NEVER REMOVE OR MODIFY
           builder: (context, child) {
             return MediaQuery(

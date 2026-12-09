@@ -130,7 +130,7 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
     final entries = _entries;
     return Scaffold(
       appBar: AppBar(
-        title: Text(s.appTitle),
+        title: const FieldAppBarTitle(),
         actions: [
           const LangSwitch(),
           PopupMenuButton<String>(

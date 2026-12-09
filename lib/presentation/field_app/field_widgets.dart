@@ -31,12 +31,12 @@ class LangSwitch extends StatelessWidget {
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            color: on ? Colors.white : Colors.transparent,
+            color: on ? FieldColors.teal : Colors.transparent,
             child: Text(label,
                 style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w800,
-                    color: on ? FieldColors.tealDark : Colors.white)),
+                    color: on ? FieldColors.onTeal : FieldColors.ink)),
           ),
         ),
       );
@@ -46,7 +46,7 @@ class LangSwitch extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
       child: Container(
         decoration: BoxDecoration(
-          border: Border.all(color: Colors.white, width: 2),
+          border: Border.all(color: FieldColors.tealDark, width: 2),
           borderRadius: BorderRadius.circular(10),
         ),
         clipBehavior: Clip.antiAlias,
@@ -55,6 +55,47 @@ class LangSwitch extends StatelessWidget {
           seg(FieldLang.hi, 'हिं'),
         ]),
       ),
+    );
+  }
+}
+
+/// The Goodyear SightLine logo, black on the app's light page: the same
+/// file the login and splash screens show. (Both logo files are black on
+/// clear; the web's dark header turns its copy white.)
+class FieldLogo extends StatelessWidget {
+  final double height;
+  const FieldLogo({super.key, this.height = 40});
+
+  static const asset = 'assets/images/goodyear-sightline-logo-single-black-1779279917234.png';
+
+  @override
+  Widget build(BuildContext context) {
+    return Image.asset(
+      asset,
+      height: height,
+      fit: BoxFit.contain,
+      semanticLabel: 'Goodyear SightLine',
+    );
+  }
+}
+
+/// The app bar's title: the logo, small, over the app's name. Used by the
+/// home screen and the access pages (waiting, blocked, ask, errors).
+class FieldAppBarTitle extends StatelessWidget {
+  const FieldAppBarTitle({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.fs;
+    return Column(
+      key: const Key('appbar-brand'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const FieldLogo(height: 14),
+        const SizedBox(height: 3),
+        Text(s.appTitle, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+      ],
     );
   }
 }
@@ -78,7 +119,7 @@ class _RoundButton extends StatelessWidget {
         iconSize: 30,
         style: IconButton.styleFrom(
           backgroundColor: FieldColors.teal,
-          foregroundColor: Colors.white,
+          foregroundColor: FieldColors.onTeal,
           disabledBackgroundColor: FieldColors.greySoft,
           disabledForegroundColor: FieldColors.line,
         ),
@@ -447,7 +488,7 @@ class UsedTile extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
-            color: filled ? FieldColors.teal : const Color(0xFFCBD3D6), width: filled ? 2 : 1),
+            color: filled ? FieldColors.tealDark : FieldColors.border, width: filled ? 2 : 1),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(children: [
@@ -478,7 +519,10 @@ class UsedTile extends StatelessWidget {
         if (open)
           Container(
             width: double.infinity,
-            color: Colors.white,
+            decoration: const BoxDecoration(
+              color: FieldColors.card,
+              border: Border(top: BorderSide(color: FieldColors.border)),
+            ),
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
             child: child,
           ),

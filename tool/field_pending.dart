@@ -49,8 +49,25 @@ Future<void> main(List<String> argv) async {
         .select('id, entry_date, project_name, submitted_name, submitted_email, payload, submitted_at')
         .eq('status', 'pending')
         .order('submitted_at');
+    // Phones asking for access (a name-only sign-in, or an older email one).
+    final asks = await db
+        .from('field_users')
+        .select('id, email, display_name, phone, requested_at')
+        .eq('status', 'requested')
+        .order('requested_at');
     write({
       'ok': true,
+      'requests': [
+        for (final r in asks)
+          {
+            'id': r['id'],
+            'who': ((r['display_name'] ?? '') as String).trim().isNotEmpty
+                ? r['display_name']
+                : (r['email'] ?? ''),
+            'phone': r['phone'] ?? '',
+            'asked_at': r['requested_at'],
+          }
+      ],
       'pending': [
         for (final r in rows)
           {

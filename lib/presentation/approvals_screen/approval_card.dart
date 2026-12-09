@@ -39,6 +39,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
   ({bool ok, String text})? _check;
 
   FieldSubmission get _sub => widget.sub;
+  ApColors get _c => ApColors.of(context);
 
   @override
   void initState() {
@@ -141,7 +142,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Widget build(BuildContext context) {
     final plan = _plan;
     return Container(
-      decoration: apCard(),
+      decoration: apCard(_c),
       padding: const EdgeInsets.all(16),
       child: LayoutBuilder(builder: (context, box) {
         final wide = box.maxWidth >= 760;
@@ -149,7 +150,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
         final planCol = _planSection(plan, box.maxWidth);
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           _header(),
-          const Divider(color: kApLine, height: 24),
+          Divider(color: _c.line, height: 24),
           if (wide)
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               SizedBox(width: 270, child: people),
@@ -163,11 +164,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
           ],
           if (_error != null) ...[
             const SizedBox(height: 12),
-            apNotice(_error!, kApRed, Icons.error_outline, key: const Key('card-error')),
+            apNotice(_error!, _c.red, Icons.error_outline, key: const Key('card-error')),
           ],
           if (_check != null) ...[
             const SizedBox(height: 12),
-            apNotice(_check!.text, _check!.ok ? kApGreen : kApRed,
+            apNotice(_check!.text, _check!.ok ? _c.green : _c.red,
                 _check!.ok ? Icons.check_circle_outline : Icons.error_outline,
                 key: const Key('check-result')),
           ],
@@ -178,7 +179,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               onPressed: _busy || plan == null || !plan.canApprove ? null : () => _dryRun(plan),
               icon: const Icon(Icons.fact_check_outlined, size: 18),
               label: const Text('Check only'),
-              style: TextButton.styleFrom(foregroundColor: kApMuted, minimumSize: const Size(48, 44)),
+              style: TextButton.styleFrom(foregroundColor: _c.muted, minimumSize: const Size(48, 44)),
             ),
             OutlinedButton.icon(
               key: const Key('reject'),
@@ -186,8 +187,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
               icon: const Icon(Icons.close, size: 18),
               label: const Text('Not approved…'),
               style: OutlinedButton.styleFrom(
-                foregroundColor: kApRed,
-                side: const BorderSide(color: kApRed),
+                foregroundColor: _c.red,
+                side: BorderSide(color: _c.red),
                 minimumSize: const Size(48, 44),
               ),
             ),
@@ -199,9 +200,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   : const Icon(Icons.check, size: 18),
               label: const Text('Approve'),
               style: FilledButton.styleFrom(
-                backgroundColor: kApTeal,
-                foregroundColor: Colors.black,
-                disabledBackgroundColor: kApLine,
+                backgroundColor: _c.teal,
+                foregroundColor: _c.onAccent,
+                disabledBackgroundColor: _c.line,
                 minimumSize: const Size(48, 44),
               ),
             ),
@@ -220,8 +221,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Wrap(spacing: 10, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
         Text(_dateLong(_sub.entryDate),
-            style: const TextStyle(color: kApText, fontSize: 18, fontWeight: FontWeight.w800)),
-        apChip(_sub.projectName ?? 'No programme', _sub.projectName == null ? kApAmber : kApTeal),
+            style: TextStyle(color: _c.text, fontSize: 18, fontWeight: FontWeight.w800)),
+        apChip(_sub.projectName ?? 'No programme', _sub.projectName == null ? _c.amber : _c.teal),
       ]),
       const SizedBox(height: 4),
       Text(
@@ -229,7 +230,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
           if (who.isNotEmpty) 'From $who',
           if (sentAt != null) 'sent ${DateFormat('d MMM, HH:mm').format(sentAt.toLocal())}',
         ].join(' · '),
-        style: const TextStyle(color: kApMuted, fontSize: 13),
+        style: TextStyle(color: _c.muted, fontSize: 13),
       ),
     ]);
   }
@@ -237,33 +238,33 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Widget _people() {
     final p = _sub.payload;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      apLabel('ATTENDANCE'),
+      apLabel(_c, 'ATTENDANCE'),
       const SizedBox(height: 6),
       Text('Head count ${p.people.length}',
           key: const Key('card-head-count'),
-          style: const TextStyle(color: kApText, fontSize: 20, fontWeight: FontWeight.w800)),
+          style: TextStyle(color: _c.text, fontSize: 20, fontWeight: FontWeight.w800)),
       const SizedBox(height: 6),
       if (p.people.isEmpty)
-        const Text('Nobody ticked.', style: TextStyle(color: kApMuted, fontSize: 13))
+        Text('Nobody ticked.', style: TextStyle(color: _c.muted, fontSize: 13))
       else
         for (final person in p.people)
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: Row(children: [
-              const Icon(Icons.person, size: 16, color: kApTeal),
+              Icon(Icons.person, size: 16, color: _c.teal),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(person.name,
-                    style: const TextStyle(color: kApText, fontSize: 14, fontWeight: FontWeight.w600)),
+                    style: TextStyle(color: _c.text, fontSize: 14, fontWeight: FontWeight.w600)),
               ),
               Text('${person.timeIn ?? '—'} – ${person.timeOut ?? '—'}',
-                  style: const TextStyle(color: kApMuted, fontSize: 13)),
+                  style: TextStyle(color: _c.muted, fontSize: 13)),
             ]),
           ),
       if (p.note.trim().isNotEmpty) ...[
         const SizedBox(height: 8),
         Text('“${p.note.trim()}”',
-            style: const TextStyle(color: kApText, fontSize: 13, fontStyle: FontStyle.italic)),
+            style: TextStyle(color: _c.text, fontSize: 13, fontStyle: FontStyle.italic)),
       ],
     ]);
   }
@@ -272,7 +273,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final narrow = width < 460;
     if (_ctxError != null) {
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        apNotice("Couldn't load the muster for this day. ${approvalsErrorText(_ctxError!)}", kApRed,
+        apNotice("Couldn't load the muster for this day. ${approvalsErrorText(_ctxError!)}", _c.red,
             Icons.error_outline),
         Align(
           alignment: Alignment.centerRight,
@@ -281,56 +282,56 @@ class _ApprovalCardState extends State<ApprovalCard> {
       ]);
     }
     if (plan == null) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(vertical: 20),
         child: Center(
             child: SizedBox(
-                width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: kApTeal))),
+                width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: _c.teal))),
       );
     }
     final unpriced = plan.lines.any((l) => !l.leftOut && l.amount == null && !_isRecord(l));
     final worst = plan.lines.any((l) => !l.leftOut && l.worstCase && (l.amount ?? 0) > 0);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      apLabel('WHAT APPROVING WRITES'),
+      apLabel(_c, 'WHAT APPROVING WRITES'),
       const SizedBox(height: 6),
       if (plan.lines.isEmpty)
-        const Text('Nothing in this entry to write.', style: TextStyle(color: kApMuted, fontSize: 13)),
+        Text('Nothing in this entry to write.', style: TextStyle(color: _c.muted, fontSize: 13)),
       for (final l in plan.lines) _line(l, narrow),
-      const Divider(color: kApLine, height: 20),
+      Divider(color: _c.line, height: 20),
       Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Total', style: TextStyle(color: kApText, fontSize: 16, fontWeight: FontWeight.w800)),
+        Text('Total', style: TextStyle(color: _c.text, fontSize: 16, fontWeight: FontWeight.w800)),
         const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
             Text(inrFull(plan.total),
                 key: const Key('plan-total'),
-                style: const TextStyle(color: kApTeal, fontSize: 20, fontWeight: FontWeight.w800)),
+                style: TextStyle(color: _c.teal, fontSize: 20, fontWeight: FontWeight.w800)),
             Text(
               [
                 'no GST (SEZ)',
                 if (worst) 'workshop at worst case',
               ].join(' · '),
               textAlign: TextAlign.end,
-              style: const TextStyle(color: kApMuted, fontSize: 11),
+              style: TextStyle(color: _c.muted, fontSize: 11),
             ),
           ]),
         ),
       ]),
       if (unpriced)
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(top: 6),
           child: Text('Plus manpower: its day rate is not on record, so it is not in the total.',
-              style: TextStyle(color: kApAmber, fontSize: 12)),
+              style: TextStyle(color: _c.amber, fontSize: 12)),
         ),
       for (final w in plan.warnings)
         Padding(
           padding: const EdgeInsets.only(top: 8),
-          child: apNotice(w, kApAmber, Icons.warning_amber_rounded),
+          child: apNotice(w, _c.amber, Icons.warning_amber_rounded),
         ),
       for (final b in plan.blockers)
         Padding(
           padding: const EdgeInsets.only(top: 8),
-          child: apNotice(b, kApRed, Icons.block, key: const Key('plan-blocker')),
+          child: apNotice(b, _c.red, Icons.block, key: const Key('plan-blocker')),
         ),
     ]);
   }
@@ -353,7 +354,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
         Text(amount,
             key: Key('amount-${l.key}'),
             style: TextStyle(
-              color: off ? kApMuted : (l.amount == null ? kApMuted : kApText),
+              color: off ? _c.muted : (l.amount == null ? _c.muted : _c.text),
               fontSize: 15,
               fontWeight: FontWeight.w700,
               decoration: off ? TextDecoration.lineThrough : null,
@@ -361,7 +362,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
         if (sub != null)
           Text(sub,
               textAlign: narrow ? TextAlign.start : TextAlign.end,
-              style: const TextStyle(color: kApMuted, fontSize: 11)),
+              style: TextStyle(color: _c.muted, fontSize: 11)),
       ],
     );
     return InkWell(
@@ -382,9 +383,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
             child: Checkbox(
               key: Key('tick-${l.key}'),
               value: !off,
-              activeColor: kApTeal,
-              checkColor: Colors.black,
-              side: const BorderSide(color: kApMuted, width: 1.5),
+              activeColor: _c.teal,
+              checkColor: _c.onAccent,
+              side: BorderSide(color: _c.muted, width: 1.5),
               onChanged: _busy
                   ? null
                   : (v) => setState(() {
@@ -400,13 +401,13 @@ class _ApprovalCardState extends State<ApprovalCard> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(l.title,
                     style: TextStyle(
-                      color: off ? kApMuted : kApText,
+                      color: off ? _c.muted : _c.text,
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                       decoration: off ? TextDecoration.lineThrough : null,
                     )),
                 if (l.detail.isNotEmpty)
-                  Text(l.detail, style: const TextStyle(color: kApMuted, fontSize: 12)),
+                  Text(l.detail, style: TextStyle(color: _c.muted, fontSize: 12)),
                 if (narrow) ...[const SizedBox(height: 2), amountCol],
               ]),
             ),
@@ -444,6 +445,7 @@ class _ApproveDialog extends StatefulWidget {
 
 class _ApproveDialogState extends State<_ApproveDialog> {
   final _note = TextEditingController();
+  ApColors get _c => ApColors.of(context);
 
   @override
   void dispose() {
@@ -454,24 +456,24 @@ class _ApproveDialogState extends State<_ApproveDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      backgroundColor: kApSurface,
-      title: const Text('Approve this entry?', style: TextStyle(color: kApText)),
+      backgroundColor: _c.surface,
+      title: Text('Approve this entry?', style: TextStyle(color: _c.text)),
       content: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(widget.heading, style: const TextStyle(color: kApMuted, fontSize: 13)),
+          Text(widget.heading, style: TextStyle(color: _c.muted, fontSize: 13)),
           const SizedBox(height: 12),
           Text('Adds ${inrFull(widget.total)} to the records.',
               key: const Key('approve-total'),
-              style: const TextStyle(color: kApText, fontSize: 16, fontWeight: FontWeight.w700)),
+              style: TextStyle(color: _c.text, fontSize: 16, fontWeight: FontWeight.w700)),
           if (widget.worstCase)
-            const Text('Workshop is counted at the full day rate (worst case).',
-                style: TextStyle(color: kApMuted, fontSize: 12)),
+            Text('Workshop is counted at the full day rate (worst case).',
+                style: TextStyle(color: _c.muted, fontSize: 12)),
           const SizedBox(height: 14),
           TextField(
             key: const Key('approve-note'),
             controller: _note,
-            style: const TextStyle(color: kApText),
-            decoration: apInput('Note (optional)'),
+            style: TextStyle(color: _c.text),
+            decoration: apInput(_c, 'Note (optional)'),
           ),
         ]),
       ),
@@ -479,7 +481,7 @@ class _ApproveDialogState extends State<_ApproveDialog> {
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(
           key: const Key('approve-confirm'),
-          style: FilledButton.styleFrom(backgroundColor: kApTeal, foregroundColor: Colors.black),
+          style: FilledButton.styleFrom(backgroundColor: _c.teal, foregroundColor: _c.onAccent),
           onPressed: () => Navigator.of(context).pop((note: _note.text.trim())),
           child: const Text('Approve'),
         ),
@@ -498,6 +500,7 @@ class _RejectDialog extends StatefulWidget {
 
 class _RejectDialogState extends State<_RejectDialog> {
   final _reason = TextEditingController();
+  ApColors get _c => ApColors.of(context);
 
   @override
   void dispose() {
@@ -509,11 +512,11 @@ class _RejectDialogState extends State<_RejectDialog> {
   Widget build(BuildContext context) {
     final empty = _reason.text.trim().isEmpty;
     return AlertDialog(
-      backgroundColor: kApSurface,
-      title: const Text('Not approved', style: TextStyle(color: kApText)),
+      backgroundColor: _c.surface,
+      title: Text('Not approved', style: TextStyle(color: _c.text)),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Say why. The technician sees this on their phone.',
-            style: TextStyle(color: kApMuted, fontSize: 13)),
+        Text('Say why. The technician sees this on their phone.',
+            style: TextStyle(color: _c.muted, fontSize: 13)),
         const SizedBox(height: 12),
         TextField(
           key: const Key('reject-reason'),
@@ -521,8 +524,8 @@ class _RejectDialogState extends State<_RejectDialog> {
           autofocus: true,
           maxLines: 3,
           minLines: 2,
-          style: const TextStyle(color: kApText),
-          decoration: apInput('Reason'),
+          style: TextStyle(color: _c.text),
+          decoration: apInput(_c, 'Reason'),
           onChanged: (_) => setState(() {}),
         ),
       ]),
@@ -530,7 +533,7 @@ class _RejectDialogState extends State<_RejectDialog> {
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(
           key: const Key('reject-confirm'),
-          style: FilledButton.styleFrom(backgroundColor: kApRed, foregroundColor: Colors.black),
+          style: FilledButton.styleFrom(backgroundColor: _c.red, foregroundColor: _c.onAccent),
           onPressed: empty ? null : () => Navigator.of(context).pop(_reason.text.trim()),
           child: const Text('Not approved'),
         ),

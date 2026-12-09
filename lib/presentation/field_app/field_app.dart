@@ -251,7 +251,7 @@ class _Frame extends StatelessWidget {
     final s = context.fs;
     return Scaffold(
       appBar: AppBar(
-        title: Text(s.appTitle),
+        title: const FieldAppBarTitle(),
         actions: [
           const LangSwitch(),
           if (onSignOut != null)
@@ -337,7 +337,7 @@ class _AskAccessScreenState extends State<_AskAccessScreen> {
             child: Form(
               key: _form,
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                const Icon(Icons.badge_outlined, size: 64, color: FieldColors.teal),
+                const Icon(Icons.badge_outlined, size: 64, color: FieldColors.tealDark),
                 const SizedBox(height: 10),
                 Text(s.askTitle,
                     textAlign: TextAlign.center,

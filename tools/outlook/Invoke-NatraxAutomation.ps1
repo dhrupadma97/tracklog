@@ -117,9 +117,10 @@ if (-not $me) { Write-Log 'Could not tell your own address; no report email sent
 function ConvertTo-Html([string]$s) { [System.Net.WebUtility]::HtmlEncode($s) -replace "`n", '<br>' }
 function Format-Inr([double]$v) { [string][char]0x20B9 + $v.ToString('N0', [Globalization.CultureInfo]'en-IN') }
 
-# Field-app entries waiting for approval: one email listing every entry not
-# mailed before. field-notified.json keeps the ids still waiting, so each
-# entry is mailed once however long it waits. No prices in the email: they
+# Field-app entries waiting for approval, and phones asking to use the field
+# app: one email listing every one not mailed before. field-notified.json
+# keeps the ids still waiting (entries and requests together: both are uuids),
+# so each is mailed once however long it waits. No prices in the email: they
 # are worked out in TrackLog → Approvals, from the PO in force that day.
 try {
   $fp = if (Test-Path -LiteralPath $fieldPendingPath) {
@@ -135,29 +136,63 @@ try {
     # pipeline as one object, which @() would nest and -notcontains miss.
     $seen = @(if (Test-Path -LiteralPath $seenPath) {
       (Get-Content -LiteralPath $seenPath -Raw -Encoding UTF8 | ConvertFrom-Json).ids })
-    $pending = @($fp.pending)
+    $pending = @($fp.pending | Where-Object { $_ })
+    # Phones asking for access. Absent from a file written by an older
+    # field_pending.dart: then there are none, not one empty one (@($null)
+    # would be one item).
+    $requests = @($fp.requests | Where-Object { $_ })
     $new = @($pending | Where-Object { $seen -notcontains $_.id })
-    if ($new.Count -gt 0) {
-      $rows = ($new | ForEach-Object {
-        "<tr><td style='padding:4px 10px'>$(ConvertTo-Html $_.date)</td>" +
-        "<td style='padding:4px 10px'>$(ConvertTo-Html $_.project)</td>" +
-        "<td style='padding:4px 10px'>$(ConvertTo-Html $_.who)</td>" +
-        "<td style='padding:4px 10px'>$(ConvertTo-Html $_.summary)</td></tr>" }) -join ''
+    $newAsks = @($requests | Where-Object { $seen -notcontains $_.id })
+    if ($new.Count -gt 0 -or $newAsks.Count -gt 0) {
+      $cell = "style='padding:4px 10px'"
+      $head = "<table style='border-collapse:collapse' border='1'><tr style='background:#f1f5f9'>"
       $word = if ($new.Count -eq 1) { 'entry' } else { 'entries' }
+      $phones = if ($newAsks.Count -eq 1) { 'phone' } else { 'phones' }
+      $html = "<div style='font-family:Segoe UI,Arial;font-size:14px'>"
+      if ($newAsks.Count -gt 0) {
+        $askRows = ($newAsks | ForEach-Object {
+          $r = $_  # inside catch, $_ is the error
+          $asked = try {
+            $at = [datetimeoffset]::Parse([string]$r.asked_at, [Globalization.CultureInfo]::InvariantCulture)
+            $at.LocalDateTime.ToString('d MMM yyyy, HH:mm', [Globalization.CultureInfo]'en-GB')
+          } catch { [string]$r.asked_at }
+          "<tr><td $cell>$(ConvertTo-Html $r.who)</td><td $cell>$(ConvertTo-Html $r.phone)</td>" +
+          "<td $cell>$(ConvertTo-Html $asked)</td></tr>" }) -join ''
+        $html += "<p>$($newAsks.Count) $phones signed in to TrackLog Field and asked to join. " +
+          "A phone can send entries only once you approve it.</p>" +
+          "$head<th $cell>Name</th><th $cell>Phone</th><th $cell>Asked on</th></tr>$askRows</table>"
+      }
+      if ($new.Count -gt 0) {
+        $rows = ($new | ForEach-Object {
+          "<tr><td $cell>$(ConvertTo-Html $_.date)</td>" +
+          "<td $cell>$(ConvertTo-Html $_.project)</td>" +
+          "<td $cell>$(ConvertTo-Html $_.who)</td>" +
+          "<td $cell>$(ConvertTo-Html $_.summary)</td></tr>" }) -join ''
+        $html += "<p>Your technician sent $($new.Count) $word from TrackLog Field. Nothing is in the muster until you approve.</p>" +
+          "$head<th $cell>Day</th><th $cell>Programme</th>" +
+          "<th $cell>From</th><th $cell>What</th></tr>$rows</table>"
+      }
+      $todo = @()
+      if ($newAsks.Count -gt 0) { $todo += "approve or block the $phones" }
+      if ($new.Count -gt 0) { $todo += "see the cost and approve or reject the $word" }
+      $html += "<p>Open TrackLog &rarr; <b>Approvals</b> &rarr; Waiting to $($todo -join ', and to '): " +
+        "<a href='https://sightlinevalidation.web.app'>sightlinevalidation.web.app</a>, or the TrackLog Admin app.</p></div>"
+      $subject = if ($new.Count -gt 0 -and $newAsks.Count -gt 0) {
+        "[TrackLog] $($new.Count) field $word and $($newAsks.Count) $phones waiting for your approval"
+      } elseif ($newAsks.Count -gt 0) {
+        "[TrackLog] $($newAsks.Count) $phones asking to join"
+      } else {
+        "[TrackLog] $($new.Count) field $word waiting for your approval"
+      }
       $m = $outlook.CreateItem(0)
       $m.To = $me
-      $m.Subject = "[TrackLog] $($new.Count) field $word waiting for your approval"
-      $m.HTMLBody = "<div style='font-family:Segoe UI,Arial;font-size:14px'>" +
-        "<p>Your technician sent $($new.Count) $word from TrackLog Field. Nothing is in the muster until you approve.</p>" +
-        "<table style='border-collapse:collapse' border='1'><tr style='background:#f1f5f9'>" +
-        "<th style='padding:4px 10px'>Day</th><th style='padding:4px 10px'>Programme</th>" +
-        "<th style='padding:4px 10px'>From</th><th style='padding:4px 10px'>What</th></tr>$rows</table>" +
-        "<p>Open TrackLog &rarr; <b>Approvals</b> to see the cost and approve or reject: " +
-        "<a href='https://sightlinevalidation.web.app'>sightlinevalidation.web.app</a>, or the TrackLog Admin app.</p></div>"
+      $m.Subject = $subject
+      $m.HTMLBody = $html
       $m.Send()
-      Write-Log "Field entries: emailed you about $($new.Count) new waiting $word."
+      if ($new.Count -gt 0) { Write-Log "Field entries: emailed you about $($new.Count) new waiting $word." }
+      if ($newAsks.Count -gt 0) { Write-Log "Field app: emailed you about $($newAsks.Count) new $phones asking to join." }
     }
-    @{ at = (Get-Date).ToString('s'); ids = @($pending | ForEach-Object { $_.id }) } |
+    @{ at = (Get-Date).ToString('s'); ids = @(@($pending) + @($requests) | ForEach-Object { $_.id }) } |
       ConvertTo-Json | Set-Content -LiteralPath $seenPath -Encoding UTF8
   }
 } catch {

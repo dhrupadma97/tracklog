@@ -102,7 +102,7 @@ class FieldMyEntries extends StatelessWidget {
                     child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       const Padding(
                         padding: EdgeInsets.only(top: 3, right: 8),
-                        child: Icon(Icons.circle, size: 9, color: FieldColors.teal),
+                        child: Icon(Icons.circle, size: 9, color: FieldColors.tealDark),
                       ),
                       Expanded(child: Text(line, style: const TextStyle(fontSize: 18))),
                     ]),
@@ -150,7 +150,9 @@ class FieldMyEntries extends StatelessWidget {
             TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancel)),
             FilledButton(
               key: const Key('withdraw-ok'),
-              style: FilledButton.styleFrom(backgroundColor: FieldColors.red),
+              // White on this red is 5.8:1 (the theme's text on cyan is dark).
+              style: FilledButton.styleFrom(
+                  backgroundColor: FieldColors.red, foregroundColor: Colors.white),
               onPressed: () => Navigator.of(ctx).pop(true),
               child: Text(s.withdraw),
             ),

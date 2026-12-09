@@ -25,14 +25,23 @@ import 'muster_prefs.dart';
 /// Contract manpower bills in man-days, so the headcount recorded here is what
 /// draws the PO down. Kept as an interim register until a permanent technician
 /// is in place.
-class MusterScreen extends StatefulWidget {
+class MusterScreen extends StatelessWidget {
   const MusterScreen({super.key});
 
+  // The light-theme fix sits above the screen's state, so the sheets and
+  // dialogs it opens (from the state's own context) get it too.
   @override
-  State<MusterScreen> createState() => _MusterScreenState();
+  Widget build(BuildContext context) => musterTheme(context, const _MusterScreenBody());
 }
 
-class _MusterScreenState extends State<MusterScreen> {
+class _MusterScreenBody extends StatefulWidget {
+  const _MusterScreenBody();
+
+  @override
+  State<_MusterScreenBody> createState() => _MusterScreenState();
+}
+
+class _MusterScreenState extends State<_MusterScreenBody> {
   /// Only the first read swaps the page for a spinner. Every later one —
   /// after a save, or a day marked on another screen — refreshes in place
   /// behind a thin bar, so the page keeps its scroll position. A save used to
@@ -90,13 +99,14 @@ class _MusterScreenState extends State<MusterScreen> {
   MusterKind? _kindFilter;
 
   // One palette for the screen and its panels (muster_palette.dart).
-  static const _teal = kMusterTeal;
-  static const _amber = kMusterAmber;
-  static const _red = kMusterRed;
-  static const _green = kMusterGreen;
-  static const _muted = kMusterMuted;
-  static const _deadColour = kMusterDead;
-  static const _otherColour = kMusterOther;
+  MusterColours get _mc => MusterColours.of(context);
+  Color get _teal => _mc.teal;
+  Color get _amber => _mc.amber;
+  Color get _red => _mc.red;
+  Color get _green => _mc.green;
+  Color get _muted => _mc.muted;
+  Color get _deadColour => _mc.dead;
+  Color get _otherColour => _mc.other;
 
   final _inr = NumberFormat.currency(
       locale: 'en_IN', symbol: '₹ ', decimalDigits: 0);
@@ -294,7 +304,7 @@ class _MusterScreenState extends State<MusterScreen> {
       content: Text(msg,
           style: GoogleFonts.spaceGrotesk(
               color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-      backgroundColor: error ? AppTheme.error : AppTheme.success,
+      backgroundColor: error ? _mc.errorFill : _mc.okFill,
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       margin: const EdgeInsets.all(16),
@@ -490,7 +500,7 @@ class _MusterScreenState extends State<MusterScreen> {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: kMusterPanel,
+          backgroundColor: _mc.panel,
           title: Text('Not saved',
               style: GoogleFonts.spaceGrotesk(
                   color: _red, fontSize: 16, fontWeight: FontWeight.w800)),
@@ -498,7 +508,7 @@ class _MusterScreenState extends State<MusterScreen> {
               '${done.isEmpty ? 'Nothing was booked.' : 'Booked ${done.join(' and ')}, then it stopped.'}\n\n'
               'The database said: $e',
               style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white70, fontSize: 12.5, height: 1.5)),
+                  color: _mc.textSoft, fontSize: 12.5, height: 1.5)),
           actions: [
             TextButton(
                 onPressed: () => Navigator.pop(ctx),
@@ -514,7 +524,7 @@ class _MusterScreenState extends State<MusterScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF050811),
+      backgroundColor: _mc.field,
       // Shown even with no manpower PO loaded: an "other" entry needs none.
       floatingActionButton: _readOnly
           ? null
@@ -536,23 +546,23 @@ class _MusterScreenState extends State<MusterScreen> {
           ),
         ),
         Positioned.fill(
-            child: Container(color: const Color(0xFF050811).withAlpha(215))),
+            child: Container(color: _mc.field.withAlpha(_mc.isDark ? 215 : 242))),
         SafeArea(
           // Only the very first read shows a spinner. After that the page
           // stays put while it refreshes, at the same scroll position.
           child: _loading && !_loaded
-              ? const Center(child: CircularProgressIndicator(color: _teal))
+              ? Center(child: CircularProgressIndicator(color: _teal))
               : _error != null && !_loaded
                   ? _errorView()
                   : RefreshIndicator(
                       onRefresh: () => _load(withSessions: true),
                       color: _teal,
-                      backgroundColor: const Color(0xFF0A1025),
+                      backgroundColor: _mc.panel,
                       child: _page(),
                     ),
         ),
         if (_refreshing)
-          const Positioned(
+          Positioned(
             top: 0,
             left: 0,
             right: 0,
@@ -694,10 +704,10 @@ class _MusterScreenState extends State<MusterScreen> {
     final picked = await showDialog<Object>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: kMusterPanel,
+        backgroundColor: _mc.panel,
         title: Text(DateFormat('EEEE, d MMMM yyyy').format(day),
             style: GoogleFonts.spaceGrotesk(
-                color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
+                color: _mc.text, fontSize: 16, fontWeight: FontWeight.w800)),
         content: SizedBox(
           width: 520,
           child: SingleChildScrollView(
@@ -731,11 +741,11 @@ class _MusterScreenState extends State<MusterScreen> {
 
   Widget _errorView() => Center(
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          const Icon(Icons.error_outline, color: Colors.redAccent, size: 44),
+          Icon(Icons.error_outline, color: _mc.errorIcon, size: 44),
           const SizedBox(height: 10),
           Text('Could not load the muster',
               style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white70,
+                  color: _mc.textSoft,
                   fontSize: 15,
                   fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
@@ -761,14 +771,14 @@ class _MusterScreenState extends State<MusterScreen> {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: _teal.withAlpha(77)),
           ),
-          child: const Icon(Icons.how_to_reg, color: _teal, size: 20),
+          child: Icon(Icons.how_to_reg, color: _teal, size: 20),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Muster',
                 style: GoogleFonts.spaceGrotesk(
-                    color: Colors.white,
+                    color: _mc.text,
                     fontSize: 20,
                     fontWeight: FontWeight.w800)),
             Text(
@@ -783,11 +793,11 @@ class _MusterScreenState extends State<MusterScreen> {
             width: 36,
             height: 36,
             decoration: BoxDecoration(
-              color: const Color(0xFF0A1025).withAlpha(180),
+              color: _mc.panel.withAlpha(180),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
+              border: Border.all(color: _mc.edge.withAlpha(120)),
             ),
-            child: const Icon(Icons.refresh, color: _muted, size: 18),
+            child: Icon(Icons.refresh, color: _muted, size: 18),
           ),
         ),
       ]);
@@ -840,16 +850,16 @@ class _MusterScreenState extends State<MusterScreen> {
   Widget _emptyRegister() => Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: const Color(0xFF0A1025).withAlpha(160),
+          color: _mc.panel.withAlpha(160),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFF849495).withAlpha(60)),
+          border: Border.all(color: _mc.edge.withAlpha(60)),
         ),
         child: Column(children: [
-          const Icon(Icons.event_busy, color: _muted, size: 32),
+          Icon(Icons.event_busy, color: _muted, size: 32),
           const SizedBox(height: 10),
           Text('No days recorded yet',
               style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white70,
+                  color: _mc.textSoft,
                   fontSize: 14,
                   fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
@@ -888,17 +898,17 @@ class _MusterScreenState extends State<MusterScreen> {
       margin: const EdgeInsets.only(top: 6),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
-        color: const Color(0xFF0A1025).withAlpha(200),
+        color: _mc.panel.withAlpha(200),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF849495).withAlpha(60)),
+        border: Border.all(color: _mc.edge.withAlpha(60)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Icon(Icons.history, color: _muted, size: 16),
+          Icon(Icons.history, color: _muted, size: 16),
           const SizedBox(width: 8),
           Text('Full register',
               style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white,
+                  color: _mc.text,
                   fontSize: 13,
                   fontWeight: FontWeight.w700)),
           const Spacer(),
@@ -936,12 +946,12 @@ class _MusterScreenState extends State<MusterScreen> {
         // The calendar's key. Each mark is also named in the day's tooltip,
         // so no kind is told apart by colour alone.
         Wrap(spacing: 16, runSpacing: 6, children: [
-          _legend(kMusterTeal, Icons.groups, 'Manpower (number on site)'),
-          _legend(kMusterAmber, Icons.home_repair_service, 'Workshop'),
-          _legend(kMusterDead, Icons.fitness_center, 'Dead weight'),
-          _legend(kMusterOther, Icons.playlist_add_check, 'Other'),
-          _legend(kMusterMuted, Icons.flag_rounded, 'Track session'),
-          _legend(kMusterAmber, Icons.flag_rounded, 'Track session, muster not filled in'),
+          _legend(_mc.teal, Icons.groups, 'Manpower (number on site)'),
+          _legend(_mc.amber, Icons.home_repair_service, 'Workshop'),
+          _legend(_mc.dead, Icons.fitness_center, 'Dead weight'),
+          _legend(_mc.other, Icons.playlist_add_check, 'Other'),
+          _legend(_mc.muted, Icons.flag_rounded, 'Track session'),
+          _legend(_mc.amber, Icons.flag_rounded, 'Track session, muster not filled in'),
         ]),
       ]),
     );
@@ -972,7 +982,7 @@ class _MusterScreenState extends State<MusterScreen> {
           border: Border.all(
               color: on
                   ? accent.withAlpha(130)
-                  : const Color(0xFF849495).withAlpha(70)),
+                  : _mc.edge.withAlpha(70)),
         ),
         child: Text('$label  $count',
             style: GoogleFonts.spaceGrotesk(
@@ -1018,12 +1028,12 @@ class _MusterScreenState extends State<MusterScreen> {
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: const Color(0xFF0A1025).withAlpha(170),
+          color: _mc.panel.withAlpha(170),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
               color: d.kind != MusterKind.manpower || emptyManpowerDay
                   ? accent.withAlpha(60)
-                  : const Color(0xFF849495).withAlpha(60)),
+                  : _mc.edge.withAlpha(60)),
         ),
         child: Row(children: [
           Container(
@@ -1055,7 +1065,7 @@ class _MusterScreenState extends State<MusterScreen> {
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(DateFormat('EEE, d MMM yyyy').format(d.date),
                   style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white,
+                      color: _mc.text,
                       fontSize: 13,
                       fontWeight: FontWeight.w600)),
               Text(
@@ -1069,7 +1079,7 @@ class _MusterScreenState extends State<MusterScreen> {
             ]),
           ),
           if (!_readOnly)
-            const Icon(Icons.chevron_right, color: _muted, size: 18),
+            Icon(Icons.chevron_right, color: _muted, size: 18),
         ]),
       ),
     );
@@ -1085,7 +1095,7 @@ class _MusterScreenState extends State<MusterScreen> {
       return showDialog<void>(
         context: context,
         builder: (ctx) => Dialog(
-          backgroundColor: kMusterPanel,
+          backgroundColor: _mc.panel,
           insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 28),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
@@ -1100,7 +1110,7 @@ class _MusterScreenState extends State<MusterScreen> {
     }
     return showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF0A1025),
+      backgroundColor: _mc.panel,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
@@ -1168,7 +1178,7 @@ class _MusterScreenState extends State<MusterScreen> {
             child: Column(mainAxisSize: MainAxisSize.min, children: [
             Text(existing == null ? 'Mark a day' : 'Edit day',
                 style: GoogleFonts.spaceGrotesk(
-                    color: Colors.white,
+                    color: _mc.text,
                     fontSize: 17,
                     fontWeight: FontWeight.w800)),
             const SizedBox(height: 16),
@@ -1347,13 +1357,13 @@ class _MusterScreenState extends State<MusterScreen> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF050811).withAlpha(160),
+                  color: _mc.field.withAlpha(160),
                   borderRadius: BorderRadius.circular(12),
                   border:
-                      Border.all(color: const Color(0xFF849495).withAlpha(90)),
+                      Border.all(color: _mc.edge.withAlpha(90)),
                 ),
                 child: Row(children: [
-                  const Icon(Icons.currency_rupee, color: _muted, size: 18),
+                  Icon(Icons.currency_rupee, color: _muted, size: 18),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -1361,7 +1371,7 @@ class _MusterScreenState extends State<MusterScreen> {
                             ? 'Flat ${_inr.format(kDeadWeightRatePerDay)} per day of hire  ·  250 kg'
                             : 'Flat ${_inr.format(kWorkshopRatePerDay)} per operational day',
                         style: GoogleFonts.spaceGrotesk(
-                            color: Colors.white70, fontSize: 13)),
+                            color: _mc.textSoft, fontSize: 13)),
                   ),
                 ]),
               )
@@ -1369,18 +1379,18 @@ class _MusterScreenState extends State<MusterScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: const Color(0xFF050811).withAlpha(160),
+                color: _mc.field.withAlpha(160),
                 borderRadius: BorderRadius.circular(12),
                 border:
-                    Border.all(color: const Color(0xFF849495).withAlpha(90)),
+                    Border.all(color: _mc.edge.withAlpha(90)),
               ),
               child: Row(children: [
-                const Icon(Icons.groups, color: _muted, size: 18),
+                Icon(Icons.groups, color: _muted, size: 18),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text('People on site',
                       style: GoogleFonts.spaceGrotesk(
-                          color: Colors.white70, fontSize: 13)),
+                          color: _mc.textSoft, fontSize: 13)),
                 ),
                 _stepBtn(Icons.remove,
                     () => setSheet(() => count = count > 0 ? count - 1 : 0)),
@@ -1389,7 +1399,7 @@ class _MusterScreenState extends State<MusterScreen> {
                   alignment: Alignment.center,
                   child: Text('$count',
                       style: GoogleFonts.spaceGrotesk(
-                          color: Colors.white,
+                          color: _mc.text,
                           fontSize: 19,
                           fontWeight: FontWeight.w800)),
                 ),
@@ -1420,20 +1430,20 @@ class _MusterScreenState extends State<MusterScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
-                color: const Color(0xFF050811).withAlpha(160),
+                color: _mc.field.withAlpha(160),
                 borderRadius: BorderRadius.circular(12),
                 border:
-                    Border.all(color: const Color(0xFF849495).withAlpha(90)),
+                    Border.all(color: _mc.edge.withAlpha(90)),
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
                   value: po.isEmpty ? null : po,
                   isExpanded: true,
-                  dropdownColor: const Color(0xFF0A1025),
+                  dropdownColor: _mc.panel,
                   hint: Text('${kind.label} PO',
                       style: GoogleFonts.spaceGrotesk(
                           color: _muted, fontSize: 13)),
-                  icon: const Icon(Icons.arrow_drop_down, color: _muted),
+                  icon: Icon(Icons.arrow_drop_down, color: _muted),
                   items: _posFor(kind).map((p) {
                     final n = (p['po_number'] as String? ?? '').trim();
                     final st = (p['po_status'] as String? ?? '');
@@ -1441,7 +1451,7 @@ class _MusterScreenState extends State<MusterScreen> {
                       value: n,
                       child: Text('PO $n${st == 'active' ? '' : ' ($st)'}',
                           style: GoogleFonts.spaceGrotesk(
-                              color: Colors.white, fontSize: 13)),
+                              color: _mc.text, fontSize: 13)),
                     );
                   }).toList(),
                   onChanged: (v) => setSheet(() => po = v ?? ''),
@@ -1457,10 +1467,10 @@ class _MusterScreenState extends State<MusterScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
               decoration: BoxDecoration(
-                color: const Color(0xFF050811).withAlpha(160),
+                color: _mc.field.withAlpha(160),
                 borderRadius: BorderRadius.circular(12),
                 border:
-                    Border.all(color: const Color(0xFF849495).withAlpha(90)),
+                    Border.all(color: _mc.edge.withAlpha(90)),
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
@@ -1468,17 +1478,17 @@ class _MusterScreenState extends State<MusterScreen> {
                       ? project
                       : null,
                   isExpanded: true,
-                  dropdownColor: const Color(0xFF0A1025),
+                  dropdownColor: _mc.panel,
                   hint: Text('Project',
                       style: GoogleFonts.spaceGrotesk(
                           color: _muted, fontSize: 13)),
-                  icon: const Icon(Icons.arrow_drop_down, color: _muted),
+                  icon: Icon(Icons.arrow_drop_down, color: _muted),
                   items: ProjectCatalog.displayNames
                       .map((p) => DropdownMenuItem(
                             value: p,
                             child: Text(p,
                                 style: GoogleFonts.spaceGrotesk(
-                                    color: Colors.white, fontSize: 13)),
+                                    color: _mc.text, fontSize: 13)),
                           ))
                       .toList(),
                   onChanged: (v) => setSheet(() => project = v ?? project),
@@ -1490,21 +1500,21 @@ class _MusterScreenState extends State<MusterScreen> {
             TextField(
               controller: notes,
               style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white, fontSize: 13),
+                  color: _mc.text, fontSize: 13),
               decoration: InputDecoration(
                 hintText: 'Note (optional)',
                 hintStyle:
                     GoogleFonts.spaceGrotesk(color: _muted, fontSize: 13),
                 filled: true,
-                fillColor: const Color(0xFF050811).withAlpha(160),
+                fillColor: _mc.field.withAlpha(160),
                 border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                     borderSide: BorderSide(
-                        color: const Color(0xFF849495).withAlpha(90))),
+                        color: _mc.edge.withAlpha(90))),
                 enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                     borderSide: BorderSide(
-                        color: const Color(0xFF849495).withAlpha(90))),
+                        color: _mc.edge.withAlpha(90))),
               ),
             ),
             const SizedBox(height: 18),
@@ -1642,9 +1652,9 @@ class _MusterScreenState extends State<MusterScreen> {
   Widget _field(IconData icon, String text, {bool enabled = true}) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
         decoration: BoxDecoration(
-          color: const Color(0xFF050811).withAlpha(160),
+          color: _mc.field.withAlpha(160),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFF849495).withAlpha(90)),
+          border: Border.all(color: _mc.edge.withAlpha(90)),
         ),
         child: Row(children: [
           Icon(icon, color: _muted, size: 18),
@@ -1652,10 +1662,10 @@ class _MusterScreenState extends State<MusterScreen> {
           Expanded(
             child: Text(text,
                 style: GoogleFonts.spaceGrotesk(
-                    color: enabled ? Colors.white : Colors.white54,
+                    color: enabled ? _mc.text : _mc.textFaint,
                     fontSize: 13)),
           ),
-          if (enabled) const Icon(Icons.edit, color: _muted, size: 15),
+          if (enabled) Icon(Icons.edit, color: _muted, size: 15),
         ]),
       );
 
@@ -1675,12 +1685,12 @@ class _MusterScreenState extends State<MusterScreen> {
             decoration: BoxDecoration(
               color: selected
                   ? _teal.withAlpha(30)
-                  : const Color(0xFF050811).withAlpha(160),
+                  : _mc.field.withAlpha(160),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: selected
                     ? _teal.withAlpha(150)
-                    : const Color(0xFF849495).withAlpha(90),
+                    : _mc.edge.withAlpha(90),
                 width: selected ? 1.4 : 1,
               ),
             ),
@@ -1792,7 +1802,7 @@ class _MusterScreenState extends State<MusterScreen> {
         Expanded(
           child: Text('Which days?',
               style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white70,
+                  color: _mc.textSoft,
                   fontSize: 12,
                   fontWeight: FontWeight.w600)),
         ),
@@ -1855,12 +1865,12 @@ class _MusterScreenState extends State<MusterScreen> {
                   decoration: BoxDecoration(
                     color: on
                         ? accent.withAlpha(38)
-                        : const Color(0xFF050811).withAlpha(160),
+                        : _mc.field.withAlpha(160),
                     borderRadius: BorderRadius.circular(9),
                     border: Border.all(
                         color: on
                             ? accent.withAlpha(150)
-                            : const Color(0xFF849495).withAlpha(60)),
+                            : _mc.edge.withAlpha(60)),
                   ),
                   child: Column(children: [
                     Text(DateFormat('E').format(d).substring(0, 2),
@@ -1871,12 +1881,12 @@ class _MusterScreenState extends State<MusterScreen> {
                             // so an unticked Saturday does not look like a bug.
                             color: on
                                 ? accent
-                                : (weekend ? _amber.withAlpha(140) : _muted))),
+                                : (weekend ? (_mc.isDark ? _amber.withAlpha(140) : _amber) : _muted))),
                     Text('${d.day}',
                         style: GoogleFonts.spaceGrotesk(
                             fontSize: 13,
                             fontWeight: FontWeight.w800,
-                            color: on ? Colors.white : _muted)),
+                            color: on ? _mc.text : _muted)),
                   ]),
                 ),
               ),
@@ -1896,13 +1906,13 @@ class _MusterScreenState extends State<MusterScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(7),
-              border: Border.all(color: const Color(0xFF849495).withAlpha(80)),
+              border: Border.all(color: _mc.edge.withAlpha(80)),
             ),
             child: Text(label,
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 9,
                     fontWeight: FontWeight.w700,
-                    color: Colors.white70)),
+                    color: _mc.textSoft)),
           ),
         ),
       );
@@ -1927,12 +1937,12 @@ class _MusterScreenState extends State<MusterScreen> {
             decoration: BoxDecoration(
               color: value
                   ? _teal.withAlpha(22)
-                  : const Color(0xFF050811).withAlpha(160),
+                  : _mc.field.withAlpha(160),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                   color: value
                       ? _teal.withAlpha(120)
-                      : const Color(0xFF849495).withAlpha(90)),
+                      : _mc.edge.withAlpha(90)),
             ),
             child: Row(children: [
               Icon(icon, size: 17, color: value ? _teal : _muted),
@@ -1944,7 +1954,7 @@ class _MusterScreenState extends State<MusterScreen> {
                     children: [
                       Text(label,
                           style: GoogleFonts.spaceGrotesk(
-                              color: value ? Colors.white : Colors.white70,
+                              color: value ? _mc.text : _mc.textSoft,
                               fontSize: 13,
                               fontWeight: FontWeight.w600)),
                       Text(hint,
@@ -2104,7 +2114,7 @@ class _MusterScreenState extends State<MusterScreen> {
                   '${DateFormat('d MMM').format(run.to)}'
                   '   ${run.days} day${run.days == 1 ? '' : 's'}',
                   style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white,
+                      color: _mc.text,
                       fontSize: 12,
                       fontWeight: FontWeight.w700)),
             ),
@@ -2219,7 +2229,7 @@ class _MusterScreenState extends State<MusterScreen> {
           child: LinearProgressIndicator(
             value: p.fractionUsed,
             minHeight: 5,
-            backgroundColor: const Color(0xFF1E293B),
+            backgroundColor: _mc.track,
             valueColor: AlwaysStoppedAnimation(colour),
           ),
         ),
@@ -2289,7 +2299,7 @@ class _MusterScreenState extends State<MusterScreen> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Goes on the "$title" card',
                 style: GoogleFonts.spaceGrotesk(
-                    color: Colors.white,
+                    color: _mc.text,
                     fontSize: 12,
                     fontWeight: FontWeight.w700)),
             const SizedBox(height: 3),
@@ -2436,17 +2446,17 @@ class _MusterScreenState extends State<MusterScreen> {
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF0A1025),
+        backgroundColor: _mc.panel,
         title: Text('PO $po has ${d(left.round())} left',
             style: GoogleFonts.spaceGrotesk(
-                color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
+                color: _mc.text, fontSize: 16, fontWeight: FontWeight.w800)),
         content: Text(
             'You are booking ${d(fit + rest.length)} not yet recorded'
             '${headCount > 1 ? ' × $headCount people' : ''}.\n'
             '${fit == 0 ? 'None fit on PO $po.' : 'Fit on PO $po: ${_span(split.fits)} (${d(fit)}).'}\n'
             'Past its last day: ${_span(split.rest)} (${d(rest.length)}).\n\n'
             '${next == null ? 'There is no next manpower PO with days left. Add it in the PO Tracker, or set its days there, and the rest can go on it.' : 'The rest can go on PO $next, the next one in force.${nextUnset ? ' Its contracted days are not set yet: set them in the PO Tracker (Edit on its card).' : ''}'}',
-            style: GoogleFonts.spaceGrotesk(color: Colors.white70, fontSize: 13, height: 1.5)),
+            style: GoogleFonts.spaceGrotesk(color: _mc.textSoft, fontSize: 13, height: 1.5)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -2521,14 +2531,14 @@ class _MusterScreenState extends State<MusterScreen> {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF0A1025),
+          backgroundColor: _mc.panel,
           title: Text('Not saved',
               style: GoogleFonts.spaceGrotesk(
                   color: _red, fontSize: 16, fontWeight: FontWeight.w800)),
           content: Text(
               '${done.isEmpty ? 'Nothing was recorded.' : 'Recorded ${done.join(' and ')}, then it stopped.'}\n\n'
               'The database said: $e',
-              style: GoogleFonts.spaceGrotesk(color: Colors.white70, fontSize: 12.5, height: 1.5)),
+              style: GoogleFonts.spaceGrotesk(color: _mc.textSoft, fontSize: 12.5, height: 1.5)),
           actions: [
             TextButton(
                 onPressed: () => Navigator.pop(ctx),
@@ -2586,17 +2596,17 @@ class _MusterScreenState extends State<MusterScreen> {
           hintStyle: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 13),
           filled: true,
           isDense: true,
-          fillColor: const Color(0xFF050811).withAlpha(160),
+          fillColor: _mc.field.withAlpha(160),
           border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
               borderSide:
-                  BorderSide(color: const Color(0xFF849495).withAlpha(90))),
+                  BorderSide(color: _mc.edge.withAlpha(90))),
           enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
               borderSide:
-                  BorderSide(color: const Color(0xFF849495).withAlpha(90))),
+                  BorderSide(color: _mc.edge.withAlpha(90))),
         );
-    final style = GoogleFonts.spaceGrotesk(color: Colors.white, fontSize: 13);
+    final style = GoogleFonts.spaceGrotesk(color: _mc.text, fontSize: 13);
     final q = double.tryParse(qty.text.trim()) ?? 0;
     final r = double.tryParse(rate.text.trim().replaceAll(',', ''));
     return [
@@ -2624,11 +2634,11 @@ class _MusterScreenState extends State<MusterScreen> {
                   border: Border.all(
                       color: item.text == s
                           ? _otherColour
-                          : const Color(0xFF849495).withAlpha(70)),
+                          : _mc.edge.withAlpha(70)),
                 ),
                 child: Text(s,
                     style: GoogleFonts.spaceGrotesk(
-                        color: item.text == s ? _otherColour : Colors.white70,
+                        color: item.text == s ? _otherColour : _mc.textSoft,
                         fontSize: 11,
                         fontWeight: FontWeight.w600)),
               ),

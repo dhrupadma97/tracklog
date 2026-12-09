@@ -505,7 +505,7 @@ class FieldEntryFormState extends State<FieldEntryForm> {
 
   Widget _bigChoice(String label, bool on, VoidCallback onTap, {Key? key}) {
     return Material(
-      color: on ? FieldColors.teal : Colors.white,
+      color: on ? FieldColors.teal : FieldColors.card,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(28),
         side: BorderSide(color: on ? FieldColors.teal : FieldColors.line, width: 2),
@@ -518,13 +518,13 @@ class FieldEntryFormState extends State<FieldEntryForm> {
           constraints: const BoxConstraints(minHeight: 52),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (on) ...[const Icon(Icons.check, color: Colors.white, size: 22), const SizedBox(width: 6)],
+            if (on) ...[const Icon(Icons.check, color: FieldColors.onTeal, size: 22), const SizedBox(width: 6)],
             Flexible(
               child: Text(label,
                   style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w700,
-                      color: on ? Colors.white : FieldColors.ink)),
+                      color: on ? FieldColors.onTeal : FieldColors.ink)),
             ),
           ]),
         ),
@@ -549,16 +549,18 @@ class FieldEntryFormState extends State<FieldEntryForm> {
       Container(
         key: const Key('head-count'),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        // A glass card with a cyan edge, as the web shows a headline figure.
         decoration: BoxDecoration(
-          color: FieldColors.tealDark,
+          color: FieldColors.tealSoft,
           borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: FieldColors.tealDark, width: 1.5),
         ),
         child: Row(children: [
-          const Icon(Icons.groups, color: Colors.white, size: 34),
+          const Icon(Icons.groups, color: FieldColors.tealDark, size: 34),
           const SizedBox(width: 12),
           Expanded(
             child: Text(s.headCount(_d.headCount),
-                style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: Colors.white)),
+                style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: FieldColors.ink)),
           ),
         ]),
       ),
@@ -596,10 +598,10 @@ class FieldEntryFormState extends State<FieldEntryForm> {
     final on = t != null;
     final bad = on && minutesOf(t.timeOut) <= minutesOf(t.timeIn);
     return Card(
-      color: on ? FieldColors.tealSoft : Colors.white,
+      color: on ? FieldColors.tealSoft : FieldColors.card,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: on ? FieldColors.teal : const Color(0xFFCBD3D6), width: on ? 2.5 : 1),
+        side: BorderSide(color: on ? FieldColors.tealDark : FieldColors.border, width: on ? 2.5 : 1),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -613,7 +615,7 @@ class FieldEntryFormState extends State<FieldEntryForm> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(children: [
                 Icon(on ? Icons.check_box : Icons.check_box_outline_blank,
-                    size: 38, color: on ? FieldColors.teal : FieldColors.line),
+                    size: 38, color: on ? FieldColors.tealDark : FieldColors.line),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(name,
@@ -646,7 +648,7 @@ class FieldEntryFormState extends State<FieldEntryForm> {
         constraints: const BoxConstraints(minHeight: 56),
         padding: const EdgeInsets.fromLTRB(62, 6, 12, 6),
         decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: Color(0xFFB2DFDB))),
+          border: Border(top: BorderSide(color: FieldColors.border)),
         ),
         child: Row(children: [
           Expanded(child: Text(label, style: const TextStyle(fontSize: 17, color: FieldColors.inkSoft))),
@@ -798,7 +800,7 @@ class FieldEntryFormState extends State<FieldEntryForm> {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: Color(0xFFDDE3E5))),
+        border: Border(bottom: BorderSide(color: FieldColors.border)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
@@ -873,7 +875,7 @@ class FieldEntryFormState extends State<FieldEntryForm> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        border: Border.all(color: const Color(0xFFCBD3D6)),
+        border: Border.all(color: FieldColors.border),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
