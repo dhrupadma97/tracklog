@@ -114,7 +114,7 @@ jobs:
             --dart-define=GOOGLE_WEB_CLIENT_ID=${{ secrets.GOOGLE_WEB_CLIENT_ID }} \
             --dart-define=GOOGLE_MAPS_API_KEY=${{ secrets.GOOGLE_MAPS_API_KEY }} \
             2>&1 | tee "$RUNNER_TEMP/admin.log" || {
-              MSG=$(grep -iE "error|what went wrong|failed|exception|\* " "$RUNNER_TEMP/admin.log" | tail -30 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+              MSG=$(grep -A5 -iE "what went wrong|\* where|error:|^e: " "$RUNNER_TEMP/admin.log" | tail -45 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
               echo "::error title=Admin build failed::${MSG}"
               exit 1
             }
@@ -126,7 +126,7 @@ jobs:
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }} \
             2>&1 | tee "$RUNNER_TEMP/field.log" || {
-              MSG=$(grep -iE "error|what went wrong|failed|exception|\* " "$RUNNER_TEMP/field.log" | tail -30 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+              MSG=$(grep -A5 -iE "what went wrong|\* where|error:|^e: " "$RUNNER_TEMP/field.log" | tail -45 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
               echo "::error title=Field build failed::${MSG}"
               exit 1
             }
