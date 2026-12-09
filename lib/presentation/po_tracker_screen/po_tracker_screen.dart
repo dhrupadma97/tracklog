@@ -14,6 +14,7 @@ import '../../services/project_manager.dart';
 import '../../services/invoice_service.dart';
 import '../../services/invoice_opener.dart';
 import '../../services/billing_baseline.dart';
+import '../../services/dashboard_insights.dart' show PoBudget;
 import '../../services/po_document_service.dart';
 import '../../services/po_parser.dart';
 import '../../services/engineer_auth_service.dart';
@@ -308,10 +309,10 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   /// It stays on the list because its invoices are real history, but it is
   /// excluded from the funding maths entirely — recording its value later must
   /// not make spent money reappear as headroom.
-  static bool _isExhausted(Map<String, dynamic> po) {
-    final s = (po['po_status'] as String? ?? '').toLowerCase().trim();
-    return s == 'used' || s == 'closed' || s == 'exhausted';
-  }
+  ///
+  /// Shared with the Projects dashboard's PO budget (PoBudget.isClosedStatus).
+  static bool _isExhausted(Map<String, dynamic> po) =>
+      PoBudget.isClosedStatus(po['po_status'] as String?);
 
   /// Heading above each group of PO cards.
   Widget _poSectionHeader(
@@ -1435,12 +1436,9 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
 
   /// Which section a PO sits in. Workshop is billed on the NATRAX track PO
   /// (8242390552 is "Track & Workshop Booking"), so the two share a section.
+  /// Shared with the Projects dashboard's PO budget (PoBudget.groupOf).
   static String _groupOf(Map<String, dynamic> po) =>
-      switch ((po['category'] as String? ?? '').trim()) {
-        'manpower' => 'manpower',
-        'track_booking' || 'workshop' => 'track',
-        _ => 'other',
-      };
+      PoBudget.groupOf(po['category'] as String?);
 
   String _po(Map<String, dynamic> po) => (po['po_number'] as String? ?? '').trim();
 

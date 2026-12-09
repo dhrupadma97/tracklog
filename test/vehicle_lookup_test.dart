@@ -97,13 +97,13 @@ void main() {
     const added = ProgrammeProfile(
         key: 'hyundai creta poc', displayName: 'Hyundai Creta PoC', vehicle: 'Hyundai Creta');
     const clash = ProgrammeProfile(
-        key: 'kia sonet poc', displayName: 'Kia Sonet PoC', vehicle: 'Something else');
+        key: 'hyundai bayon poc', displayName: 'Hyundai Bayon PoC', vehicle: 'Something else');
     ProjectCatalog.setAdded([
       added.toProgramme(ProgrammeStatus.upcoming),
       clash.toProgramme(ProgrammeStatus.active),
     ]);
     expect(ProjectCatalog.displayNames, contains('Hyundai Creta PoC'));
-    expect(ProjectCatalog.byKey('kia sonet poc')!.vehicle, 'Kia Sonet');
+    expect(ProjectCatalog.byKey('hyundai bayon poc')!.vehicle, 'Hyundai Bayon');
     expect(ProjectCatalog.displayName('hyundai creta poc'), 'Hyundai Creta PoC');
     ProjectCatalog.setAdded(const []);
     expect(ProjectCatalog.displayNames, isNot(contains('Hyundai Creta PoC')));

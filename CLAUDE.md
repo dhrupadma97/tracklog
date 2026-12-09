@@ -48,8 +48,17 @@
 |---|---|---|---|
 | `mahindra ev poc` | Mahindra EV PoC | XEV 9e | Closed |
 | `mahindra ice poc` | Mahindra ICE PoC | XUV 7XO | Active |
-| `kia sonet poc` | Kia Sonet PoC | Kia Sonet | Upcoming |
+| `hyundai bayon poc` | Hyundai Bayon PoC | Hyundai Bayon | Upcoming |
 | `tata harrier ev poc` | Tata Harrier EV PoC | Harrier.ev QWD | Active |
+| `tata sierra ev poc` | Tata Sierra EV PoC | Tata Sierra.ev | Upcoming |
+
+The Kia Sonet slot became the **Hyundai Bayon** on 8 Dec 2026, and the
+**Tata Sierra.ev** (electric) was added the same day. Nothing had been logged
+against the Sonet, so its key moved with its name (no alias); the seeded
+`kia sonet poc` row in `project_status` is orphaned and never read. Both new
+cards carry placeholder specs until the vehicles arrive, and Wikimedia Commons
+photos (CC BY-SA 4.0) whose credit is printed on the card — the licence needs
+it (`_ProjectMeta.imageCredit`).
 
 `lib/services/project_catalog.dart` is the single source of this list. Every
 project picker reads `ProjectCatalog.displayNames` from it — add a programme
@@ -62,7 +71,7 @@ vehicle specs only; add the matching entry there, keyed identically.
 NEW PROJECT. They are stored in `public.projects` (key, name, vehicle,
 powertrain, type, three spec chips, details, picture URL) and merged into
 `ProjectCatalog.all` by `ProjectRegistry.load()` — called by the Projects
-screen and by both nav frames. `ProjectCatalog.builtIn` holds the four compiled
+screen and by both nav frames. `ProjectCatalog.builtIn` holds the five compiled
 programmes; an app-added row with the same key is ignored. "Look up online"
 (`VehicleLookupService`) reads Wikipedia's summary and infobox — a starting
 point the user edits, not a source of record.
@@ -74,9 +83,47 @@ verbatim: active programmes lead the rail, upcoming ones bring up the rear,
 and completed programmes sit behind their own COMPLETED tab. Their spend and
 sessions still count towards the headline totals — Mahindra EV is most of both.
 
-Kia Sonet OEM tyre size is confirmed at 215/60 R16. Its engine, transmission and
-output figures are still unconfirmed placeholders. The hero image carries its own
-scenery, so it uses `imageHasBackdrop: true`.
+The Kia Sonet's confirmed 215/60 R16 does NOT carry over to the Bayon: the
+Bayon's tyre size, engine and output are unconfirmed placeholders. Photos that
+carry their own scenery use `imageHasBackdrop: true`.
+
+## Projects dashboard (8 Dec 2026)
+Restyled (glass cards, taller photos, six KPI tiles) and three additions, all
+computed in `lib/services/dashboard_insights.dart` (pure, tested by
+`test/dashboard_insights_test.dart`; layout by `test/dashboard_panels_test.dart`)
+and drawn by `dashboard_panels.dart`:
+- **Spend trend per card** — six months from `SpendRow.byMonth`, filled by the
+  same lines as the kind totals, so months + `unsplit` == `total` (EV's pinned
+  accessories 2,15,219 and its 40,000 workshop extra have no month). Live
+  programmes caption the last COMPLETE month vs the one before, plus "so far";
+  a closed one ends at its last month with ≥5% of its peak (EV has stray
+  ₹1,150 lines in Sep/Oct and 4 man-days in Nov 2026) and captions its peak.
+- **Programme timeline** — one row per programme, a block per month with
+  sessions (first to last worked day), a thin line across quiet months, live
+  rows running to today. Sessions are counted exactly as the card's SESSIONS
+  (MISC days included) so the two never disagree. The axis reaches back at
+  most 11 months before the current one (`monthsBack`), so it never fills up;
+  the count sits under the name, and the end date only after the line where
+  it fits — never moved back over today's marks.
+- **NATRAX PO budget** — open track & workshop POs, value minus invoices, the
+  PO Tracker's own rule (`PoBudget.isClosedStatus` / `groupOf` are shared with
+  it), and the tracker's "left" figure shown as is. Plus "logged, not billed
+  yet" = `natraxByMonth` for every month NO track-PO invoice covers (a set,
+  not "after the last billed month", so a month invoiced late still counts),
+  named on screen ("Nov–Dec 2026"), and a run-out date at the average NATRAX
+  spend of the last three complete months. The muster's workshop days inside
+  it are said separately as worst case (`workshopAccrualByMonth`), per the
+  billing rule. Invoices are not split by programme in the records, so a
+  month with one of several bills recorded reads as billed. Shown only when
+  the spend breakdown loaded.
+- `SpendBreakdownService.load()` calls `then` on the dynamic `_db`: give it its
+  type argument. Untyped it returns `Future<dynamic>`, which a typed list
+  rejects at run time — hidden by release dart2js (-O4 drops the check), fatal
+  in debug and the VM. Build with `-O1` to see such checks in a release build.
+Performance: the page's reads run in parallel (and `SpendBreakdownService.load`'s
+muster reads), the background is static (it was three blurred circles redrawn
+every frame), cards have no BackdropFilter, and rail scrolling rebuilds only the
+arrows and dots.
 
 **Flutter web does not render AVIF here.** An `<img>` tag decodes it and
 `ImageDecoder.isTypeSupported('image/avif')` returns true, but neither is the path

@@ -106,10 +106,16 @@ class ProjectCatalog {
       powertrain: Powertrain.ice,
       status: ProgrammeStatus.active,
     ),
+    // Was the Kia Sonet PoC until 8 Dec 2026, when the vehicle for this slot
+    // changed to the Hyundai Bayon. Nothing had been logged against the
+    // Sonet (no sessions, muster days, invoices or notes; only its seeded
+    // 'upcoming' row in project_status, which is left orphaned and unread),
+    // so the key moved with the name rather than being aliased. An alias
+    // would have let that stale row overwrite a status set for the Bayon.
     Programme(
-      key: 'kia sonet poc',
-      displayName: 'Kia Sonet PoC',
-      vehicle: 'Kia Sonet',
+      key: 'hyundai bayon poc',
+      displayName: 'Hyundai Bayon PoC',
+      vehicle: 'Hyundai Bayon',
       powertrain: Powertrain.ice,
       status: ProgrammeStatus.upcoming,
     ),
@@ -119,6 +125,15 @@ class ProjectCatalog {
       vehicle: 'Tata Harrier.ev QWD',
       powertrain: Powertrain.bev,
       status: ProgrammeStatus.active,
+    ),
+    // Announced 8 Dec 2026: the Sierra.ev, electric. Specs are placeholders
+    // until the vehicle arrives.
+    Programme(
+      key: 'tata sierra ev poc',
+      displayName: 'Tata Sierra EV PoC',
+      vehicle: 'Tata Sierra.ev',
+      powertrain: Powertrain.bev,
+      status: ProgrammeStatus.upcoming,
     ),
   ];
 

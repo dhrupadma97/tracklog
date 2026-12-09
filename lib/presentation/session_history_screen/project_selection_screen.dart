@@ -7,8 +7,14 @@ import 'dart:async';
 import 'dart:ui';
 import 'dart:math' as math;
 
+import '../../routes/app_routes.dart';
+import '../../services/billing_baseline.dart';
+import '../../services/dashboard_insights.dart';
+import '../../services/invoice_service.dart';
+import '../../services/muster_service.dart';
 import '../../services/project_catalog.dart';
 import '../../services/project_manager.dart';
+import 'dashboard_panels.dart';
 import '../../services/project_status_service.dart';
 import '../../services/project_registry.dart';
 import 'new_project_dialog.dart';
@@ -70,6 +76,10 @@ class _ProjectMeta {
   /// image and this can go back to false.
   final bool imageHasBackdrop;
 
+  /// Who took the photo and its licence, printed small on the card. Required
+  /// by the Creative Commons licence of the Wikimedia Commons pictures.
+  final String? imageCredit;
+
   final Color accentColor;
   final Color glowColor;
   final List<String> specs;
@@ -82,6 +92,7 @@ class _ProjectMeta {
     required this.description,
     this.imagePath,
     this.imageHasBackdrop = false,
+    this.imageCredit,
     required this.accentColor,
     required this.glowColor,
     this.specs = const [],
@@ -177,26 +188,35 @@ const _knownProjects = {
       _CarDetail('Frequency Selective Damping (FSD)', Icons.build_circle_rounded),
     ],
   ),
-  'kia sonet poc': _ProjectMeta(
-    displayName: 'Kia Sonet PoC',
-    vehicle: 'Kia Sonet',
-    vehicleType: 'Turbo Petrol Compact SUV',
-    description: 'Goodyear SightLine proof-of-concept on the Kia Sonet. The first sub-4m '
-        'compact SUV in the programme and the smallest wheel diameter tested so far, which '
-        'makes it the reference case for friction estimation and inflation pressure '
-        'monitoring on a higher-profile tyre.',
-    imagePath: 'assets/images/kia_sonet.jpg',
+  // Replaced the Kia Sonet in this slot on 8 Dec 2026. The specs are the
+  // European Bayon's published ones and are PLACEHOLDERS until the vehicle
+  // arrives: engine, gearbox and tyre size all need confirming. The Sonet's
+  // confirmed 215/60 R16 does not carry over.
+  //
+  // Photo: "2021 Hyundai Bayon Premium T-GDi MHEV 1.0 (1).jpg" by Vauxford,
+  // CC BY-SA 4.0, Wikimedia Commons (the Wikipedia article's lead picture),
+  // scaled to 960 px. https://commons.wikimedia.org/wiki/File:2021_Hyundai_Bayon_Premium_T-GDi_MHEV_1.0_(1).jpg
+  'hyundai bayon poc': _ProjectMeta(
+    displayName: 'Hyundai Bayon PoC',
+    vehicle: 'Hyundai Bayon',
+    vehicleType: 'Turbo Petrol Mild-Hybrid Crossover',
+    description: 'Goodyear SightLine proof-of-concept on the Hyundai Bayon, which takes '
+        'over the slot planned for the Kia Sonet. A B-segment crossover on the smallest '
+        'wheel in the programme so far, which makes it the reference case for friction '
+        'estimation and inflation pressure monitoring on a higher-profile tyre.',
+    imagePath: 'assets/images/hyundai_bayon.jpg',
     imageHasBackdrop: true,
+    imageCredit: 'Photo: Vauxford · CC BY-SA 4.0',
     status: ProjectStatus.upcoming,
-    accentColor: Color(0xFFF5A524),
-    glowColor: Color(0xFFD97706),
-    specs: ['1.0L T-GDi Turbo', '7-Speed DCT', 'Sub-4m Compact SUV'],
+    accentColor: Color(0xFFB794F6),
+    glowColor: Color(0xFF8B5CF6),
+    specs: ['1.0 T-GDi 48V', '7-Speed DCT', 'B-Segment Crossover'],
     details: [
-      _CarDetail('Approved OEM Size: 215/60 R16', Icons.circle_outlined),
-      _CarDetail('1.0L T-GDi Turbo Petrol', Icons.settings_suggest_rounded),
-      _CarDetail('Output: 120 PS @ 172 Nm Torque', Icons.speed_rounded),
+      _CarDetail('OEM tyre size: to be confirmed', Icons.circle_outlined),
+      _CarDetail('1.0L T-GDi Turbo Petrol, 48V mild hybrid', Icons.settings_suggest_rounded),
+      _CarDetail('Output: 100 PS @ 172 Nm (to be confirmed)', Icons.speed_rounded),
       _CarDetail('Transmission: 7-Speed DCT / 6-Speed iMT', Icons.settings_input_component_rounded),
-      _CarDetail('Smallest wheel and highest profile in the programme', Icons.circle_outlined),
+      _CarDetail('Specs are placeholders until the vehicle arrives', Icons.info_outline_rounded),
     ],
   ),
   'tata harrier ev poc': _ProjectMeta(
@@ -219,6 +239,37 @@ const _knownProjects = {
       _CarDetail('75 kWh Battery (120 kW DC Fast)', Icons.battery_charging_full_rounded),
       _CarDetail('Quad Wheel Drive · Dual Motor · 504 Nm', Icons.bolt_rounded),
       _CarDetail('MIDC Certified Range: 622 km', Icons.map_rounded),
+    ],
+  ),
+  // Announced 8 Dec 2026. Every figure is a PLACEHOLDER until the vehicle
+  // arrives. The Sierra.ev is expected on the same acti.ev+ platform as the
+  // Harrier.ev, which is why it is the natural follow-on to that programme.
+  //
+  // Photo: "Tata Sierra (Yellow), Bengaluru (2026).jpg" by Gpkp, CC BY-SA 4.0,
+  // Wikimedia Commons, scaled to 960 px. It shows the Sierra body, which the
+  // EV shares; it was the only photo of the new Sierra on Commons (8 Dec
+  // 2026). Swap in a Sierra.ev picture when there is one.
+  // https://commons.wikimedia.org/wiki/File:Tata_Sierra_(Yellow),_Bengaluru_(2026).jpg
+  'tata sierra ev poc': _ProjectMeta(
+    displayName: 'Tata Sierra EV PoC',
+    vehicle: 'Tata Sierra.ev',
+    vehicleType: 'Battery Electric SUV',
+    description: 'Goodyear SightLine validation on the Tata Sierra.ev. Expected on the same '
+        'acti.ev+ architecture as the Harrier.ev, so friction estimation and tire health '
+        'results can be read against the Harrier programme on a shorter, lighter body.',
+    imagePath: 'assets/images/tata_sierra_ev.jpg',
+    imageHasBackdrop: true,
+    imageCredit: 'Photo: Gpkp · CC BY-SA 4.0',
+    status: ProjectStatus.upcoming,
+    accentColor: Color(0xFFF5A524),
+    glowColor: Color(0xFFD97706),
+    specs: ['acti.ev+ Architecture', 'Battery TBC', 'Drive TBC'],
+    details: [
+      _CarDetail('OEM tyre size: to be confirmed', Icons.circle_outlined),
+      _CarDetail('acti.ev+ EV architecture (as the Harrier.ev)', Icons.layers_rounded),
+      _CarDetail('Battery size: to be confirmed', Icons.battery_charging_full_rounded),
+      _CarDetail('Single or dual motor: to be confirmed', Icons.bolt_rounded),
+      _CarDetail('Specs are placeholders until the vehicle arrives', Icons.info_outline_rounded),
     ],
   ),
 };
@@ -487,8 +538,11 @@ Future<void> _editStatus(BuildContext context, _ProjectCard p) async {
 // Card geometry. Fixed rather than intrinsic: the rail lays every card out
 // at one height, so a long description or an extra spec chip can no longer
 // change how much of the page the projects take up.
-const double _kCardHeight = 336;
-const double _kHeroHeight = 152;
+//
+// 8 Dec 2026: taller hero for the photo, and room for the spend trend row
+// between the spec chips and the KPI row.
+const double _kCardHeight = 384;
+const double _kHeroHeight = 170;
 
 class ProjectSelectionScreen extends StatefulWidget {
   const ProjectSelectionScreen({super.key});
@@ -517,9 +571,21 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   bool _loadInFlight = false;
 
   // Horizontal project rail. _railScroll mirrors the controller offset so
-  // the arrows and dots rebuild as it moves.
+  // the arrows and dots rebuild as it moves. A notifier rather than
+  // setState: a setState per scrolled pixel rebuilt the whole page, every
+  // card included, just to move a dot.
   final ScrollController _railCtrl = ScrollController();
-  double _railScroll = 0;
+  final ValueNotifier<double> _railScroll = ValueNotifier(0);
+
+  /// The sessions the cards were counted from, kept for the timeline, which
+  /// is rebuilt when a status is edited.
+  List<Map<String, dynamic>> _sessionRows = const [];
+
+  /// Catalogue key -> card, in catalogue order.
+  Map<String, _ProjectCard> _cardsByKey = const {};
+
+  ProgrammeTimeline? _timeline;
+  PoBudget? _poBudget;
 
   // Completed programmes are kept out of the main rail but not dropped:
   // they still carry the bulk of the spend and their own billing history.
@@ -557,7 +623,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     _pulseAnim = CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeInOut);
     _railCtrl.addListener(() {
       if (!mounted || !_railCtrl.hasClients) return;
-      setState(() => _railScroll = _railCtrl.position.pixels);
+      _railScroll.value = _railCtrl.position.pixels;
     });
     _keepaliveSub = SessionKeepalive.instance.onSessionRefreshed.listen((_) {
       if (mounted) _loadProjects();
@@ -574,15 +640,95 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     ProjectStatusService.instance.removeListener(_onStatusChanged);
     _keepaliveSub?.cancel();
     _railCtrl.dispose();
+    _railScroll.dispose();
     _fadeCtrl.dispose();
     _pulseCtrl.dispose();
     super.dispose();
   }
 
   /// Re-partitions the rail after a status is edited. Cheap: the cards are
-  /// already loaded and only their grouping changes.
+  /// already loaded and only their grouping changes. The timeline is rebuilt
+  /// with it, since a status decides where a programme's bar ends.
   void _onStatusChanged() {
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _timeline = _buildTimeline());
+  }
+
+  /// Every programme on the card rail, on one time axis. Built from the same
+  /// sessions the cards counted, so the two agree.
+  ProgrammeTimeline? _buildTimeline() {
+    if (_cardsByKey.isEmpty) return null;
+    final status = ProjectStatusService.instance;
+    return ProgrammeTimeline.build(
+      programmes: [
+        for (final e in _cardsByKey.entries)
+          TimelineProgramme(
+            key: e.key,
+            name: e.value.displayName,
+            status: status.statusFor(e.key),
+            completedOn: status.completedOnFor(e.key),
+          ),
+      ],
+      sessions: _sessionRows,
+      now: DateTime.now(),
+      // Three months past today: room for the "last session" labels and the
+      // upcoming programmes' slots to the right of the today line.
+      monthsAhead: 3,
+    );
+  }
+
+  /// What the PO budget is built from: the POs, every invoice, and the
+  /// manpower positions, read in parallel. Null if any of it fails; the
+  /// panel is then left out rather than shown with a hole in it.
+  Future<
+      ({
+        List<Map<String, dynamic>> pos,
+        List<PoInvoice> invoices,
+        List<ManpowerPosition> manpower,
+        String? nextManpowerPo,
+      })?> _loadPoInputs() async {
+    try {
+      final results = await Future.wait<Object>([
+        Supabase.instance.client
+            .from('po_trackers')
+            .select('po_number, total_po_value, tax_amount, category, po_status'),
+        InvoiceService.instance.list(),
+      ]);
+      final pos = (results[0] as List).cast<Map<String, dynamic>>();
+      final invoices = results[1] as List<NatraxInvoice>;
+      // The PO Tracker hands the muster what has been invoiced per PO, ex
+      // GST, so its day figures count billing the same way. So does this.
+      final invoicedExcl = <String, double>{};
+      for (final i in invoices) {
+        final po = (i.poNumber ?? '').trim();
+        if (po.isEmpty) continue;
+        invoicedExcl[po] = (invoicedExcl[po] ?? 0) + i.amountExclGst;
+      }
+      var manpower = const <ManpowerPosition>[];
+      String? next;
+      try {
+        manpower = await MusterService.instance
+            .positions(invoicedExclGstByPo: invoicedExcl);
+        next = MusterService.instance.nextManpowerPo(manpower);
+      } catch (_) {
+        // Costs the manpower line, not the panel.
+      }
+      return (
+        pos: pos,
+        invoices: [
+          for (final i in invoices)
+            PoInvoice(
+              poNumber: i.poNumber ?? '',
+              periodMonth: i.periodMonth,
+              invoiceDate: i.invoiceDate,
+              total: i.totalAmount,
+            ),
+        ],
+        manpower: manpower,
+        nextManpowerPo: next,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _loadProjects() async {
@@ -594,31 +740,50 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     });
     try {
       final client = Supabase.instance.client;
+
+      // Every read the page needs starts at once (8 Dec 2026). One after
+      // another they were the wait: the sessions, then their services, then
+      // the registry, then the whole spend breakdown, each waiting for the
+      // last. The spend breakdown waits only for the registry, because it
+      // lists the programmes the registry adds. Spend and the PO budget may
+      // fail on their own without taking the page down; the sessions read is
+      // the one the page cannot do without, so its failure still lands in
+      // the catch below.
+      final registryF = ProjectRegistry.instance.load();
+      final spendF = registryF
+          .then((_) => SpendBreakdownService.load())
+          .then<SpendBreakdown?>((s) => s)
+          .catchError((Object _) => null);
+      final poInputsF = _loadPoInputs();
       final sessionsRaw = await client
           .from('engineer_sessions')
           .select('id, started_at, total_cost, project_name, session_status')
           .inFilter('session_status', kBillableSessionStatuses)
           .order('started_at', ascending: false);
+      await registryF;
+      final spend = await spendF;
 
-      final sessionIds = (sessionsRaw as List).map((s) => s['id'] as String).toList();
-      List<dynamic> svcsRaw = [];
-      if (sessionIds.isNotEmpty) {
-        svcsRaw = await client
-            .from('session_additional_services')
-            .select('session_id, total_cost')
-            .inFilter('session_id', sessionIds);
-      }
-
+      // Session services are only the fallback for when the spend breakdown
+      // failed: when it loads, every card's money is read from it instead.
       final Map<String, double> svcCostMap = {};
-      for (final s in svcsRaw) {
-        final sid = s['session_id'] as String;
-        final cost = (s['total_cost'] as num?)?.toDouble() ?? 0.0;
-        svcCostMap[sid] = (svcCostMap[sid] ?? 0) + cost;
+      if (spend == null) {
+        final sessionIds =
+            (sessionsRaw as List).map((s) => s['id'] as String).toList();
+        if (sessionIds.isNotEmpty) {
+          final svcsRaw = await client
+              .from('session_additional_services')
+              .select('session_id, total_cost')
+              .inFilter('session_id', sessionIds);
+          for (final s in svcsRaw as List) {
+            final sid = s['session_id'] as String;
+            final cost = (s['total_cost'] as num?)?.toDouble() ?? 0.0;
+            svcCostMap[sid] = (svcCostMap[sid] ?? 0) + cost;
+          }
+        }
       }
 
       // The compiled programmes first, then any added from the app
       // (public.projects) — each with a card built from its saved details.
-      await ProjectRegistry.instance.load();
       final Map<String, _ProjectCard> cardMap = {};
       for (final entry in _knownProjects.entries) {
         cardMap[entry.key] = _ProjectCard(
@@ -697,7 +862,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         final svc = svcCostMap[sid] ?? 0.0;
         final excl = track + svc;
         cardMap[key]!.subtotalExcl += excl;
-        cardMap[key]!.totalInclGst += excl * 1.18;
+        // Nil-rated like everything not yet invoiced (SEZ, 2 Nov 2026); this
+        // fallback still grossed it up by 18% until 8 Dec 2026.
+        cardMap[key]!.totalInclGst += excl * (1 + BillingBaseline.currentGstRate);
         cardMap[key]!.sessions += 1;
         final startDt = DateTime.tryParse(s['started_at'] as String? ?? '');
         if (startDt != null) {
@@ -724,9 +891,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       // and keeps Mahindra EV pinned to its invoices. When it loads, every
       // card and the headline read from it; if it fails, the old figures
       // stand rather than the screen going blank.
-      SpendBreakdown? spend;
-      try {
-        spend = await SpendBreakdownService.load();
+      if (spend != null) {
         for (final card in cardMap.values) {
           final row = spend.rowFor(card.displayName);
           if (row == null) continue;
@@ -735,9 +900,23 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           // before-GST figure, because there is no GST on it to include.
           card.totalInclGst = row.total;
         }
-      } catch (_) {
-        spend = null;
       }
+
+      // The PO budget needs NATRAX's spend by month, so without the spend
+      // breakdown it is not shown at all: a budget with no logged work in it
+      // would overstate what is free.
+      final poInputs = await poInputsF;
+      final budget = spend == null || poInputs == null
+          ? null
+          : PoBudget.build(
+              pos: poInputs.pos,
+              invoices: poInputs.invoices,
+              natraxByMonth: spend.natraxByMonth,
+              workshopAccrualByMonth: spend.workshopAccrualByMonth,
+              now: DateTime.now(),
+              manpower: poInputs.manpower,
+              nextManpowerPo: poInputs.nextManpowerPo,
+            );
 
       // Maintain fixed order — cardMap was filled from _knownProjects in
       // order, so reading its values back keeps that order without naming
@@ -766,6 +945,10 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           _projects = live;
           _completed = done;
           _spend = spend;
+          _poBudget = budget;
+          _cardsByKey = cardMap;
+          _sessionRows = (sessionsRaw as List).cast<Map<String, dynamic>>();
+          _timeline = _buildTimeline();
           _isLoading = false;
         });
         _fadeCtrl.forward();
@@ -826,7 +1009,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       body: Stack(
         children: [
           // Animated starfield / deep space background
-          Positioned.fill(child: _DeepSpaceBackground(pulseAnim: _pulseAnim)),
+          // Painted once, on its own layer: nothing in front of it repaints it.
+          const Positioned.fill(
+              child: RepaintBoundary(child: _DeepSpaceBackground())),
           // Content
           SafeArea(
             child: _isLoading
@@ -947,6 +1132,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                 // Every programme on one rail.
                 LayoutBuilder(
                     builder: (ctx, c) => _buildProjectCarousel(c.maxWidth)),
+                const SizedBox(height: 22),
+                // When things ran, and how much PO money is left to run on.
+                _buildInsights(),
                 const SizedBox(height: 20),
                 _buildAllProjectsButton(),
               ],
@@ -1050,6 +1238,20 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         _spend?.total ?? all.fold<double>(0.0, (s, p) => s + p.totalInclGst);
     final activeCount =
         all.where((p) => p.status == ProjectStatus.active).length;
+    final upcomingCount =
+        all.where((p) => p.status == ProjectStatus.upcoming).length;
+
+    // Last COMPLETE month across every programme, against the month before:
+    // the current month is only part-way through and would always read low.
+    final now = DateTime.now();
+    final lastMonth = addMonths(monthKeyOf(now), -1);
+    final priorMonth = addMonths(lastMonth, -1);
+    final byMonth = _spend?.byMonth ?? const <String, double>{};
+    final lastSpend = byMonth[lastMonth] ?? 0;
+    final priorSpend = byMonth[priorMonth] ?? 0;
+    final monthChange =
+        priorSpend == 0 ? null : (lastSpend - priorSpend) / priorSpend;
+    final budget = _poBudget;
 
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1101,18 +1303,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     );
 
     final stats = Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft, end: Alignment.bottomRight,
-          colors: [
-            const Color(0xFF00F3FF).withOpacity(0.07),
-            const Color(0xFF4A9EFF).withOpacity(0.03),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF00F3FF).withOpacity(0.2)),
-      ),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: glassPanel(edge: const Color(0xFF00F3FF).withOpacity(0.18)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           _statItem(
@@ -1120,6 +1312,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             value: '$activeCount / ${all.length}',
             color: const Color(0xFF00F3FF),
             icon: Icons.science_rounded,
+            hint: upcomingCount == 0 ? null : '$upcomingCount upcoming',
           ),
           _statDivider(),
           _statItem(
@@ -1139,13 +1332,37 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                 ? null
                 : () => SpendDetailDialog.show(context, _spend!),
           ),
-          _statDivider(),
-          _statItem(
-            label: 'LOCATION',
-            value: 'NATRAX',
-            color: const Color(0xFFF59E0B),
-            icon: Icons.location_on_rounded,
-          ),
+          if (_spend != null) ...[
+            _statDivider(),
+            _statItem(
+              label: '${monthName(lastMonth).toUpperCase()} SPEND',
+              value: inrShort(lastSpend),
+              color: const Color(0xFFB794F6),
+              icon: Icons.show_chart_rounded,
+              hint: monthChange == null
+                  ? 'none in ${monthName(priorMonth)}'
+                  : '${monthChange >= 0 ? '▲' : '▼'} '
+                      '${(monthChange.abs() * 100).round()}% vs ${monthName(priorMonth)}',
+            ),
+          ],
+          if (budget != null) ...[
+            _statDivider(),
+            _statItem(
+              label: budget.isShort ? 'PO SHORT BY' : 'PO FREE TO BOOK',
+              value: inrShort(budget.free.abs()),
+              color: budget.isShort
+                  ? const Color(0xFFFF6B6B)
+                  : const Color(0xFFF59E0B),
+              icon: Icons.account_balance_wallet_outlined,
+              // "may": the shortfall counts workshop at its worst case.
+              hint: budget.isShort
+                  ? 'new PO may be needed ›'
+                  : budget.runsOutAround == null
+                      ? 'PO Tracker ›'
+                      : 'lasts to ~${DateFormat("MMM ''yy").format(budget.runsOutAround!)} ›',
+              onTap: () => context.go(AppRoutes.poTracker),
+            ),
+          ],
         ]),
         const SizedBox(height: 12),
         Container(height: 1, color: Colors.white.withOpacity(0.06)),
@@ -1184,8 +1401,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     );
 
     return LayoutBuilder(builder: (ctx, c) {
-      // Below ~900 the two blocks stop fitting beside each other legibly.
-      if (c.maxWidth < 900) {
+      // Six tiles since 8 Dec 2026: below ~1200 the title and the tiles stop
+      // fitting beside each other legibly, so the title goes on top.
+      if (c.maxWidth < 1200) {
         return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           title,
           const SizedBox(height: 16),
@@ -1208,24 +1426,38 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     String? hint,
     VoidCallback? onTap,
   }) {
+    // The colour is on the icon only; the words stay in the text inks so a
+    // tile reads the same whoever is looking (and in a screenshot).
     final body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
         Icon(icon, color: color, size: 12),
-        const SizedBox(width: 4),
-        Text(label,
-            style: GoogleFonts.spaceGrotesk(
-                fontSize: 8, fontWeight: FontWeight.w700,
-                color: color.withOpacity(0.7), letterSpacing: 1.2)),
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 8.5, fontWeight: FontWeight.w700,
+                  color: kInkSecondary, letterSpacing: 1.2)),
+        ),
       ]),
-      const SizedBox(height: 4),
+      const SizedBox(height: 5),
       Text(value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: GoogleFonts.spaceGrotesk(
-              fontSize: 15, fontWeight: FontWeight.w800, color: Colors.white)),
+              fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white,
+              height: 1.1)),
       if (hint != null)
-        Text(hint,
-            style: GoogleFonts.spaceGrotesk(
-                fontSize: 9, fontWeight: FontWeight.w600,
-                color: color.withOpacity(0.8))),
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(hint,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 9.5, fontWeight: FontWeight.w600,
+                  color: onTap == null ? kInkMuted : kInkSecondary)),
+        ),
     ]);
     return Expanded(
       child: onTap == null
@@ -1270,8 +1502,16 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     final extent = cardWidth + gap;
     final overflows = _rail.length > shown;
     final steps = overflows ? _rail.length - shown : 0;
-    final atStart = _railScroll <= 1;
-    final atEnd = steps == 0 || _railScroll >= extent * steps - 1;
+    bool atStart(double at) => at <= 1;
+    bool atEnd(double at) => steps == 0 || at >= extent * steps - 1;
+
+    // Only the arrows and dots follow the scroll position; the cards do not
+    // rebuild while the rail moves.
+    Widget onScroll(Widget Function(double at) build) =>
+        ValueListenableBuilder<double>(
+          valueListenable: _railScroll,
+          builder: (_, at, __) => build(at),
+        );
 
     return Column(children: [
       SizedBox(
@@ -1294,21 +1534,21 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             Positioned(
               left: -6, top: 0, bottom: 0,
               child: Center(
-                child: _railArrow(
-                  Icons.chevron_left_rounded,
-                  enabled: !atStart,
-                  onTap: () => _nudgeRail(-extent),
-                ),
+                child: onScroll((at) => _railArrow(
+                      Icons.chevron_left_rounded,
+                      enabled: !atStart(at),
+                      onTap: () => _nudgeRail(-extent),
+                    )),
               ),
             ),
             Positioned(
               right: -6, top: 0, bottom: 0,
               child: Center(
-                child: _railArrow(
-                  Icons.chevron_right_rounded,
-                  enabled: !atEnd,
-                  onTap: () => _nudgeRail(extent),
-                ),
+                child: onScroll((at) => _railArrow(
+                      Icons.chevron_right_rounded,
+                      enabled: !atEnd(at),
+                      onTap: () => _nudgeRail(extent),
+                    )),
               ),
             ),
           ],
@@ -1316,10 +1556,10 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       ),
       if (overflows) ...[
         const SizedBox(height: 16),
-        Row(
+        onScroll((at) => Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: List.generate(steps + 1, (i) {
-            final active = (_railScroll / extent).round() == i;
+            final active = (at / extent).round() == i;
             return GestureDetector(
               onTap: () => _scrollRailTo(extent * i),
               child: MouseRegion(
@@ -1346,7 +1586,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               ),
             );
           }),
-        ),
+        )),
       ],
     ]);
   }
@@ -1539,10 +1779,21 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeOut,
           height: _kCardHeight,
+          // Glass by gradient, not by BackdropFilter (8 Dec 2026): a live blur
+          // behind every card was re-run whenever anything behind it moved,
+          // which on the web is most of the cost of this screen. The card is
+          // near-opaque, so the blur was barely visible anyway.
           decoration: BoxDecoration(
-            color: isHovered
-                ? accent.withOpacity(0.08)
-                : const Color(0xFF0D1520).withOpacity(0.75),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color.alphaBlend(
+                    accent.withOpacity(isHovered ? 0.10 : 0.04),
+                    const Color(0xFF111A2B)),
+                const Color(0xFF0A111E),
+              ],
+            ),
             borderRadius: BorderRadius.circular(24),
             border: Border.all(
               color: isHovered
@@ -1561,10 +1812,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(24),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-              child: _cardResting(p, meta, accent, glow, lastAct, isHovered),
-            ),
+            child: _cardResting(p, meta, accent, glow, lastAct, isHovered),
           ),
         ),
       ),
@@ -1614,6 +1862,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                 const SizedBox(height: 11),
                 _specChips(meta, accent),
                 const Spacer(),
+                _trendRow(p, accent),
+                const SizedBox(height: 10),
                 Container(height: 1, color: Colors.white.withOpacity(0.06)),
                 const SizedBox(height: 12),
                 _kpiRow(p, accent, glow, lastAct, isHovered),
@@ -1622,6 +1872,30 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           ),
         ),
       ],
+    );
+  }
+
+  /// Six months of the programme's spend, read from the same breakdown as
+  /// the card's total. A closed programme's window ends at its last month
+  /// with spend; everything else runs to this month.
+  Widget _trendRow(_ProjectCard p, Color accent) {
+    final spend = _spend;
+    if (spend == null) {
+      return SpendTrendRow(
+        trend: SpendTrend.of(const {}, now: DateTime.now(), live: true),
+        accent: accent,
+        emptyText: 'Spend by month could not be loaded',
+      );
+    }
+    final row = spend.rowFor(p.displayName);
+    final live = p.status != ProjectStatus.completed;
+    return SpendTrendRow(
+      trend: SpendTrend.of(row?.byMonth ?? const {},
+          now: DateTime.now(), live: live),
+      accent: accent,
+      emptyText: p.status == ProjectStatus.upcoming
+          ? 'No spend yet. It starts when the vehicle arrives.'
+          : 'No spend in the last six months',
     );
   }
 
@@ -1870,6 +2144,16 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             );
           }),
 
+          // Photo credit, which the Creative Commons licence asks for.
+          if (meta.imageCredit != null)
+            Positioned(
+              right: 14,
+              bottom: 6,
+              child: Text(meta.imageCredit!,
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 8, color: Colors.white.withOpacity(0.45))),
+            ),
+
           // INR value badge (top right)
           if (p.totalInclGst > 0)
             Positioned(
@@ -1891,6 +2175,42 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         ],
       ),
     );
+  }
+
+  /// The timeline and the PO budget, side by side on a wide screen. Either
+  /// one is simply left out if its data did not load.
+  Widget _buildInsights() {
+    final timeline = _timeline;
+    final budget = _poBudget;
+    if (timeline == null && budget == null) return const SizedBox.shrink();
+    final timelinePanel = timeline == null
+        ? null
+        : ProgrammeTimelinePanel(
+            timeline: timeline,
+            accentFor: (key) =>
+                _cardsByKey[key]?.meta.accentColor ?? const Color(0xFF94A3B8),
+          );
+    final budgetPanel = budget == null
+        ? null
+        : PoBudgetPanel(
+            budget: budget,
+            onOpen: () => context.go(AppRoutes.poTracker),
+          );
+    return LayoutBuilder(builder: (ctx, c) {
+      if (timelinePanel != null && budgetPanel != null && c.maxWidth >= 1100) {
+        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: timelinePanel),
+          const SizedBox(width: 18),
+          SizedBox(width: 400, child: budgetPanel),
+        ]);
+      }
+      return Column(children: [
+        if (timelinePanel != null) timelinePanel,
+        if (timelinePanel != null && budgetPanel != null)
+          const SizedBox(height: 18),
+        if (budgetPanel != null) budgetPanel,
+      ]);
+    });
   }
 
   Widget _buildAllProjectsButton() {
@@ -1947,68 +2267,63 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
 }
 
 // ─── Deep Space Background ─────────────────────────────────────────────────────
+/// The dark base and its three soft glows.
+///
+/// Static since 8 Dec 2026. It used to breathe with the pulse animation,
+/// which meant three huge blurred circles were redrawn every frame, forever,
+/// and every blur in front of them was recomputed too. The breathing moved
+/// the glows' opacity by about one percent, which nobody could see. The glows
+/// are radial gradients now: the same soft edge, without a blur filter.
 class _DeepSpaceBackground extends StatelessWidget {
-  final Animation<double> pulseAnim;
-  const _DeepSpaceBackground({required this.pulseAnim});
+  const _DeepSpaceBackground();
 
   @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: pulseAnim,
-      builder: (_, __) => CustomPaint(
-        painter: _SpacePainter(pulse: pulseAnim.value),
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      const CustomPaint(painter: _SpacePainter());
 }
 
 class _SpacePainter extends CustomPainter {
-  final double pulse;
-  const _SpacePainter({required this.pulse});
+  const _SpacePainter();
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    // Background base
-    final bgPaint = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          Color(0xFF042024),
-          Color(0xFF030712),
-        ],
-        stops: [0.0, 0.7],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), bgPaint);
-
-    // Cyan glow — top-left
+  void _glow(Canvas canvas, Offset c, double r, Color color, double alpha) {
     canvas.drawCircle(
-      Offset(size.width * 0.15, size.height * 0.15),
-      size.width * 0.35 + pulse * 30,
+      c,
+      r,
       Paint()
-        ..color = const Color(0xFF00F3FF).withOpacity(0.018 + pulse * 0.012)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 140),
-    );
-    // Red glow — bottom-right
-    canvas.drawCircle(
-      Offset(size.width * 0.85, size.height * 0.85),
-      size.width * 0.3 + pulse * 20,
-      Paint()
-        ..color = const Color(0xFFE8002D).withOpacity(0.025 + pulse * 0.01)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 100),
-    );
-    // Blue glow — centre-right
-    canvas.drawCircle(
-      Offset(size.width * 0.75, size.height * 0.3),
-      size.width * 0.25,
-      Paint()
-        ..color = const Color(0xFF4A9EFF).withOpacity(0.015 + pulse * 0.008)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 100),
+        ..shader = RadialGradient(colors: [
+          color.withOpacity(alpha),
+          color.withOpacity(alpha * 0.55),
+          color.withOpacity(0),
+        ], stops: const [0.0, 0.5, 1.0])
+            .createShader(Rect.fromCircle(center: c, radius: r)),
     );
   }
 
   @override
-  bool shouldRepaint(_SpacePainter old) => old.pulse != pulse;
+  void paint(Canvas canvas, Size size) {
+    final all = Offset.zero & size;
+    canvas.drawRect(
+      all,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF042024), Color(0xFF030712)],
+          stops: [0.0, 0.7],
+        ).createShader(all),
+    );
+    // Cyan top-left, red bottom-right, blue centre-right, as before. Each
+    // radius takes in the old blur's spread.
+    _glow(canvas, Offset(size.width * 0.15, size.height * 0.15),
+        size.width * 0.35 + 220, const Color(0xFF00F3FF), 0.05);
+    _glow(canvas, Offset(size.width * 0.85, size.height * 0.85),
+        size.width * 0.3 + 160, const Color(0xFFE8002D), 0.055);
+    _glow(canvas, Offset(size.width * 0.75, size.height * 0.3),
+        size.width * 0.25 + 160, const Color(0xFF4A9EFF), 0.035);
+  }
+
+  @override
+  bool shouldRepaint(_SpacePainter old) => false;
 }
 
 class _GridPainter extends CustomPainter {
