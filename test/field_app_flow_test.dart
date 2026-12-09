@@ -8,7 +8,8 @@ import 'package:tracklog/presentation/field_app/field_app.dart';
 import 'package:tracklog/presentation/field_app/field_backend.dart';
 import 'package:tracklog/presentation/field_app/field_strings.dart';
 import 'package:tracklog/services/field_submission.dart';
-import 'package:tracklog/services/field_submission_service.dart' show FieldAccess;
+import 'package:tracklog/services/field_submission_service.dart'
+    show FieldAccess, FieldRefusal, FieldRefusalReason;
 import 'package:tracklog/services/project_catalog.dart';
 
 /// TrackLog Field, screen by screen, at phone sizes, in English and Hindi
@@ -160,6 +161,15 @@ class FakeBackend implements FieldBackend {
 
   @override
   ValueNotifier<int> get outboxCount => _count;
+
+  List<FieldRefusal> refusedList = [];
+
+  @override
+  Future<List<FieldRefusal>> refused() async => refusedList;
+
+  @override
+  Future<void> discardRefused(String clientId) async =>
+      refusedList = refusedList.where((r) => r.sub.clientId != clientId).toList();
 }
 
 FieldSubmission _row(String id, DateTime day, FieldStatus status,
@@ -443,6 +453,32 @@ void main() {
     expect(find.byKey(const Key('outbox-banner')), findsNothing);
     expect(b.server.single.payload.people.single.name, 'Ravi Kumar');
   });
+
+  for (final lang in FieldLang.values) {
+    testWidgets('an entry refused for good says why and stays until removed (${lang.name})', (t) async {
+      final day = DateTime(2026, 12, 8);
+      final b = FakeBackend()
+        ..refusedList = [
+          FieldRefusal(_row('r1', day, FieldStatus.pending), FieldRefusalReason.notAllowed),
+          FieldRefusal(_row('r2', day, FieldStatus.pending), FieldRefusalReason.decided),
+        ];
+      await _pump(t, b, const Size(360, 780), lang);
+      final s = FieldStrings(lang);
+      expect(find.text(s.refusedBanner(day, FieldRefusalReason.notAllowed)), findsOneWidget);
+      expect(find.text(s.refusedBanner(day, FieldRefusalReason.decided)), findsOneWidget);
+      // Not the "will be sent when there is signal" banner: it is not coming.
+      expect(find.byKey(const Key('outbox-banner')), findsNothing);
+      // No money on the technician's screen, refusals included.
+      expect(find.textContaining('₹'), findsNothing);
+
+      await t.tap(find.descendant(of: find.byKey(const Key('refused-c-r1')), matching: find.text(s.remove)));
+      await _settle(t);
+      expect(find.byKey(const Key('refused-c-r1')), findsNothing);
+      expect(find.byKey(const Key('refused-c-r2')), findsOneWidget);
+      expect(b.refusedList.single.sub.clientId, 'c-r2');
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets('a day already waiting opens that entry; resending keeps its id', (t) async {
     final b = FakeBackend()..server.add(_row('today', _today, FieldStatus.pending));

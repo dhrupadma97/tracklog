@@ -1,6 +1,6 @@
 // TrackLog Field: the technician's app (user APK).
 //
-// The owner (9 Dec 2026): his main technician logs each day's attendance and
+// The owner (9 Dec 2026): the main technician logs each day's attendance and
 // what was used, and sends it for approval. "Simple attendance plus head
 // count." "It should be easy to use." English and Hindi. No prices here -
 // those are on the owner's side (Approvals in TrackLog).

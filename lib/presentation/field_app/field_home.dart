@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../services/field_submission.dart';
+import '../../services/field_submission_service.dart' show FieldRefusal;
 import 'field_backend.dart';
 import 'field_entry_form.dart';
 import 'field_my_entries.dart';
@@ -31,6 +32,7 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
   List<FieldSubmission> _mine = const [];
   bool _mineFailed = false;
   List<FieldSubmission> _outbox = const [];
+  List<FieldRefusal> _refused = const [];
   bool _loaded = false;
   bool _started = false;
   StreamSubscription<void>? _online;
@@ -81,11 +83,13 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
     final lastF = _backend.lastProgramme().then<String?>((v) => v, onError: (_) => null);
     final mineF = _backend.mine().then<List<FieldSubmission>?>((v) => v, onError: (_) => null);
     final outF = _backend.outbox().then<List<FieldSubmission>?>((v) => v, onError: (_) => null);
+    final refusedF = _backend.refused().then<List<FieldRefusal>?>((v) => v, onError: (_) => null);
     final roster = await rosterF;
     final prog = await progF;
     final last = await lastF;
     final mine = await mineF;
     final out = await outF;
+    final refused = await refusedF;
     if (!mounted) return;
     setState(() {
       _rosterFailed = roster == null;
@@ -95,6 +99,7 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
       _mineFailed = mine == null;
       if (mine != null) _mine = mine;
       if (out != null) _outbox = out;
+      if (refused != null) _refused = refused;
       _loaded = true;
     });
   }
@@ -172,6 +177,25 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
                     ),
                   ),
           ),
+          // Turned down for good: says why, stays until removed.
+          for (final r in _refused)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: Notice(
+                key: Key('refused-${r.sub.clientId}'),
+                icon: Icons.error_outline,
+                text: s.refusedBanner(r.sub.entryDate, r.reason),
+                fg: FieldColors.red,
+                bg: FieldColors.redSoft,
+                action: TextButton(
+                  onPressed: () async {
+                    await _backend.discardRefused(r.sub.clientId);
+                    await _reload();
+                  },
+                  child: Text(s.remove),
+                ),
+              ),
+            ),
           Expanded(
             child: IndexedStack(index: _tab, children: [
               FieldEntryForm(

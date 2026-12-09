@@ -14,6 +14,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/field_submission_service.dart' show FieldRefusalReason;
 import '../../services/natrax_service_catalog.dart';
 
 enum FieldLang { en, hi }
@@ -131,7 +132,7 @@ class FieldStrings {
   String get waitingTitle =>
       _t('Waiting for Dhrupad to approve your account', 'ध्रुपद की मंज़ूरी का इंतज़ार है');
   String get waitingBody => _t(
-      "You'll be able to send entries once he approves. Tap Refresh to check.",
+      "You'll be able to send entries once your access is approved. Tap Refresh to check.",
       'मंज़ूरी मिलते ही आप एंट्री भेज पाएँगे। जाँचने के लिए "फिर से देखें" दबाएँ।');
   String get stillWaiting => _t('Still waiting.', 'अभी भी इंतज़ार है।');
   String get blockedTitle =>
@@ -213,7 +214,7 @@ class FieldStrings {
       'पहले भेजी एंट्री नहीं मिली। नीचे खींचकर रिफ़्रेश करें, फिर दोबारा भेजें।');
 
   String get sentTitle => _t('Sent for approval', 'मंज़ूरी के लिए भेज दिया');
-  String get sentBody => _t('Dhrupad will check it. You can still change it until he does.',
+  String get sentBody => _t('Dhrupad will check it. You can still change it until it is checked.',
       'ध्रुपद इसे देखेंगे। तब तक आप इसे बदल सकते हैं।');
   String get savedTitle => _t('Saved on the phone', 'फ़ोन में सेव हो गया');
   String get savedBody =>
@@ -226,10 +227,26 @@ class FieldStrings {
           ? '1 एंट्री फ़ोन में सेव है। सिग्नल मिलते ही भेज दी जाएगी।'
           : '$n एंट्री फ़ोन में सेव हैं। सिग्नल मिलते ही भेज दी जाएँगी।');
   String get sendNow => _t('Send now', 'अभी भेजें');
+
+  /// An entry the database turned down for good (FieldSubmissionService.flush).
+  String refusedBanner(DateTime day, FieldRefusalReason r) {
+    final d = shortDate(day);
+    return switch (r) {
+      FieldRefusalReason.notAllowed => _t(
+          '$d: not sent. Your account cannot send entries right now. Ask Dhrupad to check your access.',
+          '$d: नहीं भेजी गई। अभी आपका खाता एंट्री नहीं भेज सकता। ध्रुपद से अपनी अनुमति जाँचने को कहें।'),
+      FieldRefusalReason.decided => _t(
+          '$d: this change was not sent, because the entry had already been checked. Make a new entry if something is missing.',
+          '$d: यह बदलाव नहीं भेजा गया, क्योंकि एंट्री पहले ही जाँची जा चुकी थी। कुछ छूटा हो तो नई एंट्री बनाएँ।'),
+      FieldRefusalReason.invalid => _t(
+          '$d: not sent. Something in it was not accepted. Ask Dhrupad.',
+          '$d: नहीं भेजी गई। इसमें कुछ स्वीकार नहीं हुआ। ध्रुपद से पूछें।'),
+    };
+  }
   String get editingBanner => _t('You already sent this day. Changes will update that entry.',
       'यह दिन आप भेज चुके हैं। बदलाव उसी एंट्री में जाएँगे।');
   String get approvedBanner => _t(
-      'Dhrupad has already approved an entry for this day. Sending again makes a new entry for him to check.',
+      'Dhrupad has already approved an entry for this day. Sending again makes a new entry to be checked.',
       'इस दिन की एक एंट्री ध्रुपद मंज़ूर कर चुके हैं। फिर भेजने पर नई एंट्री बनेगी।');
   String get leaveTitle => _t('Leave without sending?', 'बिना भेजे छोड़ें?');
   String get leaveBody =>

@@ -168,42 +168,116 @@ class FieldSubmissionService {
 
   /// Sends whatever is waiting on the phone. Safe to call any time: an entry
   /// the database already has is recognised by its client id.
+  ///
+  /// Three outcomes per entry: sent; kept on the phone (no signal, or a
+  /// passing server error) to try again; or refused for good, moved to
+  /// [refused] with the reason so the technician sees it instead of a banner
+  /// promising it will go "when there is signal" forever.
   Future<int> flush() async {
     if (_db.auth.currentUser == null) return 0;
     final items = await outbox();
     final left = <FieldSubmission>[];
+    final refusals = <FieldRefusal>[];
     var sent = 0;
     for (final i in items) {
       try {
         if (i.id != null) {
-          // A correction to an entry still waiting for approval.
-          await _db
-              .from('field_submissions')
-              .update({
-                'entry_date': i.dateKey,
-                'project_name': i.projectName,
-                'payload': i.payload.toJson(),
-              })
-              .eq('id', i.id!)
-              .eq('status', 'pending');
+          // A correction to an entry still waiting. No row back means it was
+          // approved, rejected or withdrawn meanwhile, and the change would
+          // otherwise vanish while looking sent.
+          final rows = await _correct(i, 'id', i.id!);
+          if (rows.isEmpty) {
+            refusals.add(FieldRefusal(i, FieldRefusalReason.decided));
+          } else {
+            sent++;
+          }
         } else {
-          await _db.from('field_submissions').insert(i.toInsertJson());
-        }
-        sent++;
-      } on PostgrestException catch (e) {
-        // 23505: already there from an earlier try whose answer was lost.
-        if (e.code == '23505') {
+          try {
+            await _db.from('field_submissions').insert(i.toInsertJson());
+          } on PostgrestException catch (e) {
+            if (e.code != '23505') rethrow;
+            // Already there from an earlier try whose answer was lost. Send
+            // this version over it, in case it was corrected on the phone
+            // since; a row decided meanwhile keeps what was decided.
+            await _correct(i, 'client_id', i.clientId);
+          }
           sent++;
+        }
+      } on PostgrestException catch (e) {
+        if (_refusedForGood.contains(e.code)) {
+          refusals.add(FieldRefusal(
+              i, e.code == '42501' ? FieldRefusalReason.notAllowed : FieldRefusalReason.invalid));
         } else {
-          left.add(i);
+          left.add(i); // e.g. an expired sign-in or a server hiccup
         }
       } catch (_) {
         left.add(i); // No signal: try again later.
       }
     }
     await _saveOutbox(left);
+    if (refusals.isNotEmpty) {
+      final keep = (await refused())
+          .where((r) => !refusals.any((n) => n.sub.clientId == r.sub.clientId));
+      await _saveRefused([...keep, ...refusals]);
+    }
     return sent;
   }
+
+  /// Database answers that will not change on a retry: 42501 the account may
+  /// not send (not approved yet, or blocked); the rest a value it rejects.
+  static const _refusedForGood = {
+    '42501', '23502', '23503', '23514', '22003', '22007', '22008', '22023', '22P02',
+  };
+
+  Future<List<Map<String, dynamic>>> _correct(FieldSubmission i, String column, String value) =>
+      _db
+          .from('field_submissions')
+          .update({
+            'entry_date': i.dateKey,
+            'project_name': i.projectName,
+            'payload': i.payload.toJson(),
+          })
+          .eq(column, value)
+          .eq('status', 'pending')
+          .select('id');
+
+  static const _refusedKey = 'tracklog_field_refused_v1';
+
+  /// How many entries were refused for good, for the field app's banner.
+  final ValueNotifier<int> refusedCount = ValueNotifier(0);
+
+  /// Entries the database refused for good, newest last. Kept on the phone
+  /// until the technician removes them, so nothing disappears unseen.
+  Future<List<FieldRefusal>> refused() async {
+    final prefs = await SharedPreferences.getInstance();
+    final out = <FieldRefusal>[];
+    for (final s in prefs.getStringList(_refusedKey) ?? const <String>[]) {
+      try {
+        final j = (jsonDecode(s) as Map).cast<String, dynamic>();
+        out.add(FieldRefusal(
+          FieldSubmission.fromJson((j['sub'] as Map).cast<String, dynamic>()),
+          FieldRefusalReason.values.firstWhere((r) => r.name == j['reason'],
+              orElse: () => FieldRefusalReason.invalid),
+        ));
+      } catch (_) {
+        // A damaged entry is dropped rather than blocking the rest.
+      }
+    }
+    refusedCount.value = out.length;
+    return out;
+  }
+
+  Future<void> _saveRefused(List<FieldRefusal> items) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_refusedKey, [
+      for (final r in items) jsonEncode({'sub': r.sub.toLocalJson(), 'reason': r.reason.name})
+    ]);
+    refusedCount.value = items.length;
+  }
+
+  /// The technician has seen a refused entry and removes it from the phone.
+  Future<void> discardRefused(String clientId) async =>
+      _saveRefused((await refused()).where((r) => r.sub.clientId != clientId).toList());
 
   /// Takes back an entry that is still waiting.
   Future<void> withdraw(FieldSubmission sub) async {
@@ -330,4 +404,24 @@ class FieldSubmissionService {
       await setRosterActive(name, active: true);
     }
   }
+}
+
+/// Why the database turned an entry down for good (see
+/// [FieldSubmissionService.flush]).
+enum FieldRefusalReason {
+  /// The account may not send entries: not approved yet, or blocked.
+  notAllowed,
+
+  /// A correction to an entry that was approved, rejected or withdrawn
+  /// before the correction arrived.
+  decided,
+
+  /// The database rejected a value in it.
+  invalid,
+}
+
+class FieldRefusal {
+  final FieldSubmission sub;
+  final FieldRefusalReason reason;
+  const FieldRefusal(this.sub, this.reason);
 }

@@ -511,7 +511,7 @@ class _RejectDialogState extends State<_RejectDialog> {
       backgroundColor: kApSurface,
       title: const Text('Not approved', style: TextStyle(color: kApText)),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Say why. The technician sees this on his phone.',
+        const Text('Say why. The technician sees this on their phone.',
             style: TextStyle(color: kApMuted, fontSize: 13)),
         const SizedBox(height: 12),
         TextField(

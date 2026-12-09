@@ -65,6 +65,10 @@ abstract class FieldBackend {
   Future<int> flush();
   Future<void> withdraw(FieldSubmission sub);
   ValueListenable<int> get outboxCount;
+
+  /// Entries the database refused for good, shown until removed.
+  Future<List<FieldRefusal>> refused();
+  Future<void> discardRefused(String clientId);
 }
 
 /// What kind of failure, so it can be said in plain words.
@@ -258,6 +262,12 @@ class LiveFieldBackend implements FieldBackend {
 
   @override
   ValueListenable<int> get outboxCount => _svc.outboxCount;
+
+  @override
+  Future<List<FieldRefusal>> refused() => _svc.refused();
+
+  @override
+  Future<void> discardRefused(String clientId) => _svc.discardRefused(clientId);
 }
 
 /// Active programmes first, then paused, then upcoming; closed ones are not

@@ -11,7 +11,7 @@
 //
 // Fails OPEN on any error (no signal, table not created yet): a figure
 // briefly visible to a technician is a smaller harm than the owner locked
-// out of his own app.
+// out of their own app.
 
 import 'dart:async';
 
