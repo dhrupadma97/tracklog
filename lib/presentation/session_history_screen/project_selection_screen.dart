@@ -1252,6 +1252,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     final monthChange =
         priorSpend == 0 ? null : (lastSpend - priorSpend) / priorSpend;
     final budget = _poBudget;
+    final forecast = _poForecast;
 
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1354,12 +1355,15 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                   ? const Color(0xFFFF6B6B)
                   : const Color(0xFFF59E0B),
               icon: Icons.account_balance_wallet_outlined,
-              // "may": the shortfall counts workshop at its worst case.
+              // "may": the shortfall counts workshop at its worst case. Once
+              // a next PO is forecast, the tile says it: that is the action.
               hint: budget.isShort
                   ? 'new PO may be needed ›'
-                  : budget.runsOutAround == null
-                      ? 'PO Tracker ›'
-                      : 'lasts to ~${DateFormat("MMM ''yy").format(budget.runsOutAround!)} ›',
+                  : forecast != null && forecast.isNeeded && forecast.raiseBy != null
+                      ? 'next PO ${inrShort(forecast.ask)} by ${DateFormat("MMM ''yy").format(forecast.raiseBy!)} ›'
+                      : budget.runsOutAround == null
+                          ? 'PO Tracker ›'
+                          : 'lasts to ~${DateFormat("MMM ''yy").format(budget.runsOutAround!)} ›',
               onTap: () => context.go(AppRoutes.poTracker),
             ),
           ],
@@ -2177,6 +2181,21 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     );
   }
 
+  /// The next PO to raise, from the budget and the programmes still waiting
+  /// for their vehicle. Worked out on each build rather than stored, so a
+  /// status changed on a card (an upcoming programme starting) moves it at
+  /// once.
+  PoForecast? get _poForecast {
+    final budget = _poBudget;
+    if (budget == null) return null;
+    final upcoming = [
+      for (final c in _cardsByKey.values)
+        if (c.status == ProjectStatus.upcoming)
+          c.displayName.replaceFirst(RegExp(r'\s+PoC$', caseSensitive: false), ''),
+    ];
+    return PoForecast.build(budget: budget, upcoming: upcoming);
+  }
+
   /// The timeline and the PO budget, side by side on a wide screen. Either
   /// one is simply left out if its data did not load.
   Widget _buildInsights() {
@@ -2194,6 +2213,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         ? null
         : PoBudgetPanel(
             budget: budget,
+            forecast: _poForecast,
             onOpen: () => context.go(AppRoutes.poTracker),
           );
     return LayoutBuilder(builder: (ctx, c) {

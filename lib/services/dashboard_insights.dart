@@ -522,3 +522,102 @@ class PoBudget {
     );
   }
 }
+
+// ─── Next PO forecast ────────────────────────────────────────────────────────
+
+/// What the owner sizes a NATRAX PO by: one vehicle campaign. PO 8242390552
+/// (₹24,91,800, for the Tata programme) reconstructed line for line, and the
+/// basis of the ₹50,00,000 request for PO 8242440093 ("sized for the two
+/// vehicles expected in the window", Sep 2026).
+const double kVehicleCampaign = 2491800;
+
+/// How much the next NATRAX track & workshop PO should be, and when to raise
+/// it (asked for on 9 Dec 2026: "if PO is going to exhaust it should forecast
+/// PO requirement so I can raise for PO").
+///
+/// The need is what is known to be coming, less what is free:
+///
+/// * the programmes running now, for [planningMonths] more months at the
+///   budget's burn rate (the average NATRAX spend of the last three complete
+///   months, so it already carries their mix and pace);
+/// * one [perVehicle] campaign for each programme still waiting for its
+///   vehicle, which today's rate knows nothing about;
+/// * less [PoBudget.free], the money on the open POs once the work already
+///   logged is billed.
+///
+/// [ask] rounds that up to the next ₹5 lakh, the way POs are requested.
+/// [raiseBy] allows [leadDays] for approval and issue before the money runs
+/// out at today's rate; an upcoming vehicle arriving first brings it forward,
+/// which the screen says in words because no start date is recorded.
+///
+/// Before GST: NATRAX bill this SEZ unit under LUT, nil-rated.
+class PoForecast {
+  final int planningMonths;
+  final double burnPerMonth;
+  final List<String> upcoming;
+  final double perVehicle;
+  final double free;
+  final DateTime? raiseBy;
+  final int leadDays;
+
+  const PoForecast._({
+    required this.planningMonths,
+    required this.burnPerMonth,
+    required this.upcoming,
+    required this.perVehicle,
+    required this.free,
+    required this.raiseBy,
+    required this.leadDays,
+  });
+
+  /// Running programmes over the planning window.
+  double get runningNeed => burnPerMonth * planningMonths;
+
+  /// The upcoming vehicles' campaigns.
+  double get upcomingNeed => perVehicle * upcoming.length;
+
+  /// Short of what is coming, before rounding. Zero or less: no PO needed
+  /// within the window.
+  double get need => runningNeed + upcomingNeed - free;
+
+  bool get isNeeded => need > 0;
+
+  /// [need] rounded up to the next ₹5,00,000; 0 when none is needed.
+  double get ask {
+    if (!isNeeded) return 0;
+    const step = 500000.0;
+    return (need / step).ceil() * step;
+  }
+
+  /// Free money minus the upcoming campaigns: negative when the pool cannot
+  /// fund the vehicles still to come even with nothing else running.
+  double get freeAfterUpcoming => free - upcomingNeed;
+
+  static PoForecast build({
+    required PoBudget budget,
+    required List<String> upcoming,
+    int planningMonths = 6,
+    double perVehicle = kVehicleCampaign,
+    int leadDays = 42,
+  }) {
+    DateTime? raiseBy;
+    if (budget.isShort) {
+      raiseBy = budget.asOf;
+    } else if (budget.runsOutAround != null) {
+      final d = budget.runsOutAround!.subtract(Duration(days: leadDays));
+      raiseBy = d.isBefore(budget.asOf) ? budget.asOf : d;
+    } else if (upcoming.isNotEmpty && perVehicle * upcoming.length > budget.free) {
+      // No recent spend to time it by, but the vehicles to come do not fit.
+      raiseBy = budget.asOf;
+    }
+    return PoForecast._(
+      planningMonths: planningMonths,
+      burnPerMonth: budget.burnPerMonth,
+      upcoming: List.unmodifiable(upcoming),
+      perVehicle: perVehicle,
+      free: budget.free,
+      raiseBy: raiseBy,
+      leadDays: leadDays,
+    );
+  }
+}

@@ -116,6 +116,15 @@ and drawn by `dashboard_panels.dart`:
   billing rule. Invoices are not split by programme in the records, so a
   month with one of several bills recorded reads as billed. Shown only when
   the spend breakdown loaded.
+- **Next PO** (9 Dec 2026, asked for by the owner) — `PoForecast` in the same
+  file: running work for 6 months at the budget's burn rate, plus one vehicle
+  campaign (`kVehicleCampaign` = ₹24,91,800, the owner's own PO sizing basis:
+  PO 8242390552 line for line) per programme still Upcoming, less what is
+  free; asked rounded up to the next ₹5 lakh. Raise-by = run-out at today's
+  rate less 6 weeks for approval (an assumption), now if already short.
+  `po_trackers` has no end-of-validity column, so expiry is not forecast.
+  "Copy" puts the working on the clipboard for a PO request email
+  (`nextPoRequestText`); the PO tile names the next PO once one is needed.
 - `SpendBreakdownService.load()` calls `then` on the dynamic `_db`: give it its
   type argument. Untyped it returns `Future<dynamic>`, which a typed list
   rejects at run time — hidden by release dart2js (-O4 drops the check), fatal

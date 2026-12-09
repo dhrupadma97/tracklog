@@ -397,6 +397,53 @@ void main() {
       expect(r.unbilledMonths, ['2026-11', '2026-12']);
       expect(r.unbilled, 775125);
       expect(r.free, 5081441);
+
+      // The next PO, worked by hand: 6 × 9,18,783.33 = 55,12,700 of running
+      // work, 2 × 24,91,800 = 49,83,600 for the Bayon and Sierra, less
+      // 50,81,441 free = 54,14,859 short; asked as 55,00,000. The free money
+      // lasts 5.53 months = 168 days, to 25 May 2027; six weeks before is
+      // 13 Apr 2027.
+      final f = PoForecast.build(budget: r, upcoming: const ['Hyundai Bayon', 'Tata Sierra EV']);
+      expect(f.runningNeed, closeTo(5512700, 0.01));
+      expect(f.upcomingNeed, 4983600);
+      expect(f.need, closeTo(5414859, 0.01));
+      expect(f.isNeeded, isTrue);
+      expect(f.ask, 5500000);
+      expect(r.runsOutAround, DateTime(2027, 5, 25));
+      expect(f.raiseBy, DateTime(2027, 4, 13));
+      expect(f.freeAfterUpcoming, 5081441 - 4983600);
+    });
+
+    test('next PO: none needed when running work and arrivals fit', () {
+      final f = PoForecast.build(budget: b, upcoming: const []);
+      // b: 22,40,000 free, ₹5,33,333 a month → 6 months need 32,00,000.
+      expect(f.isNeeded, isTrue);
+      final roomy = PoForecast.build(budget: b, upcoming: const [], planningMonths: 3);
+      expect(roomy.need, closeTo(1600000 - 2240000, 0.01));
+      expect(roomy.isNeeded, isFalse);
+      expect(roomy.ask, 0);
+    });
+
+    test('next PO: short now means raise now; no spend but arrivals that do not fit too', () {
+      final short = PoBudget.build(
+        pos: [pos.first],
+        invoices: [PoInvoice(poNumber: '552', total: 4900000, periodMonth: '2026-07')],
+        natraxByMonth: natrax,
+        now: now,
+      );
+      expect(PoForecast.build(budget: short, upcoming: const []).raiseBy, short.asOf);
+      final idle = PoBudget.build(
+        pos: [pos.first],
+        invoices: const [],
+        natraxByMonth: const {},
+        now: now,
+      );
+      final f = PoForecast.build(budget: idle, upcoming: const ['A', 'B', 'C']);
+      expect(idle.runsOutAround, isNull);
+      // 3 × 24,91,800 = 74,75,400 against 50,00,000 free.
+      expect(f.raiseBy, idle.asOf);
+      expect(f.ask, 2500000);
+      expect(PoForecast.build(budget: idle, upcoming: const ['A']).raiseBy, isNull);
     });
 
     test('burn is the average of the last three complete months', () {

@@ -87,7 +87,11 @@ void main() {
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Expanded(child: ProgrammeTimelinePanel(timeline: timeline, accentFor: _accent)),
                 const SizedBox(width: 18),
-                SizedBox(width: 400, child: PoBudgetPanel(budget: _budget(now), onOpen: () {})),
+                SizedBox(width: 400, child: PoBudgetPanel(
+                    budget: _budget(now),
+                    forecast: PoForecast.build(
+                        budget: _budget(now), upcoming: const ['Hyundai Bayon', 'Tata Sierra EV']),
+                    onOpen: () {})),
               ]),
               const SizedBox(height: 18),
               SizedBox(width: 400, child: PoBudgetPanel(budget: _budget(now, short: true))),
@@ -145,8 +149,31 @@ void main() {
       expect(find.textContaining('Left on open POs'), findsNWidgets(2));
       expect(find.textContaining('worst case'), findsWidgets);
       expect(find.text('Today'), findsOneWidget);
+      // The next PO: the ask, when, and the working, in one panel only.
+      expect(find.text('NEXT PO'), findsOneWidget);
+      expect(find.text('₹55,00,000'), findsOneWidget);
+      expect(find.text('to raise by ~13 Apr 2027'), findsOneWidget);
+      expect(find.text('Bayon + Sierra EV, ₹24.9L each'), findsOneWidget);
+      expect(find.text('₹54,14,859'), findsOneWidget);
+      expect(find.textContaining('Sooner if Bayon or Sierra EV arrives first'), findsOneWidget);
     });
   }
+
+  test('the working for a PO request email', () {
+    final now = DateTime(2026, 12, 8);
+    final b = _budget(now);
+    final text = nextPoRequestText(
+        PoForecast.build(budget: b, upcoming: const ['Hyundai Bayon', 'Tata Sierra EV']), b);
+    expect(text.split('\n'), [
+      'Next NATRAX track & workshop PO: estimate from TrackLog, 8 Dec 2026',
+      'Running programmes, 6 months at ₹9,18,783 a month (Sep–Nov 2026 average): ₹55,12,700',
+      'Hyundai Bayon and Tata Sierra EV: 2 × ₹24,91,800 per vehicle campaign: ₹49,83,600',
+      'Less free on the open POs once the work already logged is billed: −₹50,81,441',
+      'Shortfall ₹54,14,859, so PO value sought ₹55,00,000 (before GST; nil under SEZ / LUT)',
+      'Raise by about 13 Apr 2027, 6 weeks before the open POs run out at today\'s rate '
+          '(about 25 May 2027), or before Hyundai Bayon or Tata Sierra EV arrives if that is sooner.',
+    ]);
+  });
 
   testWidgets('a year on, the axis keeps to the last twelve months', (tester) async {
     tester.view.physicalSize = const Size(1100, 900);

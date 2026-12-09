@@ -10,6 +10,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 
@@ -722,7 +723,10 @@ class PoBudgetPanel extends StatelessWidget {
   final PoBudget budget;
   final VoidCallback? onOpen;
 
-  const PoBudgetPanel({super.key, required this.budget, this.onOpen});
+  /// The next PO to raise; the section is left out when null.
+  final PoForecast? forecast;
+
+  const PoBudgetPanel({super.key, required this.budget, this.onOpen, this.forecast});
 
   @override
   Widget build(BuildContext context) {
@@ -842,6 +846,13 @@ class PoBudgetPanel extends StatelessWidget {
                     height: 1.35)),
           ),
         ]),
+        if (forecast != null) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Container(height: 1, color: Colors.white.withOpacity(0.06)),
+          ),
+          _NextPoSection(forecast: forecast!, budget: b),
+        ],
         if (b.manpowerDaysLeft != null) ...[
           const SizedBox(height: 8),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -947,5 +958,173 @@ class PoBudgetPanel extends StatelessWidget {
                 fontFeatures: const [FontFeature.tabularFigures()])),
       ]),
     );
+  }
+}
+
+// ─── Next PO ─────────────────────────────────────────────────────────────────
+
+/// "Hyundai Bayon" → "Bayon", "Tata Sierra EV" → "Sierra EV": the model
+/// alone, where the line is short.
+String _model(String name) {
+  final words = name.trim().split(RegExp(r'\s+'));
+  return words.length > 1 ? words.skip(1).join(' ') : name.trim();
+}
+
+String _joinOr(List<String> xs) => xs.length <= 1
+    ? xs.join()
+    : '${xs.sublist(0, xs.length - 1).join(', ')} or ${xs.last}';
+
+String _joinAnd(List<String> xs) => xs.length <= 1
+    ? xs.join()
+    : '${xs.sublist(0, xs.length - 1).join(', ')} and ${xs.last}';
+
+/// The working behind the next PO, as plain lines to paste into a PO
+/// request email. Every figure is in full rupees, Indian grouping.
+String nextPoRequestText(PoForecast f, PoBudget b, {DateTime? today}) {
+  final d = DateFormat('d MMM yyyy');
+  final asOf = today ?? b.asOf;
+  final lines = <String>[
+    'Next NATRAX track & workshop PO: estimate from TrackLog, ${d.format(asOf)}',
+    'Running programmes, ${f.planningMonths} months at ${inrFull(f.burnPerMonth)} a month '
+        '(${monthName(b.burnMonths.first)}–${monthName(b.burnMonths.last, year: true)} average): '
+        '${inrFull(f.runningNeed)}',
+    if (f.upcoming.isNotEmpty)
+      '${_joinAnd(f.upcoming)}: ${f.upcoming.length} × ${inrFull(f.perVehicle)} per vehicle campaign: '
+          '${inrFull(f.upcomingNeed)}',
+    'Less free on the open POs once the work already logged is billed: −${inrFull(f.free)}',
+  ];
+  if (f.isNeeded) {
+    lines.add('Shortfall ${inrFull(f.need)}, so PO value sought ${inrFull(f.ask)} '
+        '(before GST; nil under SEZ / LUT)');
+    if (f.raiseBy != null) {
+      lines.add(b.runsOutAround == null || !f.raiseBy!.isAfter(b.asOf)
+          ? 'Raise it now.'
+          : 'Raise by about ${d.format(f.raiseBy!)}, ${f.leadDays ~/ 7} weeks before the open POs '
+              'run out at today\'s rate (about ${d.format(b.runsOutAround!)})'
+              '${f.upcoming.isEmpty ? '.' : ', or before ${_joinOr(f.upcoming)} arrives if that is sooner.'}');
+    }
+  } else {
+    lines.add('No new PO needed within ${f.planningMonths} months on these figures.');
+  }
+  return lines.join('\n');
+}
+
+class _NextPoSection extends StatelessWidget {
+  final PoForecast forecast;
+  final PoBudget budget;
+  const _NextPoSection({required this.forecast, required this.budget});
+
+  @override
+  Widget build(BuildContext context) {
+    final f = forecast;
+    final b = budget;
+    final d = DateFormat('d MMM yyyy');
+    final models = f.upcoming.map(_model).toList();
+
+    Widget row(String label, String figure, {bool strong = false}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(children: [
+            Expanded(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 11,
+                      color: strong ? kInkPrimary : kInkSecondary,
+                      fontWeight: strong ? FontWeight.w700 : FontWeight.w500)),
+            ),
+            const SizedBox(width: 8),
+            Text(figure,
+                style: GoogleFonts.spaceGrotesk(
+                    fontSize: 11.5,
+                    color: kInkPrimary,
+                    fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()])),
+          ]),
+        );
+
+    final when = f.raiseBy == null
+        ? null
+        : !f.raiseBy!.isAfter(b.asOf)
+            ? 'to raise now'
+            : 'to raise by ~${d.format(f.raiseBy!)}';
+    // The note under the figures: when, and what could make it sooner.
+    final note = !f.isNeeded
+        ? 'No new PO needed within ${f.planningMonths} months on these figures.'
+        : [
+            if (f.raiseBy != null && b.runsOutAround != null && f.raiseBy!.isAfter(b.asOf))
+              '${f.leadDays ~/ 7} weeks before the open POs run out at today\'s rate.',
+            if (f.upcoming.isNotEmpty)
+              'Sooner if ${_joinOr(models)} arrives first: '
+                  '${models.length == 1 ? 'it needs' : 'together they need'} '
+                  '${inrShort(f.upcomingNeed)} of the ${inrShort(f.free)} free.',
+          ].join(' ');
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Text('NEXT PO',
+            style: GoogleFonts.spaceGrotesk(
+                fontSize: 10,
+                letterSpacing: 1.2,
+                fontWeight: FontWeight.w800,
+                color: kInkSecondary)),
+        const SizedBox(width: 6),
+        Text('estimate',
+            style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkMuted)),
+        const Spacer(),
+        Tooltip(
+          message: 'Copy the working, for a PO request email',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () async {
+              await Clipboard.setData(
+                  ClipboardData(text: nextPoRequestText(f, b)));
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+                content: Text('Copied. Paste it into your PO request.'),
+                duration: Duration(seconds: 3),
+              ));
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.copy_rounded, size: 13, color: kInkSecondary),
+                const SizedBox(width: 4),
+                Text('Copy',
+                    style: GoogleFonts.spaceGrotesk(
+                        fontSize: 10.5, color: kInkSecondary, fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          ),
+        ),
+      ]),
+      const SizedBox(height: 6),
+      if (f.isNeeded)
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(inrFull(f.ask),
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 20, fontWeight: FontWeight.w800, color: _warn, height: 1)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Text(when ?? 'to raise',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 11, color: kInkPrimary, fontWeight: FontWeight.w600)),
+            ),
+          ),
+        ]),
+      if (f.isNeeded) const SizedBox(height: 8),
+      row('Running work, ${f.planningMonths} months at ${inrShort(f.burnPerMonth)}',
+          inrFull(f.runningNeed)),
+      if (f.upcoming.isNotEmpty)
+        row('${models.join(' + ')}, ${inrShort(f.perVehicle)} each', inrFull(f.upcomingNeed)),
+      row('Less free on open POs', '−${inrFull(f.free)}'),
+      row(f.isNeeded ? 'Short by' : 'Left over', inrFull(f.need.abs()), strong: true),
+      const SizedBox(height: 6),
+      Text(note,
+          style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: kInkSecondary, height: 1.35)),
+    ]);
   }
 }
