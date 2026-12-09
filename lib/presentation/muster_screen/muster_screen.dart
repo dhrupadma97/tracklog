@@ -26,16 +26,23 @@ import 'muster_prefs.dart';
 /// draws the PO down. Kept as an interim register until a permanent technician
 /// is in place.
 class MusterScreen extends StatelessWidget {
-  const MusterScreen({super.key});
+  const MusterScreen({super.key, this.debugWritable = false});
+
+  /// Tests only: open as a writer without reading the profile from the
+  /// database (test/muster_entry_sheet_test.dart).
+  @visibleForTesting
+  final bool debugWritable;
 
   // The light-theme fix sits above the screen's state, so the sheets and
   // dialogs it opens (from the state's own context) get it too.
   @override
-  Widget build(BuildContext context) => musterTheme(context, const _MusterScreenBody());
+  Widget build(BuildContext context) =>
+      musterTheme(context, _MusterScreenBody(debugWritable: debugWritable));
 }
 
 class _MusterScreenBody extends StatefulWidget {
-  const _MusterScreenBody();
+  final bool debugWritable;
+  const _MusterScreenBody({this.debugWritable = false});
 
   @override
   State<_MusterScreenBody> createState() => _MusterScreenState();
@@ -114,6 +121,7 @@ class _MusterScreenState extends State<_MusterScreenBody> {
   @override
   void initState() {
     super.initState();
+    if (widget.debugWritable) _readOnly = false;
     // A day recorded anywhere — this screen, or any future caller of the
     // service — reloads the register and the PO positions that hang off it,
     // so what is on screen is never behind what is in the table.
@@ -526,17 +534,23 @@ class _MusterScreenState extends State<_MusterScreenBody> {
     return Scaffold(
       backgroundColor: _mc.field,
       // Shown even with no manpower PO loaded: an "other" entry needs none.
+      // Lifted clear of the app's floating bottom bar, which the frame
+      // reports as bottom padding (extendBody); it covered the button on a
+      // phone (9 Dec 2026). Zero on a wide window, which has no bar.
       floatingActionButton: _readOnly
           ? null
-          : FloatingActionButton.extended(
-              onPressed: () => _entrySheet(),
-              backgroundColor: _teal,
-              icon: const Icon(Icons.how_to_reg, color: Colors.white, size: 18),
-              label: Text('Mark a day',
-                  style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13)),
+          : Padding(
+              padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+              child: FloatingActionButton.extended(
+                onPressed: () => _entrySheet(),
+                backgroundColor: _teal,
+                icon: const Icon(Icons.how_to_reg, color: Colors.white, size: 18),
+                label: Text('Mark a day',
+                    style: GoogleFonts.spaceGrotesk(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13)),
+              ),
             ),
       body: Stack(children: [
         Positioned.fill(
@@ -819,9 +833,23 @@ class _MusterScreenState extends State<_MusterScreenBody> {
                 color: _amber, fontSize: 11.5, height: 1.4)),
       );
 
-  Widget _stat(String label, String value, String unit, Color colour) =>
-      Expanded(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+  /// A headline figure. With [kind], its picture beside it where there is
+  /// room (a window 700 px or wider); a phone keeps the four figures only.
+  Widget _stat(String label, String value, String unit, Color colour, [MusterKind? kind]) {
+    final figure = _statFigure(label, value, unit, colour);
+    if (kind == null || MediaQuery.sizeOf(context).width < 700) return Expanded(child: figure);
+    return Expanded(
+      child: Row(children: [
+        MusterKindArt(kind: kind, colour: colour, size: 46),
+        const SizedBox(width: 12),
+        Expanded(child: figure),
+      ]),
+    );
+  }
+
+  Widget _statFigure(String label, String value, String unit, Color colour) =>
+      Builder(
+        builder: (context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(label.toUpperCase(),
               style: GoogleFonts.spaceGrotesk(
                   color: _muted,
@@ -926,13 +954,12 @@ class _MusterScreenState extends State<_MusterScreenBody> {
         // an Expanded inside an Expanded is not a Flex child and throws.
         Row(children: [
           _stat('MAN-DAYS', '$manDays',
-              'in $manRows day${manRows == 1 ? '' : 's'}', _teal),
-          _stat('WORKSHOP', '$shopDays', shopDays == 1 ? 'day' : 'days',
-              _amber),
+              'in $manRows day${manRows == 1 ? '' : 's'}', _teal, MusterKind.manpower),
+          _stat('WORKSHOP', '$shopDays', shopDays == 1 ? 'day' : 'days', _amber, MusterKind.workshop),
           _stat('DEAD WT', '$deadRows', deadRows == 1 ? 'day' : 'days',
-              _deadColour),
+              _deadColour, MusterKind.deadweight),
           _stat('OTHER', '$otherRows',
-              otherRows == 1 ? 'entry' : 'entries', _otherColour),
+              otherRows == 1 ? 'entry' : 'entries', _otherColour, MusterKind.other),
         ]),
         const SizedBox(height: 14),
         Wrap(spacing: 8, runSpacing: 8, children: [
@@ -946,8 +973,8 @@ class _MusterScreenState extends State<_MusterScreenBody> {
         // The calendar's key. Each mark is also named in the day's tooltip,
         // so no kind is told apart by colour alone.
         Wrap(spacing: 16, runSpacing: 6, children: [
-          _legend(_mc.teal, Icons.groups, 'Manpower (number on site)'),
-          _legend(_mc.amber, Icons.home_repair_service, 'Workshop'),
+          _legend(_mc.teal, Icons.person, 'Manpower (one figure per person on site)'),
+          _legend(_mc.amber, Icons.garage, 'Workshop'),
           _legend(_mc.dead, Icons.fitness_center, 'Dead weight'),
           _legend(_mc.other, Icons.playlist_add_check, 'Other'),
           _legend(_mc.muted, Icons.flag_rounded, 'Track session'),
@@ -1047,7 +1074,7 @@ class _MusterScreenState extends State<_MusterScreenBody> {
             child: d.kind != MusterKind.manpower
                 ? Icon(
                     isWorkshop
-                        ? Icons.home_repair_service
+                        ? Icons.garage
                         : isDead
                             ? Icons.fitness_center
                             : Icons.playlist_add_check,
@@ -1112,6 +1139,10 @@ class _MusterScreenState extends State<_MusterScreenBody> {
       context: context,
       backgroundColor: _mc.panel,
       isScrollControlled: true,
+      // Over the app's floating bottom bar, not under it: on the branch's
+      // own navigator the bar covered the Save button (9 Dec 2026).
+      useRootNavigator: true,
+      clipBehavior: Clip.antiAlias,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: builder,
@@ -1168,20 +1199,33 @@ class _MusterScreenState extends State<_MusterScreenBody> {
         // Capped at 92% so the sheet never covers the whole screen, and the
         // keyboard inset stays inside the scroll view so the focused field
         // is reachable when the keyboard is up.
+        //
+        // The title and the Save row are pinned; only the form between them
+        // scrolls (9 Dec 2026, the owner on the Admin app: "save button
+        // option is not there" and text cut off at the sheet's top edge).
+        // The Save row sits above the keyboard and the phone's gesture bar.
         builder: (ctx, setSheet) => ConstrainedBox(
           constraints: BoxConstraints(
             maxHeight: MediaQuery.of(ctx).size.height * 0.92,
           ),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-                20, 20, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(existing == null ? 'Mark a day' : 'Edit day',
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+            child: Text(existing == null ? 'Mark a day' : 'Edit day',
+                key: const Key('entry-sheet-title'),
+                textAlign: TextAlign.center,
                 style: GoogleFonts.spaceGrotesk(
                     color: _mc.text,
                     fontSize: 17,
                     fontWeight: FontWeight.w800)),
-            const SizedBox(height: 16),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
 
             // What is being recorded. Manpower is per head per day and
             // draws a MOICARS PO; workshop is flat per day and is billed
@@ -1204,7 +1248,7 @@ class _MusterScreenState extends State<_MusterScreenBody> {
                 Expanded(
                   child: _kindTab(
                     label: 'WORKSHOP',
-                    icon: Icons.home_repair_service,
+                    icon: Icons.garage,
                     selected: kind == MusterKind.workshop,
                     onTap: () => setSheet(() {
                       kind = MusterKind.workshop;
@@ -1517,9 +1561,20 @@ class _MusterScreenState extends State<_MusterScreenBody> {
                         color: _mc.edge.withAlpha(90))),
               ),
             ),
-            const SizedBox(height: 18),
+            ]),
+            ),
+          ),
 
-            Row(children: [
+          Padding(
+            key: const Key('entry-sheet-actions'),
+            padding: EdgeInsets.fromLTRB(
+                20,
+                10,
+                20,
+                MediaQuery.of(ctx).viewInsets.bottom +
+                    MediaQuery.of(ctx).padding.bottom +
+                    16),
+            child: Row(children: [
               if (existing?.id != null) ...[
                 Expanded(
                   child: TextButton(
@@ -1642,8 +1697,8 @@ class _MusterScreenState extends State<_MusterScreenBody> {
                 ),
               ),
             ]),
+          ),
           ]),
-        ),
         ),
       ),
     );
@@ -1681,7 +1736,6 @@ class _MusterScreenState extends State<_MusterScreenBody> {
           cursor: SystemMouseCursors.click,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.symmetric(vertical: 11),
             decoration: BoxDecoration(
               color: selected
                   ? _teal.withAlpha(30)
@@ -1694,15 +1748,23 @@ class _MusterScreenState extends State<_MusterScreenBody> {
                 width: selected ? 1.4 : 1,
               ),
             ),
-            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(icon, size: 16, color: selected ? _teal : _muted),
-              const SizedBox(width: 8),
-              Text(label,
-                  style: GoogleFonts.spaceGrotesk(
-                      color: selected ? _teal : _muted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2)),
+            // Icon above the label: four side by side on a phone left about
+            // 75 px each, and "MANPOWER" ran into the next tab's icon (9 Dec
+            // 2026). The label shrinks to fit rather than overlap.
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 18, color: selected ? _teal : _muted),
+              const SizedBox(height: 4),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(label,
+                    maxLines: 1,
+                    style: GoogleFonts.spaceGrotesk(
+                        color: selected ? _teal : _muted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8)),
+              ),
             ]),
           ),
         ),

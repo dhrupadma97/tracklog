@@ -165,9 +165,57 @@ Widget musterTheme(BuildContext context, Widget child) {
   );
 }
 
+/// Workshop is the NATRAX workshop bay: a garage with a car in it reads as
+/// that at a glance; the toolbox it was read as "tools" (9 Dec 2026).
 IconData musterKindIcon(MusterKind kind) => switch (kind) {
       MusterKind.manpower => Icons.groups,
-      MusterKind.workshop => Icons.home_repair_service,
+      MusterKind.workshop => Icons.garage,
       MusterKind.deadweight => Icons.fitness_center,
       MusterKind.other => Icons.playlist_add_check,
     };
+
+/// A kind drawn as a picture in a tinted disc, so manpower and workshop
+/// read without words (the owner, 9 Dec 2026: "put some good illustration
+/// and for manpower and workshop it will be easy to understand").
+class MusterKindArt extends StatelessWidget {
+  final MusterKind kind;
+  final Color colour;
+
+  /// The disc's width; the picture is a little over half of it.
+  final double size;
+  const MusterKindArt({super.key, required this.kind, required this.colour, this.size = 40});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: RadialGradient(colors: [colour.withAlpha(70), colour.withAlpha(22)]),
+          border: Border.all(color: colour.withAlpha(120)),
+        ),
+        child: Icon(musterKindIcon(kind), size: size * 0.56, color: colour),
+      );
+}
+
+/// Who was on site, as figures: one person per head up to three, then one
+/// figure and "×N". Nobody on a checked day is a crossed-out figure.
+class MusterHeadsArt extends StatelessWidget {
+  final int heads;
+  final Color colour;
+  final double size;
+  const MusterHeadsArt({super.key, required this.heads, required this.colour, this.size = 16});
+
+  @override
+  Widget build(BuildContext context) {
+    if (heads <= 0) return Icon(Icons.person_off_outlined, size: size, color: colour);
+    final shown = heads > 3 ? 1 : heads;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      for (var i = 0; i < shown; i++) Icon(Icons.person, size: size, color: colour),
+      if (heads > 3)
+        Text('×$heads',
+            style: TextStyle(color: colour, fontSize: size * 0.7, fontWeight: FontWeight.w800)),
+    ]);
+  }
+}

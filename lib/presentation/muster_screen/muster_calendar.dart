@@ -187,7 +187,7 @@ class MusterMonthSection extends StatelessWidget {
             for (final day in week)
               SizedBox(
                 width: cell,
-                height: 70,
+                height: cell >= 110 ? 82 : 70,
                 child: day == null
                     ? null
                     : Padding(
@@ -243,20 +243,28 @@ class _DayCell extends StatelessWidget {
     final emptyManpower = manpower.isNotEmpty && heads == 0;
     final others = entries.where((e) => e.kind == MusterKind.other).length;
 
-    final pills = <Widget>[
-      if (manpower.isNotEmpty)
-        _Pill(
-            colour: emptyManpower ? mc.amber : mc.teal,
-            icon: Icons.groups,
-            text: '$heads'),
-      for (final k in kinds)
-        if (k != MusterKind.manpower)
-          _Pill(
-            colour: mc.kind(k),
-            icon: musterKindIcon(k),
-            text: k == MusterKind.other && others > 1 ? '$others' : null,
-          ),
-    ];
+    // Pictures, not tags (the owner, 9 Dec 2026): a figure per person on
+    // site, the workshop bay, the weight, the list; sized to the day, with a
+    // caption in words where the day is wide enough.
+    Widget art(double s) => Wrap(spacing: s * 0.3, runSpacing: 2, children: [
+          if (manpower.isNotEmpty)
+            MusterHeadsArt(heads: heads, colour: emptyManpower ? mc.amber : mc.teal, size: s),
+          for (final k in kinds)
+            if (k != MusterKind.manpower)
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(musterKindIcon(k), size: s, color: mc.kind(k)),
+                if (k == MusterKind.other && others > 1)
+                  Text('$others',
+                      style: GoogleFonts.spaceGrotesk(
+                          color: mc.kind(k), fontSize: s * 0.62, fontWeight: FontWeight.w800)),
+              ]),
+        ]);
+    final caption = [
+      if (manpower.isNotEmpty) emptyManpower ? 'nobody' : '$heads on site',
+      if (kinds.contains(MusterKind.workshop)) 'workshop',
+      if (kinds.contains(MusterKind.deadweight)) 'dead wt',
+      if (kinds.contains(MusterKind.other)) others == 1 ? 'other' : '$others other',
+    ].join(' · ');
 
     final tip = [
       DateFormat('EEE, d MMM yyyy').format(day),
@@ -308,7 +316,29 @@ class _DayCell extends StatelessWidget {
         const SizedBox(height: 3),
         Expanded(
           child: ClipRect(
-            child: Wrap(spacing: 3, runSpacing: 3, children: pills),
+            child: LayoutBuilder(builder: (context, c) {
+              final s = (c.maxWidth / 5.5).clamp(11.0, 20.0);
+              final words = c.maxWidth >= 96 && caption.isNotEmpty && c.maxHeight >= s + 14;
+              // A phone's narrow day may wrap its pictures past the cell's
+              // foot: clipped (the ClipRect above), never an overflow. Each
+              // entry is still named in the day's tooltip and its list.
+              return OverflowBox(
+                alignment: Alignment.topLeft,
+                minHeight: 0,
+                maxHeight: double.infinity,
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                art(s),
+                if (words) ...[
+                  const SizedBox(height: 2),
+                  Text(caption,
+                      key: Key('muster-cell-caption-${fillDayKey(day)}'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 9.5, height: 1.2)),
+                ],
+              ]),
+              );
+            }),
           ),
         ),
       ]),
@@ -336,39 +366,6 @@ class _DayCell extends StatelessWidget {
   }
 }
 
-class _Pill extends StatelessWidget {
-  final Color colour;
-  final IconData icon;
-  final String? text;
-  const _Pill({required this.colour, required this.icon, this.text});
-
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-        decoration: BoxDecoration(
-          color: colour.withAlpha(38),
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(color: colour.withAlpha(110)),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 10, color: colour),
-          if (text != null) ...[
-            const SizedBox(width: 2),
-            // Flexible: on a phone's narrow day the number is cut short
-            // rather than overflowing; where it fits nothing changes.
-            Flexible(
-              child: Text(text!,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.clip,
-                  style: GoogleFonts.spaceGrotesk(
-                      color: colour, fontSize: 10, fontWeight: FontWeight.w800, height: 1.1)),
-            ),
-          ],
-        ]),
-      );
-}
-
 /// The month in words beside its calendar: each kind's figure, which PO it
 /// sits on, which programme it was worked for, and the "other" items.
 class _MonthDetails extends StatelessWidget {
@@ -391,9 +388,10 @@ class _MonthDetails extends StatelessWidget {
     String prog(MusterDay e) => ProjectCatalog.displayName(e.projectName);
     String plural(int n, String one, [String? many]) => '$n ${n == 1 ? one : (many ?? '${one}s')}';
 
-    final blocks = <Widget>[];
+    final blocks = <_Block>[];
     if (figures.manRows > 0) {
-      blocks.add(_block(mc,
+      blocks.add(_Block(
+        kind: MusterKind.manpower,
         colour: mc.teal,
         title: 'Manpower',
         figure: '${plural(figures.manDays, 'man-day')} over ${plural(figures.manRows, 'day')}',
@@ -406,7 +404,8 @@ class _MonthDetails extends StatelessWidget {
       ));
     }
     if (figures.workshopDays > 0) {
-      blocks.add(_block(mc,
+      blocks.add(_Block(
+        kind: MusterKind.workshop,
         colour: mc.amber,
         title: 'Workshop',
         figure: '${plural(figures.workshopDays, 'day')} · '
@@ -420,7 +419,8 @@ class _MonthDetails extends StatelessWidget {
       ));
     }
     if (figures.deadWeightDays > 0) {
-      blocks.add(_block(mc,
+      blocks.add(_Block(
+        kind: MusterKind.deadweight,
         colour: mc.dead,
         title: 'Dead weight',
         figure: '${plural(figures.deadWeightDays, 'day')} · '
@@ -431,7 +431,8 @@ class _MonthDetails extends StatelessWidget {
     if (figures.otherEntries > 0) {
       final others = entries.where((e) => e.kind == MusterKind.other).toList()
         ..sort((a, b) => a.date.compareTo(b.date));
-      blocks.add(_block(mc,
+      blocks.add(_Block(
+        kind: MusterKind.other,
         colour: mc.other,
         title: 'Other',
         figure: '${plural(figures.otherEntries, 'entry', 'entries')} · a record, not a cost',
@@ -447,28 +448,46 @@ class _MonthDetails extends StatelessWidget {
       return Text('Nothing recorded this month yet.',
           style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 11));
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      for (var i = 0; i < blocks.length; i++) ...[
-        if (i > 0) const SizedBox(height: 12),
-        blocks[i],
-      ],
-    ]);
+    // A card per kind with its picture. Side by side where the panel is
+    // wide (a big monitor left most of it empty, 9 Dec 2026); one under
+    // another on a phone or a narrow window.
+    return LayoutBuilder(builder: (context, c) {
+      const gap = 12.0;
+      final cols = (c.maxWidth / 270).floor().clamp(1, blocks.length);
+      final w = cols == 1 ? c.maxWidth : (c.maxWidth - gap * (cols - 1)) / cols;
+      return Wrap(spacing: gap, runSpacing: gap, children: [
+        for (final b in blocks) SizedBox(width: w, child: b.build(mc)),
+      ]);
+    });
   }
+}
 
-  Widget _block(MusterColours mc, {
-    required Color colour,
-    required String title,
-    required String figure,
-    required List<String> lines,
-  }) =>
-      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Container(
-          width: 3,
-          height: 30,
-          margin: const EdgeInsets.only(top: 2, right: 10),
-          decoration: BoxDecoration(
-              color: colour.withAlpha(200), borderRadius: BorderRadius.circular(2)),
+/// One kind's month: its picture, the figure, and where it went.
+class _Block {
+  final MusterKind kind;
+  final Color colour;
+  final String title;
+  final String figure;
+  final List<String> lines;
+  const _Block({
+    required this.kind,
+    required this.colour,
+    required this.title,
+    required this.figure,
+    required this.lines,
+  });
+
+  Widget build(MusterColours mc) => Container(
+        key: Key('muster-month-card-${kind.name}'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: colour.withAlpha(mc.isDark ? 18 : 14),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: colour.withAlpha(70)),
         ),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        MusterKindArt(kind: kind, colour: colour, size: 42),
+        const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(title.toUpperCase(),
@@ -490,5 +509,6 @@ class _MonthDetails extends StatelessWidget {
                   style: GoogleFonts.spaceGrotesk(color: mc.muted, fontSize: 10.5, height: 1.45)),
           ]),
         ),
-      ]);
+      ]),
+      );
 }
