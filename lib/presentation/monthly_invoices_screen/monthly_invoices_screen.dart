@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -7,6 +6,9 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/billing_baseline.dart';
+import 'analyser_figures.dart';
+import 'analyser_reads.dart';
+import 'analyser_widgets.dart';
 import 'day_entries_dialog.dart';
 import '../../services/day_entries_service.dart';
 import '../../services/muster_service.dart';
@@ -16,7 +18,6 @@ import '../../services/project_catalog.dart';
 import '../../services/month_utilisation_export.dart';
 import '../../services/project_manager.dart';
 import '../../theme/app_theme.dart';
-import '../../services/session_status.dart';
 
 // ─── Data models ──────────────────────────────────────────────────────────────
 class _Session {
@@ -29,6 +30,9 @@ class _Session {
   final double svcCostExcl;
   final String? projectName;
   final String? notes;
+
+  /// `project_name` exactly as stored, for [ProjectManager.sessionBelongsTo].
+  final String? rawProject;
 
   /// EV charging on this session's service lines, if any — units and rupees.
   final double evUnits;
@@ -48,9 +52,22 @@ class _Session {
     required this.svcCostExcl,
     this.projectName,
     this.notes,
+    this.rawProject,
     this.evUnits = 0,
     this.evCost = 0,
   });
+
+  /// This session as the track and day tables read it.
+  TrackRun get asRun => TrackRun(
+        date: date,
+        code: trackCode.isNotEmpty ? trackCode : trackName,
+        minutes: durationMinutes,
+        cost: trackCostExcl,
+        evUnits: evUnits,
+        evCost: evCost,
+        project: projectName ?? 'Mahindra EV PoC',
+        hasComment: DayEntriesService.commentOf(notes).isNotEmpty,
+      );
 }
 
 /// One `session_additional_services` row, kept whole.
@@ -70,24 +87,6 @@ class _ServiceRow {
   });
 }
 
-/// One row of the invoice-versus-us comparison.
-///
-/// [saveKey] is null when the line cannot be filled in without guessing —
-/// nothing of ours matches it, or it covers a track that more than one
-/// programme used and the invoice does not say how to split it.
-class _CompareRow {
-  final ParsedInvoiceLine line;
-  final double ours;
-  final String? saveKey;
-  final String note;
-  const _CompareRow({
-    required this.line,
-    required this.ours,
-    this.saveKey,
-    this.note = '',
-  });
-}
-
 /// What NATRAX invoiced for one line, beside what we recorded.
 ///
 /// Neither side is edited into the other. Our register and the invoice
@@ -99,6 +98,72 @@ class _InvoicedLine {
   final double invoiced;
   final String note;
   const _InvoicedLine({required this.invoiced, this.note = ''});
+}
+
+/// Figures read off a stored invoice, waiting in the NATRAX column for the
+/// user to check and save. Never written by itself.
+class _Draft {
+  final String invoiceNumber;
+
+  /// Line key → the invoice's figure and the note it would be saved with.
+  final Map<String, _InvoicedLine> lines;
+
+  /// Invoice lines left for the user, as "description — why".
+  final List<String> skipped;
+  const _Draft({
+    required this.invoiceNumber,
+    required this.lines,
+    required this.skipped,
+  });
+}
+
+/// Everything one full load read, kept so that picking another vehicle only
+/// has to ask for that vehicle's muster charges.
+class _Loaded {
+  final List<_Session> sessions;
+  final Map<String, List<_ServiceRow>> serviceRows;
+  final List<_ProjectTally> tallies;
+  final Map<String, _MonthGroup> monthsAll;
+
+  /// Mahindra EV PoC's own charges, when a pinned month needs them.
+  final ProjectCharges? evCharges;
+
+  /// Null when the muster could not be read: man-days are then unknown,
+  /// not zero.
+  final List<MusterDay>? muster;
+  const _Loaded({
+    required this.sessions,
+    required this.serviceRows,
+    required this.tallies,
+    required this.monthsAll,
+    required this.evCharges,
+    required this.muster,
+  });
+}
+
+/// The figures for the selected month, worked out once per load or
+/// selection rather than on every rebuild.
+class _View {
+  final _MonthGroup? vehicle;
+  final _MonthGroup? account;
+  final TrackTable byTrack;
+  final DayTable byDate;
+  final InvoiceCheck check;
+  final List<KpiTile> accountTiles;
+  final List<KpiTile> vehicleTiles;
+  final List<double> ringValues;
+  final List<Color> ringColors;
+  const _View({
+    required this.vehicle,
+    required this.account,
+    required this.byTrack,
+    required this.byDate,
+    required this.check,
+    required this.accountTiles,
+    required this.vehicleTiles,
+    required this.ringValues,
+    required this.ringColors,
+  });
 }
 
 /// One entry behind a line, so a figure can be opened up and accounted for.
@@ -119,19 +184,22 @@ class _LineEntry {
 /// A service summed across a month, as it would appear on an invoice line.
 class _ServiceLine {
   final String name;
-  double quantity;
-  double cost;
+  double quantity = 0;
+  double cost = 0;
   final List<_LineEntry> entries = [];
-  _ServiceLine({required this.name, this.quantity = 0, this.cost = 0});
+  _ServiceLine({required this.name});
 }
 
 /// One track, summed across a month for a single programme.
 class _TrackLine {
   final String code;
   final String name;
-  int minutes;
-  double cost;
-  _TrackLine({required this.code, required this.name, this.minutes = 0, this.cost = 0});
+  int minutes = 0;
+  double cost = 0;
+  _TrackLine({required this.code, required this.name});
+
+  /// The code, or the name when there is no code — as `invoice_lines` keys it.
+  String get lineKey => code.isEmpty ? name : code;
 }
 
 /// Writes the selected month to a .xlsx, with the detail this panel cannot
@@ -250,17 +318,21 @@ class _MonthGroup {
   /// its own invoice line.
   final List<_ServiceLine> serviceLines;
 
-  double get trackAcc =>
+  // A group is built once per load and never changed after, so its derived
+  // figures are worked out on first use and kept (`late final`) instead of
+  // being folded again on every rebuild.
+  late final double trackAcc =
       trackAccOverride ?? sessions.fold(0.0, (s, e) => s + e.subtotalExcl);
 
   /// Total ex-GST for the month: track + workshop rental (baseline) +
   /// manpower (muster) + workshop muster. Workshop rental and workshopMusterCost
   /// are never both non-zero for the same month — pinned months use the baseline
   /// rental, computed months use the muster.
-  double get subtotalExcl => trackAcc + workshopRental + manpowerCost + workshopMusterCost;
+  late final double subtotalExcl =
+      trackAcc + workshopRental + manpowerCost + workshopMusterCost;
   double get gst => subtotalExcl * 0.18;
   double get totalIncl => subtotalExcl * 1.18;
-  int get totalMinutes =>
+  late final int totalMinutes =
       sessions.fold(0, (s, e) => s + e.durationMinutes);
 
   _MonthGroup({
@@ -281,7 +353,7 @@ class _MonthGroup {
       trackAcc - serviceLines.fold<double>(0.0, (s, e) => s + e.cost);
 
   /// Each programme's track lines for the month, summed per track.
-  Map<String, List<_TrackLine>> get trackLinesByProgramme {
+  late final Map<String, List<_TrackLine>> trackLinesByProgramme = () {
     final out = <String, Map<String, _TrackLine>>{};
     for (final s in sessions) {
       final p = s.projectName ?? 'Mahindra EV PoC';
@@ -297,7 +369,39 @@ class _MonthGroup {
         e.key: e.value.values.toList()
           ..sort((a, b) => b.cost.compareTo(a.cost)),
     };
-  }
+  }();
+
+  /// The runs behind each track line, by its `invoice_lines` key, so a line
+  /// can be opened up without searching every session again.
+  late final Map<String, List<_LineEntry>> trackEntries = () {
+    final out = <String, List<_LineEntry>>{};
+    for (final s in sessions) {
+      final p = s.projectName ?? 'Mahindra EV PoC';
+      final key = s.trackCode.isEmpty ? s.trackName : s.trackCode;
+      out.putIfAbsent('track:$p:$key', () => []).add(_LineEntry(
+            date: s.date,
+            detail: '${s.durationMinutes} min',
+            cost: s.trackCostExcl,
+          ));
+    }
+    return out;
+  }();
+
+  /// Every line the invoice panel lists, keyed as `invoice_lines` saves it.
+  /// One list, so the lines shown and the lines totalled cannot drift apart.
+  late final List<ChargeLine> chargeLines = [
+    for (final e in trackLinesByProgramme.entries)
+      for (final l in e.value)
+        ChargeLine('track:${e.key}:${l.lineKey}', l.cost, ChargeKind.track),
+    for (final s in serviceLines)
+      ChargeLine('service:${s.name}', s.cost, ChargeKind.service),
+    if (workshopMusterCost > 0)
+      ChargeLine('workshop', workshopMusterCost, ChargeKind.workshopAccrued),
+    if (workshopRental > 0)
+      ChargeLine('workshop_rental', workshopRental, ChargeKind.workshopPinned),
+    if (manpowerCost > 0)
+      ChargeLine('manpower', manpowerCost, ChargeKind.manpower),
+  ];
 }
 
 /// A hand-entered correction putting a month onto the invoice that actually
@@ -346,13 +450,55 @@ class _ProjectTally {
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 class MonthlyInvoicesScreen extends StatefulWidget {
-  const MonthlyInvoicesScreen({super.key});
+  const MonthlyInvoicesScreen({super.key, this.reads});
+
+  /// Where the data comes from. Null in the app (Supabase); a test passes
+  /// rows shaped like the real ones so the page can be laid out without it.
+  final AnalyserReads? reads;
+
   @override
   State<MonthlyInvoicesScreen> createState() => _MonthlyInvoicesScreenState();
 }
 
 class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
+  AnalyserReads get _reads => widget.reads ?? const AnalyserReads();
+
   bool _isLoading = true;
+
+  /// The last full load, so a vehicle switch re-reads only its own charges.
+  _Loaded? _loaded;
+
+  /// A vehicle picked whose figures are still being read. The chips show it
+  /// as chosen at once; the page keeps the old vehicle's figures, under the
+  /// old vehicle's name, until the new ones are in.
+  String? _pendingProject;
+
+  /// The selected month's figures, worked out once and kept until the data
+  /// or the selection changes. See [_changed].
+  _View? _cachedView;
+  _View get _view => _cachedView ??= _computeView();
+
+  /// Invoices whose lines are stored, by 'YYYY-MM' — what "Fill from
+  /// invoice" can read from.
+  Map<String, List<StoredInvoice>> _stored = {};
+
+  /// Figures filled from an invoice and not saved yet, by 'YYYY-MM'.
+  final Map<String, _Draft> _drafts = {};
+  bool _savingDraft = false;
+  bool _fillBusy = false;
+
+  /// The banner over a filled-in invoice, scrolled into view once filled:
+  /// the Fill button sits below the lines, the banner and its Save above.
+  final _fillBannerKey = GlobalKey();
+
+  /// Man-days per 'YYYY-MM' for the vehicle on screen; null when the muster
+  /// could not be read.
+  Map<String, int>? _manDaysByMonth;
+
+  /// The All Months groups, built once per load (they were rebuilt on every
+  /// call, several times per frame).
+  _MonthGroup? _allMonthsVehicle;
+  _MonthGroup? _allMonthsAccount;
   List<_MonthGroup> _months = [];
   /// The same months totalled across every programme, keyed by 'YYYY-MM'.
   /// The invoice panel reads these; the charts read [_months].
@@ -381,10 +527,14 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
 
   // Formatters
   final _inr = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
-  final _usd = NumberFormat.currency(locale: 'en_US', symbol: '\$', decimalDigits: 0);
   final _compact = NumberFormat.compactCurrency(locale: 'en_IN', symbol: '₹', decimalDigits: 1);
 
-  String _fmtUsd(double inr) => _usd.format(inr / 83.0);
+  /// Runs [fn] in setState and drops the kept figures, so the next build
+  /// works them out again from what changed.
+  void _changed(VoidCallback fn) => setState(() {
+        fn();
+        _cachedView = null;
+      });
 
   Color get primaryColor => AppTheme.primary;
 
@@ -427,17 +577,14 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   void initState() {
     super.initState();
     // The Analyser is vehicle-scoped and INDEPENDENT of the globally selected
-    // project — default to the active one, then ask which vehicle to analyse as
-    // soon as the screen opens.
+    // project — default to the active one. The choice is the row of chips in
+    // the header, always in view, so nothing pops up asking for it on open.
     _activeProject = ProjectManager.instance.activeProject;
     // Workshop rental and manpower cost on this screen are priced off the
     // muster, so a day marked there changes figures here. Without this the
     // Analyser kept whatever it read when it opened.
     MusterService.instance.addListener(_onMusterChanged);
     _loadData();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _pickVehicle();
-    });
   }
 
   @override
@@ -456,129 +603,166 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   // globally selected project.
   static List<Programme> get _analyserVehicles => ProjectCatalog.all;
 
-  /// Ask which vehicle's expenses to analyse. Shown on open and via "Change".
-  Future<void> _pickVehicle() async {
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) => ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(ctx).size.height * 0.85,
-        ),
-        child: SingleChildScrollView(child: Container(
-        padding: const EdgeInsets.all(20),
-        decoration: const BoxDecoration(
-          color: Color(0xFF0A1025),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                      color: Colors.white24,
-                      borderRadius: BorderRadius.circular(2))),
-            ),
-            const SizedBox(height: 14),
-            Text('Analyse which vehicle?',
-                style: GoogleFonts.spaceGrotesk(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white)),
-            const SizedBox(height: 2),
-            Text('Pick the vehicle whose expenses you want to review.',
-                style: GoogleFonts.spaceGrotesk(
-                    fontSize: 11, color: Colors.white54)),
-            const SizedBox(height: 14),
-            ..._analyserVehicles.map((v) {
-              final sel = v.displayName == _activeProject;
-              final isIce = v.powertrain.isIce;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: GestureDetector(
-                  onTap: () => Navigator.pop(ctx, v.displayName),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      color: sel
-                          ? primaryColor.withOpacity(0.12)
-                          : Colors.white.withOpacity(0.04),
-                      border: Border.all(
-                          color: sel ? primaryColor : Colors.white24,
-                          width: sel ? 1.4 : 1),
-                    ),
-                    child: Row(children: [
-                      Icon(
-                          isIce
-                              ? Icons.local_fire_department
-                              : Icons.electric_bolt,
-                          size: 18,
-                          color: sel ? primaryColor : Colors.white54),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(v.vehicle,
-                                  style: GoogleFonts.spaceGrotesk(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white)),
-                              Text('${v.displayName} · ${v.powertrain.label}',
-                                  style: GoogleFonts.spaceGrotesk(
-                                      fontSize: 10.5, color: Colors.white54)),
-                            ]),
-                      ),
-                      if (sel)
-                        Icon(Icons.check_circle,
-                            size: 18, color: primaryColor),
-                    ]),
-                  ),
-                ),
-              );
-            }),
-          ],
-        ),
-      )),
-      ),
-    );
-    if (chosen != null && chosen != _activeProject) {
-      setState(() {
-        _activeProject = chosen;
+  /// Show [name]'s figures.
+  ///
+  /// Everything but that vehicle's muster charges was already read and is
+  /// the same whichever vehicle is on screen, so only those are asked for;
+  /// the rest is rebuilt from what the last load kept. Never touches
+  /// ProjectManager: this screen's choice is its own.
+  Future<void> _selectVehicle(String name) async {
+    if (name == (_pendingProject ?? _activeProject)) return;
+    final loaded = _loaded;
+    if (loaded == null || _isLoading || _refreshing) {
+      // A load is under way (or failed): start again for this vehicle, on
+      // its newest month.
+      _changed(() {
+        _activeProject = name;
+        _pendingProject = null;
         _selectedMonthIdx = 0;
       });
-      _loadData();
+      _loadData(stayOnMonth: false);
+      return;
+    }
+    setState(() => _pendingProject = name);
+    try {
+      final charges = await _reads.charges(name);
+      if (!mounted || _pendingProject != name) return;
+      _changed(() {
+        _activeProject = name;
+        _pendingProject = null;
+        _applyVehicle(loaded, charges);
+        _selectedMonthIdx = 0;
+      });
+    } catch (_) {
+      if (!mounted || _pendingProject != name) return;
+      _changed(() {
+        _activeProject = name;
+        _pendingProject = null;
+        _selectedMonthIdx = 0;
+      });
+      _loadData(stayOnMonth: false);
     }
   }
 
-  Future<void> _loadData() async {
-    setState(() => _isLoading = true);
-    try {
-      final client = Supabase.instance.client;
+  static const _evLabel = 'Mahindra EV PoC';
 
-      final sessionsRaw = await client
-          .from('engineer_sessions')
-          .select(
-              'id, track_name, track_code, started_at, duration_minutes, total_cost, session_status, project_name, notes')
-          .inFilter('session_status', kBillableSessionStatuses)
-          .order('started_at', ascending: false);
+  /// A pinned Mahindra EV month carries an invoice-backed workshop rental,
+  /// so that programme's own mustered workshop has to come back out of it.
+  static bool get _evRentalPinned =>
+      BillingBaseline.forProject(_evLabel).any((b) => b.workshopRental > 0);
 
-      final sessionIds = (sessionsRaw as List).map((s) => s['id'] as String).toList();
-      List<dynamic> svcsRaw = [];
-      if (sessionIds.isNotEmpty) {
-        svcsRaw = await client
-            .from('session_additional_services')
-            .select('session_id, service_name, quantity, total_cost')
-            .inFilter('session_id', sessionIds);
+  /// [f], or [fallback] if it fails — for the reads the screen can open
+  /// without.
+  static Future<T> _optional<T>(Future<T> f, T fallback) =>
+      f.then((v) => v, onError: (Object _) => fallback);
+
+  /// A reload after the first load keeps the page on screen with a thin bar
+  /// under the header, rather than swapping everything for a spinner.
+  bool _refreshing = false;
+
+  /// Counts loads, so only the latest one started is shown: two can overlap
+  /// (the muster changes while a reload is reading).
+  int _loadGen = 0;
+
+  Future<void> _loadData({bool stayOnMonth = true}) async {
+    final gen = ++_loadGen;
+    setState(() {
+      if (_loaded == null) {
+        _isLoading = true;
+      } else {
+        _refreshing = true;
       }
+    });
+    final reads = _reads;
+    final project = _activeProject;
+    // The month on screen, so a reload (a day edited, the muster changed)
+    // stays on it instead of jumping back to the newest month.
+    final keepMonth = stayOnMonth ? _selected?.monthKey : null;
+    try {
+      // Every read that does not need another's answer starts now; they used
+      // to run one after another. Only the service lines wait, because they
+      // are asked for by session id.
+      final sessionsF = reads.sessions();
+      final servicesF = sessionsF.then(
+          (rows) => reads.services([for (final s in rows) s['id'] as String]));
+      final vehicleF = reads.charges(project);
+      final allF = reads.charges(null);
+      final Future<ProjectCharges?> evF = !_evRentalPinned
+          ? Future.value(null)
+          : BillingBaseline.isMahindraEv(project)
+              ? vehicleF
+              : reads.charges(_evLabel);
+      // Optional: an older database has no `month_adjustments` or
+      // `invoice_lines` table and the Analyser still has to open, so a
+      // failure there means "none recorded", never a broken screen. An
+      // unreadable muster leaves man-days unknown, not zero.
+      final adjF = _optional(reads.adjustments(), const <Map<String, dynamic>>[]);
+      final linesF =
+          _optional(reads.invoiceLines(), const <Map<String, dynamic>>[]);
+      final musterF = _optional<List<MusterDay>?>(reads.musterDays(), null);
+      final storedF = _optional(
+          reads.storedInvoices(), const <String, List<StoredInvoice>>{});
+      await Future.wait<Object?>(
+          [sessionsF, servicesF, vehicleF, allF, evF, adjF, linesF, musterF, storedF]);
 
+      final loaded = _buildAccount(
+        sessionsRaw: await sessionsF,
+        svcsRaw: await servicesF,
+        chargesAll: await allF,
+        evCharges: await evF,
+        muster: await musterF,
+      );
+      final adjustments = _parseAdjustments(await adjF);
+      final invoiced = _parseInvoiced(await linesF);
+      final vehicleCharges = await vehicleF;
+      final stored = await storedF;
+
+      // A newer load has started; it will finish.
+      if (!mounted || gen != _loadGen) return;
+      // The vehicle changed on a chip while this was reading: read again
+      // for the one now on screen.
+      if (project != _activeProject) {
+        _loadData();
+        return;
+      }
+      _changed(() {
+        _loaded = loaded;
+        _adjustments = adjustments;
+        _invoiced = invoiced;
+        _stored = stored;
+        _tallies = loaded.tallies;
+        _monthsAll = loaded.monthsAll;
+        _allMonthsAccount = _sumAccount(loaded.monthsAll);
+        _applyVehicle(loaded, vehicleCharges);
+        final i = keepMonth == null
+            ? -1
+            : _months.indexWhere((m) => m.monthKey == keepMonth);
+        _selectedMonthIdx = keepMonth == 'all'
+            ? _months.length
+            : (i < 0 ? 0 : i);
+        _isLoading = false;
+        _refreshing = false;
+      });
+    } catch (e) {
+      if (mounted && gen == _loadGen) {
+        setState(() {
+          _isLoading = false;
+          _refreshing = false;
+        });
+      }
+    }
+  }
+
+  /// Everything that is the same whichever vehicle is picked: every session,
+  /// the services on them, where sessions are filed, and the all-programmes
+  /// months the invoice panel reads.
+  static _Loaded _buildAccount({
+    required List<Map<String, dynamic>> sessionsRaw,
+    required List<Map<String, dynamic>> svcsRaw,
+    required ProjectCharges chargesAll,
+    required ProjectCharges? evCharges,
+    required List<MusterDay>? muster,
+  }) {
       final Map<String, double> svcMap = {};
       // The same rows again, kept whole rather than summed, so the invoice
       // panel can show "EV charger 181 units" and "Refreshment 46 Nos" as
@@ -617,11 +801,10 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
       final tallies = tallyMap.values.toList()
         ..sort((a, b) => b.count.compareTo(a.count));
 
-      final allSessions = <_Session>[];
       // Every session, whatever programme it is filed under. NATRAX invoices
       // the account, not one programme, so the invoice panel has to total them
-      // all or it can never match the bill that arrives. The charts stay on
-      // `allSessions`, which is still scoped to the vehicle being analysed.
+      // all or it can never match the bill that arrives. The charts take the
+      // vehicle being analysed out of these in [_applyVehicle].
       final everySession = <_Session>[];
       for (final s in sessionsRaw) {
         final rawProj = (s['project_name'] as String?)?.trim() ?? '';
@@ -647,102 +830,19 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
           svcCostExcl: svcMap[s['id'] as String] ?? 0.0,
           projectName: projName,
           notes: s['notes'] as String?,
+          rawProject: rawProj,
           evUnits: evUnits,
           evCost: evCost,
         );
         everySession.add(session);
-
-        // Scoped to the vehicle the Analyser is showing, NOT to the globally
-        // selected project. They are two independent selections by design —
-        // _pickVehicle deliberately never calls ProjectManager.setProject —
-        // and consulting the global one here put another programme's sessions
-        // under this heading, while the muster below was correctly scoped to
-        // _activeProject. The screen reported one project's track time over
-        // another's manpower.
-        if (!ProjectManager.sessionBelongsTo(rawProj, _activeProject)) continue;
-        allSessions.add(session);
       }
-
-      // ── Muster data: manpower + workshop charges ─────────────────────────
-      // One shared call rather than a second copy of the rules here. This
-      // used to fetch the muster itself and match project_name exactly in
-      // SQL, which dropped every row with an empty or 'General' project — the
-      // rows the session path above folds into Mahindra EV PoC by convention —
-      // so those days were invisible to every project, and the History panel,
-      // which normalises them, reported different manpower for the same
-      // programme.
-      final charges =
-          await MusterService.instance.chargesForProject(_activeProject);
-      final Map<String, double> manpowerByMonth = charges.manpowerByMonth;
-      final Map<String, double> workshopMusterByMonth = charges.workshopByMonth;
-      // Days sitting on a PO with no rate yet are counted but not priced —
-      // surfaced so they do not silently read as free.
-      _unpricedManDays = charges.manpowerUnpricedDays;
-
-      final Map<String, List<_Session>> byMonth = {};
-      for (final s in allSessions) {
-        final mk = s.date.toIso8601String().substring(0, 7);
-        byMonth.putIfAbsent(mk, () => []).add(s);
-      }
-
-      final isMahindraEV = BillingBaseline.isMahindraEv(_activeProject);
-
-      final monthGroups = byMonth.entries.map((e) {
-        final dt = DateTime.parse('${e.key}-01');
-        final label = DateFormat('MMMM yyyy').format(dt);
-        final rental = isMahindraEV ? (_workshopByMonth[e.key] ?? 0.0) : 0.0;
-        final trackAccOverride = isMahindraEV ? _trackAccByMonth[e.key] : null;
-        // Only use muster workshop cost for months not already pinned in
-        // BillingBaseline — pinned months carry an invoice-backed workshop
-        // rental and adding the muster on top would double-count it.
-        final useBaselineWorkshop = rental > 0;
-        return _MonthGroup(
-          monthKey: e.key,
-          label: label,
-          sessions: e.value..sort((a, b) => a.date.compareTo(b.date)),
-          workshopRental: rental,
-          trackAccOverride: trackAccOverride,
-          manpowerCost: manpowerByMonth[e.key] ?? 0.0,
-          workshopMusterCost: useBaselineWorkshop
-              ? 0.0
-              : (workshopMusterByMonth[e.key] ?? 0.0),
-        );
-      }).toList()
-        ..sort((a, b) => b.monthKey.compareTo(a.monthKey));
-
-      // Also add months that have muster data but no track sessions yet.
-      final existingKeys = monthGroups.map((m) => m.monthKey).toSet();
-      final allMusterMonths = {
-        ...manpowerByMonth.keys,
-        ...workshopMusterByMonth.keys,
-      };
-      for (final mk in allMusterMonths) {
-        if (existingKeys.contains(mk)) continue;
-        final dt = DateTime.parse('$mk-01');
-        final label = DateFormat('MMMM yyyy').format(dt);
-        final rental = isMahindraEV ? (_workshopByMonth[mk] ?? 0.0) : 0.0;
-        final useBaselineWorkshop = rental > 0;
-        monthGroups.add(_MonthGroup(
-          monthKey: mk,
-          label: label,
-          sessions: [],
-          workshopRental: rental,
-          manpowerCost: manpowerByMonth[mk] ?? 0.0,
-          workshopMusterCost: useBaselineWorkshop
-              ? 0.0
-              : (workshopMusterByMonth[mk] ?? 0.0),
-        ));
-      }
-      monthGroups.sort((a, b) => b.monthKey.compareTo(a.monthKey));
 
       // ── All-programmes months, for the invoice panel ─────────────────────
       // One NATRAX invoice covers every programme on the account, so the panel
       // that is meant to read like that invoice totals every programme too.
-      // Passing null here totals them in one call instead of asking per
-      // programme and adding the answers up.
-      final chargesAll = await MusterService.instance.chargesForProject(null);
-
-      const evLabel = 'Mahindra EV PoC';
+      // [chargesAll] was asked for with null, which totals them in one call
+      // instead of asking per programme and adding the answers up.
+      const evLabel = _evLabel;
       final evBaseline = BillingBaseline.forProject(evLabel);
       final evTrackByMonth = <String, double>{
         for (final b in evBaseline)
@@ -751,12 +851,9 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
       final evRentalByMonth = <String, double>{
         for (final b in evBaseline) b.month: b.workshopRental,
       };
-      // Only needed to keep a pinned month honest: the rental already carries
-      // Mahindra EV's workshop, so that programme's mustered workshop has to
-      // come back out while every other programme's stays in.
-      final evCharges = evRentalByMonth.values.any((v) => v > 0)
-          ? await MusterService.instance.chargesForProject(evLabel)
-          : null;
+      // [evCharges] is only needed to keep a pinned month honest: the rental
+      // already carries Mahindra EV's workshop, so that programme's mustered
+      // workshop has to come back out while every other programme's stays in.
 
       final Map<String, List<_Session>> everyByMonth = {};
       for (final s in everySession) {
@@ -826,73 +923,162 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
         );
       }
 
-      // Adjustments are optional. An older database has no `month_adjustments`
-      // table and the Analyser still has to open, so a failure here means "no
-      // adjustments recorded", never a broken screen.
-      final adjustments = <String, _MonthAdjustment>{};
-      try {
-        final adjRaw =
-            await client.from('month_adjustments').select('month, amount, reason');
-        for (final a in adjRaw) {
-          final mk = (a['month'] as String?)?.trim();
-          if (mk == null || mk.isEmpty) continue;
-          adjustments[mk] = _MonthAdjustment(
-            month: mk,
-            amount: (a['amount'] as num?)?.toDouble() ?? 0.0,
-            reason: (a['reason'] as String?)?.trim() ?? '',
-          );
-        }
-      } catch (_) {
-        // Table not there yet — leave the map empty.
-      }
-
-      // Same posture for the per-line invoiced figures: optional, and a
-      // database without the table must still open the screen.
-      final invoiced = <String, _InvoicedLine>{};
-      try {
-        final rows = await client
-            .from('invoice_lines')
-            .select('month, line_key, invoiced, note');
-        for (final r in rows) {
-          final mk = (r['month'] as String?)?.trim();
-          final lk = (r['line_key'] as String?)?.trim();
-          if (mk == null || lk == null || mk.isEmpty || lk.isEmpty) continue;
-          invoiced['$mk|$lk'] = _InvoicedLine(
-            invoiced: (r['invoiced'] as num?)?.toDouble() ?? 0.0,
-            note: (r['note'] as String?)?.trim() ?? '',
-          );
-        }
-      } catch (_) {
-        // No table yet — every line simply shows our figure alone.
-      }
-
-      if (mounted) {
-        setState(() {
-          _months = monthGroups;
-          _monthsAll = monthsAll;
-          _adjustments = adjustments;
-          _invoiced = invoiced;
-          _tallies = tallies;
-          _selectedMonthIdx = 0;
-          _isLoading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _isLoading = false);
-    }
+      return _Loaded(
+        sessions: everySession,
+        serviceRows: svcRowsBySession,
+        tallies: tallies,
+        monthsAll: monthsAll,
+        evCharges: evCharges,
+        muster: muster,
+      );
   }
 
+  static Map<String, _MonthAdjustment> _parseAdjustments(
+      List<Map<String, dynamic>> rows) {
+    final adjustments = <String, _MonthAdjustment>{};
+    for (final a in rows) {
+      final mk = (a['month'] as String?)?.trim();
+      if (mk == null || mk.isEmpty) continue;
+      adjustments[mk] = _MonthAdjustment(
+        month: mk,
+        amount: (a['amount'] as num?)?.toDouble() ?? 0.0,
+        reason: (a['reason'] as String?)?.trim() ?? '',
+      );
+    }
+    return adjustments;
+  }
 
+  static Map<String, _InvoicedLine> _parseInvoiced(
+      List<Map<String, dynamic>> rows) {
+    final invoiced = <String, _InvoicedLine>{};
+    for (final r in rows) {
+      final mk = (r['month'] as String?)?.trim();
+      final lk = (r['line_key'] as String?)?.trim();
+      if (mk == null || lk == null || mk.isEmpty || lk.isEmpty) continue;
+      invoiced['$mk|$lk'] = _InvoicedLine(
+        invoiced: (r['invoiced'] as num?)?.toDouble() ?? 0.0,
+        note: (r['note'] as String?)?.trim() ?? '',
+      );
+    }
+    return invoiced;
+  }
 
-  _MonthGroup? get _allMonthsGroup {
-    if (_months.isEmpty) return null;
-    final allSessions = _months.expand((m) => m.sessions).toList()
+  /// The vehicle on screen: its sessions, its months, its man-days.
+  ///
+  /// Scoped to the vehicle the Analyser is showing, NOT to the globally
+  /// selected project. They are two independent selections by design —
+  /// [_selectVehicle] deliberately never calls ProjectManager.setProject —
+  /// and consulting the global one here put another programme's sessions
+  /// under this heading, while the muster was correctly scoped to
+  /// _activeProject. The screen reported one project's track time over
+  /// another's manpower.
+  void _applyVehicle(_Loaded loaded, ProjectCharges charges) {
+    final project = _activeProject;
+    final allSessions = [
+      for (final s in loaded.sessions)
+        if (ProjectManager.sessionBelongsTo(s.rawProject, project)) s,
+    ];
+
+    // ── Muster data: manpower + workshop charges ─────────────────────────
+    // One shared call rather than a second copy of the rules here. This
+    // used to fetch the muster itself and match project_name exactly in
+    // SQL, which dropped every row with an empty or 'General' project — the
+    // rows the session path folds into Mahindra EV PoC by convention —
+    // so those days were invisible to every project, and the History panel,
+    // which normalises them, reported different manpower for the same
+    // programme.
+    final Map<String, double> manpowerByMonth = charges.manpowerByMonth;
+    final Map<String, double> workshopMusterByMonth = charges.workshopByMonth;
+    // Days sitting on a PO with no rate yet are counted but not priced —
+    // surfaced so they do not silently read as free.
+    _unpricedManDays = charges.manpowerUnpricedDays;
+
+    // Man-days are SUM(head_count) over manpower rows — counted here from
+    // the same rows, by the same programme rule, because the charges above
+    // carry them only as rupees.
+    final muster = loaded.muster;
+    _manDaysByMonth = muster == null
+        ? null
+        : () {
+            final out = <String, int>{};
+            for (final d in muster) {
+              if (d.kind != MusterKind.manpower) continue;
+              if (!ProjectManager.sessionBelongsTo(d.projectName, project)) {
+                continue;
+              }
+              out[d.monthKey] = (out[d.monthKey] ?? 0) + d.headCount;
+            }
+            return out;
+          }();
+
+    final Map<String, List<_Session>> byMonth = {};
+    for (final s in allSessions) {
+      final mk = s.date.toIso8601String().substring(0, 7);
+      byMonth.putIfAbsent(mk, () => []).add(s);
+    }
+
+    final isMahindraEV = BillingBaseline.isMahindraEv(project);
+
+    final monthGroups = byMonth.entries.map((e) {
+      final dt = DateTime.parse('${e.key}-01');
+      final label = DateFormat('MMMM yyyy').format(dt);
+      final rental = isMahindraEV ? (_workshopByMonth[e.key] ?? 0.0) : 0.0;
+      final trackAccOverride = isMahindraEV ? _trackAccByMonth[e.key] : null;
+      // Only use muster workshop cost for months not already pinned in
+      // BillingBaseline — pinned months carry an invoice-backed workshop
+      // rental and adding the muster on top would double-count it.
+      final useBaselineWorkshop = rental > 0;
+      return _MonthGroup(
+        monthKey: e.key,
+        label: label,
+        sessions: e.value..sort((a, b) => a.date.compareTo(b.date)),
+        workshopRental: rental,
+        trackAccOverride: trackAccOverride,
+        manpowerCost: manpowerByMonth[e.key] ?? 0.0,
+        workshopMusterCost: useBaselineWorkshop
+            ? 0.0
+            : (workshopMusterByMonth[e.key] ?? 0.0),
+      );
+    }).toList()
+      ..sort((a, b) => b.monthKey.compareTo(a.monthKey));
+
+    // Also add months that have muster data but no track sessions yet.
+    final existingKeys = monthGroups.map((m) => m.monthKey).toSet();
+    final allMusterMonths = {
+      ...manpowerByMonth.keys,
+      ...workshopMusterByMonth.keys,
+    };
+    for (final mk in allMusterMonths) {
+      if (existingKeys.contains(mk)) continue;
+      final dt = DateTime.parse('$mk-01');
+      final label = DateFormat('MMMM yyyy').format(dt);
+      final rental = isMahindraEV ? (_workshopByMonth[mk] ?? 0.0) : 0.0;
+      final useBaselineWorkshop = rental > 0;
+      monthGroups.add(_MonthGroup(
+        monthKey: mk,
+        label: label,
+        sessions: [],
+        workshopRental: rental,
+        manpowerCost: manpowerByMonth[mk] ?? 0.0,
+        workshopMusterCost: useBaselineWorkshop
+            ? 0.0
+            : (workshopMusterByMonth[mk] ?? 0.0),
+      ));
+    }
+    monthGroups.sort((a, b) => b.monthKey.compareTo(a.monthKey));
+    _months = monthGroups;
+    _allMonthsVehicle = _sumVehicle(monthGroups);
+  }
+
+  static _MonthGroup? _sumVehicle(List<_MonthGroup> months) {
+    if (months.isEmpty) return null;
+    final allSessions = months.expand((m) => m.sessions).toList()
       ..sort((a, b) => a.date.compareTo(b.date));
-    final totalWorkshop = _months.fold(0.0, (s, m) => s + m.workshopRental);
-    final totalManpower = _months.fold(0.0, (s, m) => s + m.manpowerCost);
-    final totalWorkshopMuster = _months.fold(0.0, (s, m) => s + m.workshopMusterCost);
-    final totalTrackAccOverride = _months.any((m) => m.trackAccOverride != null)
-        ? _months.fold(0.0, (s, m) => s + (m.trackAccOverride ?? m.trackAcc))
+    final totalWorkshop = months.fold(0.0, (s, m) => s + m.workshopRental);
+    final totalManpower = months.fold(0.0, (s, m) => s + m.manpowerCost);
+    final totalWorkshopMuster = months.fold(0.0, (s, m) => s + m.workshopMusterCost);
+    final totalTrackAccOverride = months.any((m) => m.trackAccOverride != null)
+        ? months.fold(0.0, (s, m) => s + (m.trackAccOverride ?? m.trackAcc))
         : null;
     return _MonthGroup(
       monthKey: 'all',
@@ -908,9 +1094,9 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   _MonthGroup? get _selected {
     if (_months.isEmpty) return null;
     if (_selectedMonthIdx == _months.length) {
-      return _allMonthsGroup;
+      return _allMonthsVehicle;
     }
-    return _months[_selectedMonthIdx];
+    return _months[_selectedMonthIdx.clamp(0, _months.length - 1)];
   }
 
   /// What the invoice panel shows for the selected month: every programme on
@@ -920,17 +1106,78 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   _MonthGroup? get _selectedAllProgrammes {
     final sel = _selected;
     if (sel == null) return null;
-    if (sel.monthKey == 'all') return _allProgrammesAllMonths ?? sel;
+    if (sel.monthKey == 'all') return _allMonthsAccount ?? sel;
     return _monthsAll[sel.monthKey] ?? sel;
   }
 
-  _MonthGroup? get _allProgrammesAllMonths {
-    if (_monthsAll.isEmpty) return null;
+  /// The selected month's figures. Called once per change (see [_view]).
+  _View _computeView() {
+    final vehicle = _selected;
+    final account = _selectedAllProgrammes;
+    final runs = [for (final s in vehicle?.sessions ?? const <_Session>[]) s.asRun];
+    final byTrack = TrackTable.of(runs);
+    final byDate = DayTable.of(runs);
+
+    InvoiceCheck checkOf(_MonthGroup g) => InvoiceCheck.of(
+        g.chargeLines, (k) => _invoicedFor(g.monthKey, k)?.invoiced);
+    final InvoiceCheck check;
+    if (account == null) {
+      check = InvoiceCheck.none;
+    } else if (account.monthKey == 'all') {
+      // Lines are checked month by month; All Months adds those up.
+      check = InvoiceCheck.sum(_monthsAll.values.map(checkOf));
+    } else {
+      check = checkOf(account);
+    }
+    final adjustment =
+        account == null ? 0.0 : (_adjustments[account.monthKey]?.amount ?? 0.0);
+
+    final int? manDays;
+    final days = _manDaysByMonth;
+    if (days == null || vehicle == null) {
+      manDays = null;
+    } else if (vehicle.monthKey == 'all') {
+      manDays = days.values.fold<int>(0, (a, b) => a + b);
+    } else {
+      manDays = days[vehicle.monthKey] ?? 0;
+    }
+
+    final ring = byTrack.byHours;
+    return _View(
+      vehicle: vehicle,
+      account: account,
+      byTrack: byTrack,
+      byDate: byDate,
+      check: check,
+      // The same figure as the Grand Total at the foot of the panel.
+      accountTiles: accountTiles(
+        ourTotal: (account?.subtotalExcl ?? 0) + adjustment,
+        adjustment: adjustment,
+        check: check,
+      ),
+      vehicleTiles: vehicleTiles(
+        hours: byTrack.hours,
+        billableHours: byTrack.billable,
+        sessions: vehicle?.sessions.length ?? 0,
+        trackDays: byDate.trackDays,
+        manDays: manDays,
+        workshopAccruedDays: (vehicle?.workshopMusterCost ?? 0) /
+            BillingBaseline.workshopDayRate,
+        workshopPinnedDays:
+            (vehicle?.workshopRental ?? 0) / BillingBaseline.workshopDayRate,
+      ),
+      ringValues: [for (final r in ring) r.hours],
+      ringColors: [for (final r in ring) _getTrackColor(r.code)],
+    );
+  }
+
+  static _MonthGroup? _sumAccount(Map<String, _MonthGroup> monthsAll) {
+    if (monthsAll.isEmpty) return null;
     final split = <String, double>{};
     final sessions = <_Session>[];
     final svc = <String, _ServiceLine>{};
     double rental = 0, manpower = 0, workshopMuster = 0, track = 0;
-    for (final g in _monthsAll.values) {
+    for (final g in monthsAll.values) {
       sessions.addAll(g.sessions);
       rental += g.workshopRental;
       manpower += g.manpowerCost;
@@ -1026,18 +1273,20 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
     );
   }
 
-  Widget _buildMobileLayout() {
-    final Map<String, double> trackHrs = {};
-    final activeSessions = _selected?.sessions ?? [];
-    for (final s in activeSessions) {
-      final code = s.trackCode.isNotEmpty ? s.trackCode : s.trackName;
-      trackHrs[code] = (trackHrs[code] ?? 0) + s.durationMinutes / 60.0;
-    }
-    final sortedTracks = trackHrs.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    final totalHrs = trackHrs.values.fold(0.0, (a, b) => a + b);
+  /// The month at a glance: money for the whole account, time and days for
+  /// the vehicle picked.
+  Widget _buildKpiStrip(_View v) => AnalyserKpiStrip(
+        key: const Key('analyser-kpis'),
+        monthLabel: (v.account ?? v.vehicle)?.label ?? '',
+        vehicle: _activeProject,
+        account: v.accountTiles,
+        vehicleTiles: v.vehicleTiles,
+      );
 
-    final m = _selected;
+  Widget _buildMobileLayout() {
+    final v = _view;
+    final m = v.vehicle;
+    final account = v.account;
 
     return Column(
       children: [
@@ -1049,18 +1298,17 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
             child: Column(
               children: [
+                if (account != null) ...[
+                  _buildKpiStrip(v),
+                  const SizedBox(height: 16),
+                ],
                 _buildAttributionCard(),
                 if (_tallies.isNotEmpty) const SizedBox(height: 16),
-                if (sortedTracks.isNotEmpty)
-                  _buildLargeDoughnutCard(sortedTracks, totalHrs, isWide: false),
-                if (activeSessions.isNotEmpty) const SizedBox(height: 16),
-                if (activeSessions.isNotEmpty)
-                  _buildTrackTableCard(activeSessions),
+                _buildTrackTableCard(v),
                 const SizedBox(height: 16),
                 _buildTrendChartCardOnly(),
                 const SizedBox(height: 16),
-                if (m != null)
-                  _buildInvoiceSummaryCard(_selectedAllProgrammes ?? m),
+                if (account != null) _buildInvoiceSummaryCard(account),
                 const SizedBox(height: 16),
                 if (m != null && m.sessions.isNotEmpty)
                   _buildSessionHistoryCardOnly(m),
@@ -1073,62 +1321,60 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   }
 
   Widget _buildWideLayout() {
-    final Map<String, double> trackHrs = {};
-    final activeSessions = _selected?.sessions ?? [];
-    for (final s in activeSessions) {
-      final code = s.trackCode.isNotEmpty ? s.trackCode : s.trackName;
-      trackHrs[code] = (trackHrs[code] ?? 0) + s.durationMinutes / 60.0;
-    }
-    final sortedTracks = trackHrs.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    final totalHrs = trackHrs.values.fold(0.0, (a, b) => a + b);
-
-    final m = _selected;
+    final v = _view;
+    final m = v.vehicle;
+    final account = v.account;
 
     return Column(
       children: [
         _buildHeader(),
         _buildMonthTabs(),
+        if (account != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: _buildKpiStrip(v),
+          ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 30),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // LEFT COLUMN: Charts & Utilisation
+                // LEFT COLUMN: the vehicle picked — its tracks, its months,
+                // its sessions. The sessions log lives here because it is
+                // scoped to the vehicle too, and it now grows with the month
+                // instead of scrolling inside a 280 px box.
                 Expanded(
                   flex: 11,
                   child: SingleChildScrollView(
+                    key: const Key('analyser-left'),
                     physics: const BouncingScrollPhysics(),
                     child: Column(
                       children: [
                         _buildAttributionCard(),
                         if (_tallies.isNotEmpty) const SizedBox(height: 16),
-                        if (sortedTracks.isNotEmpty)
-                          _buildLargeDoughnutCard(sortedTracks, totalHrs, isWide: true),
-                        if (activeSessions.isNotEmpty)
-                          const SizedBox(height: 16),
-                        if (activeSessions.isNotEmpty)
-                          _buildTrackTableCard(activeSessions),
+                        _buildTrackTableCard(v),
                         const SizedBox(height: 16),
                         _buildTrendChartCardOnly(),
+                        if (m != null && m.sessions.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          _buildSessionHistoryCardOnly(m),
+                        ],
                       ],
                     ),
                   ),
                 ),
                 const SizedBox(width: 20),
-                // RIGHT COLUMN: Finances & Logs
+                // RIGHT COLUMN: the whole NATRAX account, as the invoice
+                // reads.
                 Expanded(
                   flex: 9,
                   child: SingleChildScrollView(
+                    key: const Key('analyser-right'),
                     physics: const BouncingScrollPhysics(),
                     child: Column(
                       children: [
-                        if (m != null)
-                          _buildInvoiceSummaryCard(_selectedAllProgrammes ?? m),
-                        const SizedBox(height: 16),
-                        if (m != null && m.sessions.isNotEmpty)
-                          _buildSessionHistoryCardOnly(m),
+                        if (account != null) _buildInvoiceSummaryCard(account),
                       ],
                     ),
                   ),
@@ -1204,13 +1450,7 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
           return InkWell(
             onTap: t.label == _activeProject
                 ? null
-                : () {
-                    setState(() {
-                      _activeProject = t.label;
-                      _selectedMonthIdx = 0;
-                    });
-                    _loadData();
-                  },
+                : () => _selectVehicle(t.label),
             borderRadius: BorderRadius.circular(9),
             child: Container(
               margin: const EdgeInsets.only(bottom: 6),
@@ -1331,26 +1571,16 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                   child: Text('NATRAX',
                       style: GoogleFonts.spaceGrotesk(fontSize: 8, color: Colors.white70, fontWeight: FontWeight.w600)),
                 ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: _pickVehicle,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: primaryColor.withOpacity(0.14),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: primaryColor.withOpacity(0.5)),
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.directions_car_filled, size: 11, color: primaryColor),
-                      const SizedBox(width: 4),
-                      Text('Change',
-                          style: GoogleFonts.spaceGrotesk(
-                              fontSize: 9, fontWeight: FontWeight.w700, color: primaryColor)),
-                    ]),
-                  ),
-                ),
               ]),
+              const SizedBox(height: 10),
+              // Which vehicle to analyse, always in view. It used to be a
+              // 9 px "Change" chip opening a sheet, and the sheet popped up
+              // by itself every time the screen opened.
+              AnalyserProgrammeChips(
+                programmes: _chipProgrammes,
+                selected: _pendingProject ?? _activeProject,
+                onPick: _selectVehicle,
+              ),
             ])),
             const SizedBox(width: 12),
             // Download the month the panel is showing.
@@ -1374,8 +1604,47 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
             ),
           ]),
         ),
+        // A thin bar while another vehicle's figures, or a reload, are
+        // being read; the page stays as it was until they arrive. Always
+        // 2 px tall so nothing below it jumps.
+        SizedBox(
+          height: 2,
+          child: (_refreshing || _pendingProject != null)
+              ? LinearProgressIndicator(
+                  minHeight: 2,
+                  color: primaryColor,
+                  backgroundColor: Colors.transparent)
+              : null,
+        ),
       ]),
     );
+  }
+
+  /// The catalogue's programmes, plus the one on screen if it is not in it
+  /// (a session filed under a name the catalogue does not know, opened from
+  /// "Where sessions are filed").
+  List<Programme> get _chipProgrammes {
+    final all = _analyserVehicles;
+    final key = _activeProject.toLowerCase().trim();
+    if (key.isEmpty || all.any((p) => p.displayName.toLowerCase().trim() == key)) {
+      return all;
+    }
+    return [
+      ...all,
+      Programme(
+        key: key,
+        displayName: _activeProject,
+        vehicle: _activeProject,
+        powertrain: Powertrain.bev,
+        status: ProgrammeStatus.active,
+      ),
+    ];
+  }
+
+  /// [i] indexes [_months]; [_months.length] is All Months.
+  void _selectMonth(int i) {
+    if (i == _selectedMonthIdx || i < 0 || i > _months.length) return;
+    _changed(() => _selectedMonthIdx = i);
   }
 
   Widget _buildMonthTabs() {
@@ -1394,7 +1663,7 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
           final label = isAllTab ? 'All Months' : _months[i].label;
 
           return GestureDetector(
-            onTap: () => setState(() => _selectedMonthIdx = i),
+            onTap: () => _selectMonth(i),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               margin: const EdgeInsets.only(right: 8),
@@ -1459,83 +1728,11 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   ///
   /// The day is the unit NATRAX round on, so a day is also the unit a dispute
   /// lands on. Billable hours here are the sum of each track's own rounding
-  /// for that day, with the braking surfaces sharing one floor.
-  Widget _buildDateTableCard(List<_Session> sessions) {
-    const twoHourTracks = {'T1', 'T2', 'T3W', 'T3D', 'T12'};
-    String groupOf(String c) =>
-        (c == 'T3W' || c == 'T3D') ? 'T3' : c;
-    double ceilHrs(int m) => m <= 0 ? 0 : (m / 60.0).ceilToDouble();
-
-    // Per day, per track: minutes, runs and rupees. EV charging is a service
-    // line, usually on an Other Services container rather than a track run,
-    // so it is gathered from every session of the day, MISC included.
-    final perDayTrack = <String, Map<String, int>>{};
-    final runsPerDayTrack = <String, Map<String, int>>{};
-    final costPerDayTrack = <String, Map<String, double>>{};
-    final evUnitsPerDay = <String, double>{};
-    final evCostPerDay = <String, double>{};
-    final projectsPerDay = <String, Set<String>>{};
-    final commentedDays = <String>{};
-    final dateOf = <String, DateTime>{};
-    for (final s in sessions) {
-      final day = DateFormat('yyyy-MM-dd').format(s.date);
-      if (s.evUnits > 0 || s.evCost > 0) {
-        dateOf[day] = DateTime(s.date.year, s.date.month, s.date.day);
-        evUnitsPerDay[day] = (evUnitsPerDay[day] ?? 0) + s.evUnits;
-        evCostPerDay[day] = (evCostPerDay[day] ?? 0) + s.evCost;
-        (projectsPerDay[day] ??= {}).add(s.projectName ?? 'Mahindra EV PoC');
-      }
-      final code =
-          (s.trackCode.isNotEmpty ? s.trackCode : s.trackName).toUpperCase();
-      if (code == 'MISC' || code.isEmpty) continue;
-      dateOf[day] = DateTime(s.date.year, s.date.month, s.date.day);
-      (perDayTrack[day] ??= {})
-          .update(code, (v) => v + s.durationMinutes, ifAbsent: () => s.durationMinutes);
-      (runsPerDayTrack[day] ??= {})
-          .update(code, (v) => v + 1, ifAbsent: () => 1);
-      (costPerDayTrack[day] ??= {})
-          .update(code, (v) => v + s.trackCostExcl, ifAbsent: () => s.trackCostExcl);
-      (projectsPerDay[day] ??= {}).add(s.projectName ?? 'Mahindra EV PoC');
-      if (DayEntriesService.commentOf(s.notes).isNotEmpty) commentedDays.add(day);
-    }
-    if (dateOf.isEmpty) return const SizedBox.shrink();
-    final hasEv = evUnitsPerDay.isNotEmpty;
-
-    // Billable hours per track per day: each track rounds up on its own, then
-    // a group's floor is topped up once, on the track in it that ran longest
-    // — so a day's tracks add up to the day, and the day to what NATRAX bill.
-    final billPerDayTrack = <String, Map<String, double>>{};
-    perDayTrack.forEach((day, tracks) {
-      final bill = <String, double>{
-        for (final e in tracks.entries) e.key: ceilHrs(e.value),
-      };
-      final longestInGroup = <String, String>{};
-      final floorByGroup = <String, double>{};
-      tracks.forEach((code, m) {
-        final g = groupOf(code);
-        final cur = longestInGroup[g];
-        if (cur == null || m > tracks[cur]!) longestInGroup[g] = code;
-        final f = twoHourTracks.contains(code) ? 2.0 : 1.0;
-        if (f > (floorByGroup[g] ?? 0)) floorByGroup[g] = f;
-      });
-      floorByGroup.forEach((g, floor) {
-        final covered = tracks.keys
-            .where((c) => groupOf(c) == g)
-            .fold<double>(0, (s, c) => s + bill[c]!);
-        if (floor > covered) {
-          final c = longestInGroup[g]!;
-          bill[c] = bill[c]! + (floor - covered);
-        }
-      });
-      billPerDayTrack[day] = bill;
-    });
-
-    double sumD(Map<String, double>? m) =>
-        (m ?? const {}).values.fold(0.0, (a, b) => a + b);
-    int sumI(Map<String, int>? m) =>
-        (m ?? const {}).values.fold(0, (a, b) => a + b);
-
-    final days = dateOf.keys.toList()..sort();
+  /// for that day, with the braking surfaces sharing one floor — worked out
+  /// once per month in [DayTable], not on every rebuild.
+  Widget _buildDateTableCard(DayTable t) {
+    if (t.isEmpty) return const SizedBox.shrink();
+    final hasEv = t.hasEv;
     final inr =
         NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
     String units(double u) =>
@@ -1569,8 +1766,8 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                   color: _getTrackColor(c))),
         );
     // The whole row opens the day, wherever it is clicked.
-    Widget tap(String day, Widget w) => TableRowInkWell(
-          onTap: () => _openDay(dateOf[day]!, projectsPerDay[day] ?? const {}),
+    Widget tap(DayRow day, Widget w) => TableRowInkWell(
+          onTap: () => _openDay(day.date, day.projects),
           child: w,
         );
     Widget evCell(double u, double c, {bool bold = false}) => u <= 0 && c <= 0
@@ -1601,47 +1798,51 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
       ),
     ];
 
-    for (final d in days) {
-      final tracks = perDayTrack[d] ?? const <String, int>{};
-      final codes = tracks.keys.toList()
-        ..sort((a, b) => tracks[b]!.compareTo(tracks[a]!));
+    for (final d in t.days) {
+      final tracks = d.minutes;
+      final codes = d.codesByMinutes;
       final split = codes.length > 1;
       rows.add(TableRow(
         decoration: split
             ? BoxDecoration(color: const Color(0xFF00F3FF).withOpacity(0.025))
             : null,
         children: [
-          tap(d, pad(Row(mainAxisSize: MainAxisSize.min, children: [
-            Text(DateFormat('d MMM').format(dateOf[d]!), style: cell(bold: true)),
-            if (commentedDays.contains(d)) ...[
-              const SizedBox(width: 5),
-              const Tooltip(
-                message: 'Has comments',
-                child: Icon(Icons.chat_bubble_outline,
-                    size: 11, color: Color(0xFFFFB547)),
-              ),
-            ],
-          ]))),
+          // Scaled down rather than cut in a narrow column.
+          tap(d, pad(FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(DateFormat('d MMM').format(d.date), style: cell(bold: true)),
+              if (d.hasComment) ...[
+                const SizedBox(width: 5),
+                const Tooltip(
+                  message: 'Has comments',
+                  child: Icon(Icons.chat_bubble_outline,
+                      size: 11, color: Color(0xFFFFB547)),
+                ),
+              ],
+            ]),
+          ))),
           tap(d, pad(codes.isEmpty
               ? Text('EV only', style: cell(c: const Color(0xFF6B7490)))
               : Wrap(spacing: 4, runSpacing: 3, children: [
                   for (final c in (List<String>.from(codes)..sort())) chip(c),
                 ]))),
-          tap(d, pad(Text(codes.isEmpty ? '—' : '${sumI(runsPerDayTrack[d])}',
+          tap(d, pad(Text(codes.isEmpty ? '—' : '${d.totalRuns}',
                   style: cell(c: sub)),
               a: Alignment.centerRight)),
           tap(d, pad(
-              Text(codes.isEmpty ? '—' : (sumI(tracks) / 60.0).toStringAsFixed(1),
+              Text(codes.isEmpty ? '—' : (d.totalMinutes / 60.0).toStringAsFixed(1),
                   style: cell()),
               a: Alignment.centerRight)),
           tap(d, pad(
-              Text(codes.isEmpty ? '—' : sumD(billPerDayTrack[d]).toStringAsFixed(0),
+              Text(codes.isEmpty ? '—' : d.totalBillable.toStringAsFixed(0),
                   style: cell(bold: true, c: const Color(0xFF00F3FF))),
               a: Alignment.centerRight)),
           if (hasEv)
-            tap(d, pad(evCell(evUnitsPerDay[d] ?? 0, evCostPerDay[d] ?? 0),
+            tap(d, pad(evCell(d.evUnits, d.evCost),
                 a: Alignment.centerRight)),
-          tap(d, pad(Text(inr.format(sumD(costPerDayTrack[d])), style: cell()),
+          tap(d, pad(Text(inr.format(d.totalCost), style: cell()),
               a: Alignment.centerRight)),
         ],
       ));
@@ -1659,16 +1860,16 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                 const Text('└ ', style: TextStyle(color: Color(0xFF3A4560), fontSize: 11)),
                 chip(c, size: 9),
               ]), v: 4)),
-              tap(d, pad(Text('${runsPerDayTrack[d]![c]}', style: cell(c: sub, size: 10.5)),
+              tap(d, pad(Text('${d.runs[c]}', style: cell(c: sub, size: 10.5)),
                   a: Alignment.centerRight, v: 4)),
               tap(d, pad(Text((tracks[c]! / 60.0).toStringAsFixed(1),
                       style: cell(c: sub, size: 10.5)),
                   a: Alignment.centerRight, v: 4)),
-              tap(d, pad(Text(billPerDayTrack[d]![c]!.toStringAsFixed(0),
+              tap(d, pad(Text(d.billable[c]!.toStringAsFixed(0),
                       style: cell(c: const Color(0xFF00F3FF), size: 10.5)),
                   a: Alignment.centerRight, v: 4)),
               if (hasEv) tap(d, pad(const SizedBox.shrink(), v: 4)),
-              tap(d, pad(Text(inr.format(costPerDayTrack[d]![c] ?? 0),
+              tap(d, pad(Text(inr.format(d.cost[c] ?? 0),
                       style: cell(c: sub, size: 10.5)),
                   a: Alignment.centerRight, v: 4)),
             ],
@@ -1677,34 +1878,25 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
       }
     }
 
-    final allRuns =
-        runsPerDayTrack.values.fold<int>(0, (a, m) => a + sumI(m));
-    final allMins = perDayTrack.values.fold<int>(0, (a, m) => a + sumI(m));
-    final allBill =
-        billPerDayTrack.values.fold<double>(0, (a, m) => a + sumD(m));
-    final allCost =
-        costPerDayTrack.values.fold<double>(0, (a, m) => a + sumD(m));
+    final dayCount = t.days.length;
     rows.add(TableRow(
       decoration: const BoxDecoration(
           border: Border(top: BorderSide(color: Color(0xFF1E293B), width: 1))),
       children: [
         pad(Text('Total', style: cell(bold: true))),
-        pad(Text('${days.length} day${days.length == 1 ? '' : 's'}',
+        pad(Text('$dayCount day${dayCount == 1 ? '' : 's'}',
             style: cell(c: const Color(0xFF6B7490)))),
-        pad(Text('$allRuns', style: cell(bold: true, c: sub)),
+        pad(Text('${t.runs}', style: cell(bold: true, c: sub)),
             a: Alignment.centerRight),
-        pad(Text((allMins / 60.0).toStringAsFixed(1), style: cell(bold: true)),
+        pad(Text((t.minutes / 60.0).toStringAsFixed(1), style: cell(bold: true)),
             a: Alignment.centerRight),
-        pad(Text(allBill.toStringAsFixed(0),
+        pad(Text(t.billable.toStringAsFixed(0),
                 style: cell(bold: true, c: const Color(0xFF00F3FF))),
             a: Alignment.centerRight),
         if (hasEv)
-          pad(
-              evCell(evUnitsPerDay.values.fold(0.0, (a, b) => a + b),
-                  evCostPerDay.values.fold(0.0, (a, b) => a + b),
-                  bold: true),
+          pad(evCell(t.evUnits, t.evCost, bold: true),
               a: Alignment.centerRight),
-        pad(Text(inr.format(allCost), style: cell(bold: true)),
+        pad(Text(inr.format(t.cost), style: cell(bold: true)),
             a: Alignment.centerRight),
       ],
     ));
@@ -1792,73 +1984,43 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   /// whole hour once a day and applies a floor — two hours on T1, T2 and both
   /// braking surfaces, one elsewhere — so 54 minutes on T1 bills as 2. The
   /// braking surfaces share one floor between them, which is why the shortfall
-  /// is worked out per group rather than per track.
-  Widget _buildTrackTableCard(List<_Session> sessions) {
-    const twoHourTracks = {'T1', 'T2', 'T3W', 'T3D', 'T12'};
-    String groupOf(String code) {
-      final c = code.toUpperCase();
-      return (c == 'T3W' || c == 'T3D') ? 'T3' : c;
+  /// is worked out per group rather than per track ([billableHoursForDay]).
+  ///
+  /// The share doughnut used to be a card of its own above this one, with a
+  /// legend repeating these rows. It is now small, beside the table, and the
+  /// table is its legend: same colour dot, hours and share on each row.
+  Widget _buildTrackTableCard(_View v) {
+    final m = v.vehicle;
+    if (m == null) return const SizedBox.shrink();
+    final t = v.byTrack;
+    // The charts are scoped to the vehicle picker while the invoice panel
+    // beside them covers the whole account, so a month with no track time
+    // for THIS vehicle would otherwise show nothing next to a populated
+    // invoice. Say which vehicle is being shown rather than leaving a blank
+    // to be read as "nothing happened".
+    if (t.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFB547).withValues(alpha: 0.07),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFFFB547).withValues(alpha: 0.25)),
+        ),
+        child: Text(
+          'No track time for $_activeProject '
+          '${m.monthKey == 'all' ? 'yet' : 'in ${m.label}'}. The charts follow '
+          'the vehicle you picked; the invoice panel covers every '
+          'programme on the account.',
+          style: GoogleFonts.spaceGrotesk(
+            fontSize: 11,
+            height: 1.45,
+            color: const Color(0xFFFFD79A),
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
     }
-
-    // Minutes per track per day, and per group per day, so the floor can be
-    // applied to the braking track once rather than to each surface.
-    final perTrackDay = <String, int>{};
-    final perGroupDayCeil = <String, double>{};
-    final hrs = <String, double>{};
-    final cost = <String, double>{};
-    final count = <String, int>{};
-
-    for (final s in sessions) {
-      final code = (s.trackCode.isNotEmpty ? s.trackCode : s.trackName)
-          .toUpperCase();
-      if (code == 'MISC' || code.isEmpty) continue;
-      final day = DateFormat('yyyy-MM-dd').format(s.date);
-      perTrackDay['$day|$code'] = (perTrackDay['$day|$code'] ?? 0) + s.durationMinutes;
-      hrs[code] = (hrs[code] ?? 0) + s.durationMinutes / 60.0;
-      cost[code] = (cost[code] ?? 0) + s.trackCostExcl;
-      count[code] = (count[code] ?? 0) + 1;
-    }
-    if (hrs.isEmpty) return const SizedBox.shrink();
-
-    double ceilHrs(int m) => m <= 0 ? 0 : (m / 60.0).ceilToDouble();
-    for (final e in perTrackDay.entries) {
-      final p = e.key.split('|');
-      final gk = '${p[0]}|${groupOf(p[1])}';
-      perGroupDayCeil[gk] = (perGroupDayCeil[gk] ?? 0) + ceilHrs(e.value);
-    }
-
-    final billable = <String, double>{};
-    final shortfallDone = <String>{};
-    // Largest first inside a day, so a group's shortfall lands on the surface
-    // that actually ran rather than on whichever code sorts first.
-    final dayKeys = perTrackDay.keys.toList()
-      ..sort((a, b) {
-        final da = a.split('|')[0], db = b.split('|')[0];
-        return da == db
-            ? perTrackDay[b]!.compareTo(perTrackDay[a]!)
-            : da.compareTo(db);
-      });
-    for (final key in dayKeys) {
-      final p = key.split('|');
-      final code = p[1];
-      final gk = '${p[0]}|${groupOf(code)}';
-      var h = ceilHrs(perTrackDay[key]!);
-      if (!shortfallDone.contains(gk)) {
-        final floor = twoHourTracks.contains(code) ? 2.0 : 1.0;
-        final short = floor - (perGroupDayCeil[gk] ?? 0);
-        if (short > 0) {
-          h += short;
-          shortfallDone.add(gk);
-        }
-      }
-      billable[code] = (billable[code] ?? 0) + h;
-    }
-
-    final codes = hrs.keys.toList()
-      ..sort((a, b) => (cost[b] ?? 0).compareTo(cost[a] ?? 0));
-    final totHrs = hrs.values.fold(0.0, (a, b) => a + b);
-    final totBill = billable.values.fold(0.0, (a, b) => a + b);
-    final totCost = cost.values.fold(0.0, (a, b) => a + b);
     final inr = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
     TextStyle head() => GoogleFonts.spaceGrotesk(
@@ -1906,355 +2068,91 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                 fontSize: 9.5, color: const Color(0xFF6B7490), height: 1.4)),
         const SizedBox(height: 14),
         if (_tableByDate)
-          _buildDateTableCard(sessions)
+          _buildDateTableCard(v.byDate)
         else
-        Table(
-          columnWidths: const {
-            0: FlexColumnWidth(2.2),
-            1: FlexColumnWidth(1.2),
-            2: FlexColumnWidth(1.3),
-            3: FlexColumnWidth(1.6),
-            4: FlexColumnWidth(2),
-          },
-          children: [
-            row([
-              pad(Text('TRACK', style: head())),
-              pad(Text('RUNS', style: head()), a: Alignment.centerRight),
-              pad(Text('HOURS', style: head()), a: Alignment.centerRight),
-              pad(Text('BILLABLE', style: head()), a: Alignment.centerRight),
-              pad(Text('COST', style: head()), a: Alignment.centerRight),
-            ], d: const BoxDecoration(
-                border: Border(
-                    bottom: BorderSide(color: Color(0xFF1E293B), width: 1)))),
-            for (final c in codes)
-              row([
-                pad(Row(children: [
-                  Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                          color: _getTrackColor(c), shape: BoxShape.circle)),
-                  const SizedBox(width: 8),
-                  Text(c, style: cell(bold: true)),
-                ])),
-                pad(Text('${count[c]}', style: cell(c: const Color(0xFF94A3B8))),
-                    a: Alignment.centerRight),
-                pad(Text(hrs[c]!.toStringAsFixed(1), style: cell()),
-                    a: Alignment.centerRight),
-                pad(
-                    Text((billable[c] ?? 0).toStringAsFixed(0),
-                        style: cell(bold: true, c: const Color(0xFF00F3FF))),
-                    a: Alignment.centerRight),
-                pad(Text(inr.format(cost[c] ?? 0), style: cell()),
-                    a: Alignment.centerRight),
-              ]),
-            row([
-              pad(Text('Total', style: cell(bold: true))),
-              pad(
-                  Text('${count.values.fold(0, (a, b) => a + b)}',
-                      style: cell(bold: true, c: const Color(0xFF94A3B8))),
-                  a: Alignment.centerRight),
-              pad(Text(totHrs.toStringAsFixed(1), style: cell(bold: true)),
-                  a: Alignment.centerRight),
-              pad(
-                  Text(totBill.toStringAsFixed(0),
-                      style: cell(bold: true, c: const Color(0xFF00F3FF))),
-                  a: Alignment.centerRight),
-              pad(Text(inr.format(totCost), style: cell(bold: true)),
-                  a: Alignment.centerRight),
-            ], d: const BoxDecoration(
-                border: Border(
-                    top: BorderSide(color: Color(0xFF1E293B), width: 1)))),
-          ],
-        ),
+          Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+            AnalyserDoughnut(
+              values: v.ringValues,
+              colors: v.ringColors,
+              totalHours: t.hours,
+              size: 96,
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Table(
+                columnWidths: const {
+                  0: FlexColumnWidth(2.0),
+                  1: FlexColumnWidth(1.0),
+                  2: FlexColumnWidth(1.2),
+                  3: FlexColumnWidth(1.1),
+                  4: FlexColumnWidth(1.5),
+                  5: FlexColumnWidth(2),
+                },
+                children: [
+                  row([
+                    pad(Text('TRACK', style: head())),
+                    pad(Text('RUNS', style: head()), a: Alignment.centerRight),
+                    pad(Text('HOURS', style: head()), a: Alignment.centerRight),
+                    pad(Text('SHARE', style: head()), a: Alignment.centerRight),
+                    pad(Text('BILLABLE', style: head()), a: Alignment.centerRight),
+                    pad(Text('COST', style: head()), a: Alignment.centerRight),
+                  ], d: const BoxDecoration(
+                      border: Border(
+                          bottom: BorderSide(color: Color(0xFF1E293B), width: 1)))),
+                  for (final r in t.rows)
+                    row([
+                      pad(Row(children: [
+                        Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                                color: _getTrackColor(r.code),
+                                shape: BoxShape.circle)),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(r.code,
+                              overflow: TextOverflow.ellipsis,
+                              style: cell(bold: true)),
+                        ),
+                      ])),
+                      pad(Text('${r.runs}', style: cell(c: const Color(0xFF94A3B8))),
+                          a: Alignment.centerRight),
+                      pad(Text(r.hours.toStringAsFixed(1), style: cell()),
+                          a: Alignment.centerRight),
+                      pad(Text('${t.shareOf(r).toStringAsFixed(0)}%',
+                              style: cell(c: const Color(0xFF94A3B8))),
+                          a: Alignment.centerRight),
+                      pad(
+                          Text(r.billable.toStringAsFixed(0),
+                              style: cell(bold: true, c: const Color(0xFF00F3FF))),
+                          a: Alignment.centerRight),
+                      pad(Text(inr.format(r.cost), style: cell()),
+                          a: Alignment.centerRight),
+                    ]),
+                  row([
+                    pad(Text('Total', style: cell(bold: true))),
+                    pad(
+                        Text('${t.runs}',
+                            style: cell(bold: true, c: const Color(0xFF94A3B8))),
+                        a: Alignment.centerRight),
+                    pad(Text(t.hours.toStringAsFixed(1), style: cell(bold: true)),
+                        a: Alignment.centerRight),
+                    pad(Text('100%', style: cell(c: const Color(0xFF94A3B8))),
+                        a: Alignment.centerRight),
+                    pad(
+                        Text(t.billable.toStringAsFixed(0),
+                            style: cell(bold: true, c: const Color(0xFF00F3FF))),
+                        a: Alignment.centerRight),
+                    pad(Text(inr.format(t.cost), style: cell(bold: true)),
+                        a: Alignment.centerRight),
+                  ], d: const BoxDecoration(
+                      border: Border(
+                          top: BorderSide(color: Color(0xFF1E293B), width: 1)))),
+                ],
+              ),
+            ),
+          ]),
       ]),
-    );
-  }
-
-  Widget _buildLargeDoughnutCard(List<MapEntry<String, double>> sortedTracks, double totalHrs, {bool isWide = true}) {
-    final List<double> values = sortedTracks.map((e) => e.value).toList();
-    final List<Color> colors = sortedTracks.map((e) => _getTrackColor(e.key)).toList();
-
-    final chartSize = isWide ? 200.0 : 160.0;
-    final strokeWidth = isWide ? 18.0 : 14.0;
-
-    final halfLength = (sortedTracks.length / 2).ceil();
-    final col1Tracks = sortedTracks.take(halfLength).toList();
-    final col2Tracks = sortedTracks.skip(halfLength).toList();
-
-    Widget buildLegendColumn(List<MapEntry<String, double>> tracks) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: tracks.map((e) {
-          final color = _getTrackColor(e.key);
-          final pct = totalHrs > 0 ? (e.value / totalHrs) * 100 : 0.0;
-
-          return Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: color.withOpacity(0.04),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: color.withOpacity(0.12),
-                width: 0.8,
-              ),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: color,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: color.withOpacity(0.4),
-                        blurRadius: 4,
-                        offset: const Offset(0, 1),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          e.key,
-                          style: GoogleFonts.spaceGrotesk(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '${e.value.toStringAsFixed(1)}h',
-                            style: GoogleFonts.spaceGrotesk(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: color,
-                            ),
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            '(${pct.toStringAsFixed(0)}%)',
-                            style: GoogleFonts.spaceGrotesk(
-                              fontSize: 9,
-                              color: const Color(0xFF6B7490),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        }).toList(),
-      );
-    }
-
-    final legendWidget = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: buildLegendColumn(col1Tracks)),
-        const SizedBox(width: 16),
-        Expanded(child: buildLegendColumn(col2Tracks)),
-      ],
-    );
-
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            primaryColor.withOpacity(0.08),
-            const Color(0xFF0D1520).withOpacity(0.9),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: primaryColor.withOpacity(0.25)),
-        boxShadow: [
-          BoxShadow(
-            color: primaryColor.withOpacity(0.06),
-            blurRadius: 24,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.pie_chart_rounded, color: Color(0xFFFF6B00), size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'TRACK UTILISATION SHARE',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF94A3B8),
-                    letterSpacing: 1.5,
-                  ),
-                ),
-              ),
-              Image.asset(
-                'assets/images/goodyear_sightline_logo.png',
-                height: 12,
-                color: Colors.white70,
-                fit: BoxFit.contain,
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          // The charts are scoped to the vehicle picker while the invoice
-          // panel beside them covers the whole account, so a month with no
-          // sessions for THIS vehicle draws an empty ring next to a populated
-          // invoice. Say which vehicle is being shown rather than leaving a
-          // zero to be read as "nothing happened".
-          if (totalHrs <= 0) ...[
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFB547).withOpacity(0.07),
-                borderRadius: BorderRadius.circular(10),
-                border:
-                    Border.all(color: const Color(0xFFFFB547).withOpacity(0.25)),
-              ),
-              child: Text(
-                'No track time for $_activeProject this month. The charts follow '
-                'the vehicle you picked; the invoice panel covers every '
-                'programme on the account.',
-                style: GoogleFonts.spaceGrotesk(
-                  fontSize: 11,
-                  height: 1.45,
-                  color: const Color(0xFFFFD79A),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
-          ],
-          if (isWide)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                // 1. Large Doughnut Chart
-                SizedBox(
-                  width: chartSize,
-                  height: chartSize,
-                  child: Stack(
-                    children: [
-                      CustomPaint(
-                        size: Size(chartSize, chartSize),
-                        painter: DoughnutChartPainter(
-                          values: values,
-                          colors: colors,
-                          strokeWidth: strokeWidth,
-                        ),
-                      ),
-                      Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              totalHrs.toStringAsFixed(1),
-                              style: GoogleFonts.spaceGrotesk(
-                                fontSize: 26,
-                                fontWeight: FontWeight.w900,
-                                color: Colors.white,
-                              ),
-                            ),
-                            Text(
-                              'hours total',
-                              style: GoogleFonts.spaceGrotesk(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: const Color(0xFF6B7490),
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 32),
-                // 2. Legend
-                Expanded(child: legendWidget),
-              ],
-            )
-          else
-            Column(
-              children: [
-                // 1. Large Doughnut Chart (Centered)
-                Center(
-                  child: SizedBox(
-                    width: chartSize,
-                    height: chartSize,
-                    child: Stack(
-                      children: [
-                        CustomPaint(
-                          size: Size(chartSize, chartSize),
-                          painter: DoughnutChartPainter(
-                            values: values,
-                            colors: colors,
-                            strokeWidth: strokeWidth,
-                          ),
-                        ),
-                        Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                totalHrs.toStringAsFixed(1),
-                                style: GoogleFonts.spaceGrotesk(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              Text(
-                                'hours total',
-                                style: GoogleFonts.spaceGrotesk(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w700,
-                                  color: const Color(0xFF6B7490),
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                // 2. Legend (2 columns list below)
-                legendWidget,
-              ],
-            ),
-        ],
-      ),
     );
   }
 
@@ -2262,6 +2160,11 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
     if (_months.isEmpty) return const SizedBox.shrink();
     final chartMonths = _months.reversed.toList();
     final maxVal = chartMonths.fold(0.0, (m, g) => g.subtotalExcl > m ? g.subtotalExcl : m);
+    // The bar for the month on screen stands out; on All Months every bar
+    // is shown alike.
+    final selectedBar = _selectedMonthIdx < _months.length
+        ? _months.length - 1 - _selectedMonthIdx
+        : -1;
 
     return Container(
       padding: const EdgeInsets.all(24),
@@ -2310,13 +2213,19 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 4),
+          Text('Click a bar to open that month.',
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 9.5, color: const Color(0xFF6B7490))),
+          const SizedBox(height: 20),
           SizedBox(
+            key: const Key('analyser-trend'),
             height: 240,
             child: BarChart(
               BarChartData(
                 maxY: maxVal * 1.15,
                 barGroups: chartMonths.asMap().entries.map((e) {
+                  final dim = selectedBar >= 0 && e.key != selectedBar;
                   return BarChartGroupData(
                     x: e.key,
                     barRods: [
@@ -2327,10 +2236,23 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                         gradient: LinearGradient(
                           begin: Alignment.bottomCenter,
                           end: Alignment.topCenter,
-                          colors: [
-                            primaryColor.withOpacity(0.6),
-                            primaryColor,
-                          ],
+                          colors: dim
+                              ? [
+                                  primaryColor.withValues(alpha: 0.22),
+                                  primaryColor.withValues(alpha: 0.4),
+                                ]
+                              : [
+                                  primaryColor.withOpacity(0.6),
+                                  primaryColor,
+                                ],
+                        ),
+                        // A faint full-height column behind each bar, so the
+                        // whole column is the click target, not only the bar.
+                        backDrawRodData: BackgroundBarChartRodData(
+                          show: true,
+                          toY: maxVal * 1.15,
+                          color: Colors.white.withValues(
+                              alpha: e.key == selectedBar ? 0.05 : 0.015),
                         ),
                       ),
                     ],
@@ -2378,6 +2300,17 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                 ),
                 borderData: FlBorderData(show: false),
                 barTouchData: BarTouchData(
+                  allowTouchBarBackDraw: true,
+                  touchCallback: (event, response) {
+                    final spot = response?.spot;
+                    if (event is! FlTapUpEvent || spot == null) return;
+                    _selectMonth(monthIndexForBar(
+                        spot.touchedBarGroupIndex, _months.length));
+                  },
+                  mouseCursorResolver: (event, response) =>
+                      response?.spot == null
+                          ? MouseCursor.defer
+                          : SystemMouseCursors.click,
                   touchTooltipData: BarTouchTooltipData(
                     getTooltipItem: (group, _, rod, __) {
                       final m = chartMonths[group.x];
@@ -2406,7 +2339,13 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
 
   Widget _buildInvoiceSummaryCard(_MonthGroup m) {
     final subtotal = m.subtotalExcl;
-    final invTotal = _invoicedTotal(m);
+    // Lines are checked month by month, so All Months has none of its own
+    // (the KPI strip adds the months up instead).
+    final check = m.monthKey == 'all' || !identical(m, _view.account)
+        ? InvoiceCheck.none
+        : _view.check;
+    final draft = _drafts[m.monthKey];
+    final stored = _stored[m.monthKey] ?? const <StoredInvoice>[];
     final adj = _adjustments[m.monthKey];
     final adjAmount = adj?.amount ?? 0.0;
     // No GST is added here. NATRAX bill Goodyear's SEZ unit under a Letter of
@@ -2483,6 +2422,22 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
           const SizedBox(height: 16),
           Container(height: 1, color: Colors.white.withOpacity(0.08)),
           const SizedBox(height: 20),
+          if (draft != null)
+            KeyedSubtree(
+              key: _fillBannerKey,
+              child: AnalyserFillBanner(
+                key: const Key('analyser-fill-banner'),
+                invoiceNumber: draft.invoiceNumber,
+                filled: draft.lines.length,
+                replacing: draft.lines.keys
+                    .where((k) => _invoicedFor(m.monthKey, k) != null)
+                    .length,
+                skipped: draft.skipped,
+                saving: _savingDraft,
+                onSave: () => _saveDraft(m),
+                onDiscard: () => setState(() => _drafts.remove(m.monthKey)),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.only(left: 10, bottom: 8),
             child: Row(
@@ -2524,21 +2479,49 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
           ..._buildItemisedLines(m),
           const SizedBox(height: 10),
           _invoiceRow('Subtotal (our record)', _inr.format(subtotal)),
-          if (invTotal != null) ...[
-            const SizedBox(height: 10),
-            _invoiceRow('Invoiced by NATRAX', _inr.format(invTotal),
-                accent: const Color(0xFF38BDF8)),
+          // Only checked lines are NATRAX's. This row used to total every
+          // line, our own figure standing in for each one nobody had checked,
+          // and call the lot "Invoiced by NATRAX".
+          if (check.anyChecked) ...[
             const SizedBox(height: 10),
             _invoiceRow(
-              'Difference',
-              (subtotal - invTotal).abs() < 0.01
-                  ? 'match'
-                  : '${subtotal - invTotal > 0 ? '+' : '-'}'
-                      '${_inr.format((subtotal - invTotal).abs())}',
-              accent: (subtotal - invTotal).abs() < 0.01
+                'Invoiced by NATRAX · ${check.checked} of ${check.lines} '
+                    'line${check.lines == 1 ? '' : 's'} checked',
+                _inr.format(check.invoiced),
+                accent: const Color(0xFF38BDF8)),
+            if (check.unchecked > 0) ...[
+              const SizedBox(height: 10),
+              _invoiceRow(
+                  'Our figure · not checked yet · ${check.unchecked} '
+                      'line${check.unchecked == 1 ? '' : 's'}',
+                  _inr.format(check.oursUnchecked),
+                  accent: const Color(0xFF64748B),
+                  muted: true),
+            ],
+            const SizedBox(height: 10),
+            _invoiceRow(
+              check.workshopChecked
+                  ? 'Difference on checked lines (workshop left out)'
+                  : 'Difference on checked lines',
+              signedInr(check.difference),
+              accent: check.difference.abs() < 0.01
                   ? const Color(0xFF22C55E)
                   : const Color(0xFFFF6B6B),
             ),
+            // Workshop is booked for every working day at the full rate, as
+            // a ceiling, so accrued above invoiced is the normal state. It is
+            // never part of the difference and never shown as owed.
+            if (check.workshopChecked) ...[
+              const SizedBox(height: 10),
+              _invoiceRow(
+                'Workshop · accrued ${_inr.format(check.workshopAccrued ?? 0)}, '
+                    'NATRAX billed ${_inr.format(check.workshopInvoiced ?? 0)}'
+                    ' — accrued is a worst case, not money owed',
+                signedInr(check.workshopAbove),
+                accent: const Color(0xFF94A3B8),
+                muted: true,
+              ),
+            ],
           ],
           if (adjAmount != 0) ...[
             const SizedBox(height: 10),
@@ -2562,26 +2545,35 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                   color: Colors.white,
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    _inr.format(total),
-                    style: GoogleFonts.spaceGrotesk(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w900,
-                      color: primaryColor,
-                    ),
+              const SizedBox(width: 12),
+              // Scaled down rather than cut when the card is narrow.
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        _inr.format(total),
+                        style: GoogleFonts.spaceGrotesk(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w900,
+                          color: primaryColor,
+                        ),
+                      ),
+                      // A fixed planning rate, so the rate is said with it.
+                      Text(
+                        usdText(total),
+                        style: GoogleFonts.spaceGrotesk(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF6B7490),
+                        ),
+                      ),
+                    ],
                   ),
-                  Text(
-                    '${_fmtUsd(total)} USD',
-                    style: GoogleFonts.spaceGrotesk(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: const Color(0xFF6B7490),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
@@ -2616,6 +2608,36 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
             ),
           ],
           const SizedBox(height: 12),
+          // Reads an invoice already stored — set on Reconcile, or recorded
+          // with its PDF — into the NATRAX column for checking. Saves nothing.
+          if (m.monthKey != 'all' && stored.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('analyser-fill'),
+                onPressed: _fillBusy || _savingDraft
+                    ? null
+                    : () => _fillFromInvoice(m, stored),
+                icon: _fillBusy
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 1.6))
+                    : const Icon(Icons.playlist_add_check_rounded, size: 16),
+                label: Text(stored.length == 1
+                    ? 'Fill from invoice ${stored.first.number}'
+                    : 'Fill from invoice…'),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  textStyle: GoogleFonts.spaceGrotesk(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
@@ -2778,7 +2800,7 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
             .delete()
             .eq('month', m.monthKey);
         if (!mounted) return;
-        setState(() => _adjustments.remove(m.monthKey));
+        _changed(() => _adjustments.remove(m.monthKey));
       } else {
         final amount = double.parse(amountCtl.text.trim());
         final reason = reasonCtl.text.trim();
@@ -2788,7 +2810,7 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
           'reason': reason,
         }, onConflict: 'month');
         if (!mounted) return;
-        setState(() => _adjustments[m.monthKey] = _MonthAdjustment(
+        _changed(() => _adjustments[m.monthKey] = _MonthAdjustment(
               month: m.monthKey,
               amount: amount,
               reason: reason,
@@ -2805,34 +2827,6 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
         ),
       );
     }
-  }
-
-  /// What the invoice comes to across the month's lines, with our own figure
-  /// standing in for any line not yet checked against it.
-  ///
-  /// Null when nothing in the month has been reconciled, so the panel stays
-  /// quiet rather than claiming an invoice total it does not have.
-  double? _invoicedTotal(_MonthGroup m) {
-    var any = false;
-    double total = 0;
-    void add(String key, double ours) {
-      final inv = _invoicedFor(m.monthKey, key);
-      if (inv != null) any = true;
-      total += inv?.invoiced ?? ours;
-    }
-
-    m.trackLinesByProgramme.forEach((p, lines) {
-      for (final l in lines) {
-        add('track:$p:${l.code.isEmpty ? l.name : l.code}', l.cost);
-      }
-    });
-    for (final s in m.serviceLines) {
-      add('service:${s.name}', s.cost);
-    }
-    if (m.workshopMusterCost > 0) add('workshop', m.workshopMusterCost);
-    if (m.workshopRental > 0) add('workshop_rental', m.workshopRental);
-    if (m.manpowerCost > 0) add('manpower', m.manpowerCost);
-    return any ? total : null;
   }
 
   /// The month written out the way the invoice writes it: each programme with
@@ -2864,25 +2858,14 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
       if (out.isNotEmpty) out.add(const SizedBox(height: 14));
       out.add(_groupHeader(p, _inr.format(total)));
       for (final l in lines) {
-        final key = 'track:$p:${l.code.isEmpty ? l.name : l.code}';
-        final entries = m.sessions
-            .where((s) =>
-                (s.projectName ?? 'Mahindra EV PoC') == p &&
-                (s.trackCode.isEmpty ? s.trackName : s.trackCode) ==
-                    (l.code.isEmpty ? l.name : l.code))
-            .map((s) => _LineEntry(
-                  date: s.date,
-                  detail: '${s.durationMinutes} min',
-                  cost: s.trackCostExcl,
-                ))
-            .toList();
+        final key = 'track:$p:${l.lineKey}';
         out.add(_lineItem(
           l.name.isEmpty ? l.code : l.name,
           _hrs(l.minutes),
           l.cost,
           m,
           key,
-          entries: entries,
+          entries: m.trackEntries[key] ?? const [],
         ));
       }
     }
@@ -2901,13 +2884,16 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
     }
     if (m.workshopMusterCost > 0) {
       listed += m.workshopMusterCost;
+      // Booked for every working day at the full rate, as a ceiling — the
+      // real charge is often lower — so it is labelled for what it is.
       otherLines.add(_lineItem(
-        'Workshop',
+        'Workshop · accrued, worst case',
         '${(m.workshopMusterCost / BillingBaseline.workshopDayRate).round()} days',
         m.workshopMusterCost,
         m,
         'workshop',
         accent: workshopColor,
+        worstCase: true,
       ));
     }
     if (m.workshopRental > 0) {
@@ -2959,6 +2945,9 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
   String _qty(double q) =>
       q % 1 == 0 ? q.toStringAsFixed(0) : q.toStringAsFixed(2);
 
+  Widget _maybeTip(String tip, Widget child) =>
+      tip.isEmpty ? child : Tooltip(message: tip, child: child);
+
   Widget _groupHeader(String label, String value) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -3000,12 +2989,26 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
     String lineKey, {
     Color? accent,
     List<_LineEntry> entries = const [],
+    bool worstCase = false,
   }) {
-    final inv = _invoicedFor(m.monthKey, lineKey);
+    final saved = _invoicedFor(m.monthKey, lineKey);
+    // A figure filled from an invoice and not saved yet shows in place of
+    // the saved one, in amber, until it is saved or discarded.
+    final draft = _drafts[m.monthKey]?.lines[lineKey];
+    final inv = draft ?? saved;
     final diff = inv == null ? 0.0 : ours - inv.invoiced;
     final diffColor = diff.abs() < 0.01
         ? const Color(0xFF22C55E)
-        : (diff > 0 ? const Color(0xFFFF6B6B) : const Color(0xFFFFB547));
+        : worstCase
+            // Accrued workshop above the invoice is the normal state, not
+            // money owed in either direction: plain grey, never red.
+            ? const Color(0xFF94A3B8)
+            : (diff > 0 ? const Color(0xFFFF6B6B) : const Color(0xFFFFB547));
+    final natraxTip = draft != null
+        ? '${draft.note} — not saved yet'
+        : saved == null
+            ? 'Not checked against the invoice yet'
+            : (saved.note.isEmpty ? 'Checked against the invoice' : saved.note);
 
     return InkWell(
       onTap: () => _editInvoicedLine(m, lineKey, label, ours, entries),
@@ -3058,31 +3061,45 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
             ),
             SizedBox(
               width: 76,
-              child: Text(
-                inv == null ? '—' : _inr.format(inv.invoiced),
-                textAlign: TextAlign.right,
-                style: GoogleFonts.spaceGrotesk(
-                  fontSize: 11,
-                  color: inv == null
-                      ? const Color(0xFF4B5563)
-                      : const Color(0xFFBAE6FD),
-                  fontWeight: FontWeight.w700,
+              child: Tooltip(
+                message: natraxTip,
+                child: Text(
+                  inv == null ? '—' : _inr.format(inv.invoiced),
+                  textAlign: TextAlign.right,
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 11,
+                    color: draft != null
+                        ? const Color(0xFFFFB547)
+                        : inv == null
+                            ? const Color(0xFF4B5563)
+                            : const Color(0xFFBAE6FD),
+                    fontStyle:
+                        draft != null ? FontStyle.italic : FontStyle.normal,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
             SizedBox(
               width: 72,
-              child: Text(
-                inv == null
-                    ? ''
-                    : (diff.abs() < 0.01
-                        ? 'match'
-                        : '${diff > 0 ? '+' : '-'}${_inr.format(diff.abs())}'),
-                textAlign: TextAlign.right,
-                style: GoogleFonts.spaceGrotesk(
-                  fontSize: 10,
-                  color: diffColor,
-                  fontWeight: FontWeight.w700,
+              child: _maybeTip(
+                worstCase && inv != null && diff.abs() >= 0.01
+                    ? 'Accrued is a worst case: a workshop day is booked for '
+                        'every working day. NATRAX billing less is normal — '
+                        'not money owed.'
+                    : '',
+                Text(
+                  inv == null
+                      ? ''
+                      : (diff.abs() < 0.01
+                          ? 'match'
+                          : '${diff > 0 ? '+' : '-'}${_inr.format(diff.abs())}'),
+                  textAlign: TextAlign.right,
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10,
+                    color: diffColor,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
@@ -3106,9 +3123,13 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
       return;
     }
     final existing = _invoicedFor(m.monthKey, lineKey);
+    // A figure filled from an invoice and not saved yet starts the form, so
+    // checking one line and saving it is one click.
+    final pending = _drafts[m.monthKey]?.lines[lineKey];
+    final start = pending ?? existing;
     final amount = TextEditingController(
-        text: existing == null ? '' : existing.invoiced.toStringAsFixed(2));
-    final note = TextEditingController(text: existing?.note ?? '');
+        text: start == null ? '' : start.invoiced.toStringAsFixed(2));
+    final note = TextEditingController(text: start?.note ?? '');
     final formKey = GlobalKey<FormState>();
 
     final action = await showDialog<String>(
@@ -3133,6 +3154,17 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 11, height: 1.4, color: const Color(0xFF94A3B8)),
               ),
+              if (pending != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Filled from ${_drafts[m.monthKey]!.invoiceNumber} — not '
+                  'saved yet. Save keeps it for this line.',
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 10.5,
+                      height: 1.4,
+                      color: const Color(0xFFFFB547)),
+                ),
+              ],
               // The entries behind the figure. A total nobody can open up is a
               // total nobody can check — this is where "278 units" becomes six
               // dated rows that either add up or do not.
@@ -3252,7 +3284,10 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
             .eq('month', m.monthKey)
             .eq('line_key', lineKey);
         if (!mounted) return;
-        setState(() => _invoiced.remove(key));
+        _changed(() {
+          _invoiced.remove(key);
+          _dropDraftLine(m.monthKey, lineKey);
+        });
       } else {
         final value = double.parse(amount.text.trim());
         final text = note.text.trim();
@@ -3263,8 +3298,10 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
           'note': text,
         }, onConflict: 'month,line_key');
         if (!mounted) return;
-        setState(() =>
-            _invoiced[key] = _InvoicedLine(invoiced: value, note: text));
+        _changed(() {
+          _invoiced[key] = _InvoicedLine(invoiced: value, note: text);
+          _dropDraftLine(m.monthKey, lineKey);
+        });
       }
     } catch (e) {
       if (!mounted) return;
@@ -3318,67 +3355,7 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
       return;
     }
 
-    // Our side, gathered the way the invoice groups things: by track across
-    // every programme, and by service name.
-    final byCode = <String, List<MapEntry<String, _TrackLine>>>{};
-    m.trackLinesByProgramme.forEach((p, lines) {
-      for (final l in lines) {
-        final code = (l.code.isEmpty ? l.name : l.code).toUpperCase();
-        byCode.putIfAbsent(code, () => []).add(MapEntry(p, l));
-      }
-    });
-
-    _ServiceLine? serviceMatching(List<String> words) {
-      for (final s in m.serviceLines) {
-        final n = s.name.toLowerCase();
-        if (words.any(n.contains)) return s;
-      }
-      return null;
-    }
-
-    final rows = <_CompareRow>[];
-    for (final l in parsed.lines) {
-      final key = l.matchKey;
-      double ours = 0;
-      String? saveKey;
-      String note = '';
-
-      if (key == null) {
-        note = 'not recognised';
-      } else if (key.startsWith('SVC_') || key == 'WORKSHOP') {
-        if (key == 'WORKSHOP') {
-          ours = m.workshopMusterCost + m.workshopRental;
-          saveKey = m.workshopRental > 0 ? 'workshop_rental' : 'workshop';
-        } else {
-          final svc = serviceMatching(switch (key) {
-            'SVC_EV' => ['charger', 'charging', 'ev '],
-            'SVC_WEIGH' => ['weigh'],
-            'SVC_FOOD' => ['refreshment', 'lunch', 'food'],
-            _ => ['water', 'bisleri', 'jar'],
-          });
-          if (svc == null) {
-            note = 'nothing of ours matches';
-          } else {
-            ours = svc.cost;
-            saveKey = 'service:${svc.name}';
-          }
-        }
-      } else {
-        final hits = byCode[key] ?? const [];
-        ours = hits.fold<double>(0, (s, e) => s + e.value.cost);
-        if (hits.isEmpty) {
-          note = 'nothing of ours matches';
-        } else if (hits.length == 1) {
-          final h = hits.first;
-          saveKey =
-              'track:${h.key}:${h.value.code.isEmpty ? h.value.name : h.value.code}';
-        } else {
-          note = 'split across ${hits.length} programmes — enter per line';
-        }
-      }
-      rows.add(_CompareRow(
-          line: l, ours: ours, saveKey: saveKey, note: note));
-    }
+    final rows = _matchMonth(m, parsed.lines);
 
     final invTotal = rows.fold<double>(0, (s, r) => s + r.line.amount);
     final oursTotal = rows.fold<double>(0, (s, r) => s + r.ours);
@@ -3419,7 +3396,12 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                                 Text(r.note,
                                     style: GoogleFonts.spaceGrotesk(
                                         fontSize: 9,
-                                        color: const Color(0xFFFFB547))),
+                                        color: const Color(0xFFFFB547)))
+                              else if (r.line.matchKey == 'WORKSHOP')
+                                Text('ours is accrued · worst case, not owed',
+                                    style: GoogleFonts.spaceGrotesk(
+                                        fontSize: 9,
+                                        color: const Color(0xFF94A3B8))),
                             ],
                           ),
                         ),
@@ -3451,7 +3433,10 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                               fontWeight: FontWeight.w700,
                               color: (r.ours - r.line.amount).abs() < 0.01
                                   ? const Color(0xFF22C55E)
-                                  : const Color(0xFFFF6B6B),
+                                  : r.line.matchKey == 'WORKSHOP'
+                                      // Accrued above invoiced is normal.
+                                      ? const Color(0xFF94A3B8)
+                                      : const Color(0xFFFF6B6B),
                             ),
                           ),
                         ),
@@ -3488,10 +3473,12 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                       child: Text(
                           '${oursTotal - invTotal > 0 ? '+' : '-'}${_inr.format((oursTotal - invTotal).abs())}',
                           textAlign: TextAlign.right,
+                          // Neutral: this sum includes any workshop accrual,
+                          // which is a worst case and never money owed.
                           style: GoogleFonts.spaceGrotesk(
                               fontSize: 11,
                               fontWeight: FontWeight.w800,
-                              color: const Color(0xFFFF6B6B)))),
+                              color: const Color(0xFFDFE2F0)))),
                 ]),
                 const SizedBox(height: 10),
                 Text(
@@ -3521,43 +3508,175 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
 
     if (go != true || !mounted) return;
 
-    final client = Supabase.instance.client;
-    try {
-      final payload = [
-        for (final r in rows)
-          if (r.saveKey != null)
-            {
-              'month': m.monthKey,
-              'line_key': r.saveKey,
-              'invoiced': r.line.amount,
-              'note':
-                  'From ${parsed.invoiceNumber ?? 'invoice'}: ${r.line.description}',
-            }
-      ];
-      await client
-          .from('invoice_lines')
-          .upsert(payload, onConflict: 'month,line_key');
-      if (!mounted) return;
-      setState(() {
-        for (final r in rows) {
-          if (r.saveKey == null) continue;
-          _invoiced[_lineKey(m.monthKey, r.saveKey!)] = _InvoicedLine(
-            invoiced: r.line.amount,
-            note:
-                'From ${parsed.invoiceNumber ?? 'invoice'}: ${r.line.description}',
-          );
-        }
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Filled in $savable lines from the invoice')));
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not save: $e')));
+    // Two invoice lines landing on one of ours are added together: sent as
+    // two rows for one key, the save was refused outright.
+    final fill = InvoiceFill.from(rows,
+        invoiceNumber: parsed.invoiceNumber,
+        shown: {for (final r in rows) if (r.saveKey != null) r.saveKey!});
+    final lines = {
+      for (final e in fill.amounts.entries)
+        e.key: _InvoicedLine(invoiced: e.value, note: fill.notes[e.key] ?? ''),
+    };
+    final ok = await _saveLines(m.monthKey, lines);
+    if (ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Filled in ${lines.length} lines from the invoice')));
     }
   }
 
-  Widget _invoiceRow(String label, String value, {Color? accent}) {
+  /// Saves NATRAX figures for [month]'s lines in one write. True when saved.
+  Future<bool> _saveLines(String month, Map<String, _InvoicedLine> lines) async {
+    if (lines.isEmpty) return true;
+    try {
+      await Supabase.instance.client.from('invoice_lines').upsert([
+        for (final e in lines.entries)
+          {
+            'month': month,
+            'line_key': e.key,
+            'invoiced': e.value.invoiced,
+            'note': e.value.note,
+          }
+      ], onConflict: 'month,line_key');
+      if (!mounted) return true;
+      _changed(() {
+        lines.forEach((k, v) => _invoiced[_lineKey(month, k)] = v);
+      });
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Could not save the NATRAX figures. Nothing was '
+                'changed. ($e)')));
+      }
+      return false;
+    }
+  }
+
+  /// Our side of [m], the way the invoice groups it: track lines per
+  /// programme, services by name, and the workshop.
+  List<InvoiceMatch> _matchMonth(_MonthGroup m, List<ParsedInvoiceLine> lines) =>
+      matchInvoiceLines(
+        lines,
+        tracks: [
+          for (final e in m.trackLinesByProgramme.entries)
+            for (final l in e.value) OurTrackLine(e.key, l.lineKey, l.cost),
+        ],
+        services: [for (final s in m.serviceLines) OurServiceLine(s.name, s.cost)],
+        workshopAccrued: m.workshopMusterCost,
+        workshopPinned: m.workshopRental,
+      );
+
+  /// Reads a stored invoice into the NATRAX column, for checking.
+  ///
+  /// Nothing is saved: the figures wait in amber, with a banner, until Save
+  /// is pressed. A track used by more than one programme is left for the
+  /// user, because the invoice does not say how to split it.
+  Future<void> _fillFromInvoice(
+      _MonthGroup m, List<StoredInvoice> stored) async {
+    var pick = stored.length == 1 ? stored.first : null;
+    pick ??= await showDialog<StoredInvoice>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: const Color(0xFF0D1520),
+        title: Text('Fill ${m.label} from which invoice?',
+            style: GoogleFonts.spaceGrotesk(
+                color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15)),
+        children: [
+          for (final s in stored)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, s),
+              child: Text('${s.number}  ·  ${s.source}',
+                  style: GoogleFonts.spaceGrotesk(
+                      color: const Color(0xFFDFE2F0), fontSize: 12)),
+            ),
+        ],
+      ),
+    );
+    if (pick == null || !mounted) return;
+
+    setState(() => _fillBusy = true);
+    ParsedInvoice? parsed;
+    try {
+      parsed = await _reads.readStored(pick);
+    } catch (_) {
+      parsed = null;
+    }
+    if (!mounted) return;
+    setState(() => _fillBusy = false);
+    if (parsed == null || parsed.lines.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(parsed?.isUnreadable == true
+              ? '${pick.number} is a scan with no text, so nothing can be read from it.'
+              : 'No charged lines could be read from ${pick.number}.')));
+      return;
+    }
+
+    final fill = InvoiceFill.from(
+      _matchMonth(m, parsed.lines),
+      invoiceNumber: pick.number,
+      shown: {for (final l in m.chargeLines) l.key},
+    );
+    if (fill.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('None of ${pick.number}\'s lines could be matched to '
+              'one of ours. Enter them by hand.')));
+      return;
+    }
+    setState(() => _drafts[m.monthKey] = _Draft(
+          invoiceNumber: pick!.number,
+          lines: {
+            for (final e in fill.amounts.entries)
+              e.key: _InvoicedLine(
+                  invoiced: e.value, note: fill.notes[e.key] ?? ''),
+          },
+          skipped: [
+            for (final s in fill.skipped)
+              '${s.line.description} — ${s.note}',
+          ],
+        ));
+    // Bring the banner (and its Save) into view, once; no motion when the
+    // system asks for none.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _fillBannerKey.currentContext;
+      if (ctx == null || !mounted) return;
+      final still = MediaQuery.of(context).disableAnimations;
+      Scrollable.ensureVisible(ctx,
+          alignment: 0.05,
+          duration: still ? Duration.zero : const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic);
+    });
+  }
+
+  /// Saves the figures waiting from an invoice, as checked by the user.
+  Future<void> _saveDraft(_MonthGroup m) async {
+    final draft = _drafts[m.monthKey];
+    if (draft == null) return;
+    setState(() => _savingDraft = true);
+    final ok = await _saveLines(m.monthKey, draft.lines);
+    if (!mounted) return;
+    setState(() {
+      _savingDraft = false;
+      if (ok) _drafts.remove(m.monthKey);
+    });
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Saved ${draft.lines.length} NATRAX figures from '
+              '${draft.invoiceNumber}.')));
+    }
+  }
+
+  /// One line settled by hand: it no longer waits in the draft.
+  void _dropDraftLine(String month, String lineKey) {
+    final d = _drafts[month];
+    if (d == null) return;
+    d.lines.remove(lineKey);
+    if (d.lines.isEmpty) _drafts.remove(month);
+  }
+
+  /// [muted] for a figure that is ours standing where NATRAX's would be, or
+  /// a gap that is not money owed: shown, but quieter than the real totals.
+  Widget _invoiceRow(String label, String value,
+      {Color? accent, bool muted = false}) {
     final rowAccent = accent ?? primaryColor;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -3570,30 +3689,32 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
         ),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            if (accent != null) ...[
-              Container(
-                width: 6, height: 6,
-                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 6),
-            ],
-            Text(
+          if (accent != null) ...[
+            Container(
+              width: 6, height: 6,
+              decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: Text(
               label,
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 11,
-                color: const Color(0xFFDFE2F0).withOpacity(0.85),
+                height: 1.35,
+                fontStyle: muted ? FontStyle.italic : FontStyle.normal,
+                color: const Color(0xFFDFE2F0).withOpacity(muted ? 0.65 : 0.85),
                 fontWeight: FontWeight.w600,
               ),
             ),
-          ]),
+          ),
+          const SizedBox(width: 10),
           Text(
             value,
             style: GoogleFonts.spaceGrotesk(
               fontSize: 12,
-              color: Colors.white,
+              color: muted ? const Color(0xFF94A3B8) : Colors.white,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -3679,9 +3800,12 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
               Row(mainAxisSize: MainAxisSize.min, children: [
                 _legendDot(workshopColor),
                 const SizedBox(width: 6),
-                Text(
-                  'Workshop  ${(wsMusterPct * 100).toStringAsFixed(0)}%',
-                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF94A3B8)),
+                // Wraps in a narrow card rather than running off it.
+                Flexible(
+                  child: Text(
+                    'Workshop (accrued, worst case)  ${(wsMusterPct * 100).toStringAsFixed(0)}%',
+                    style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF94A3B8)),
+                  ),
                 ),
               ]),
             if (rentalPct > 0)
@@ -3757,12 +3881,13 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
             ],
           ),
           const SizedBox(height: 16),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 280),
-            child: ListView.separated(
+          // Full length: the column it sits in scrolls, so a busy month is
+          // read in one pass instead of inside a 280 px box of its own.
+          ListView.separated(
               shrinkWrap: true,
+              primary: false,
               itemCount: sessions.length,
-              physics: const BouncingScrollPhysics(),
+              physics: const NeverScrollableScrollPhysics(),
               separatorBuilder: (_, __) => const SizedBox(height: 10),
               itemBuilder: (_, i) {
                 final s = sessions[i];
@@ -3870,72 +3995,8 @@ class _MonthlyInvoicesScreenState extends State<MonthlyInvoicesScreen> {
                 );
               },
             ),
-          ),
         ],
       ),
     );
   }
 }
-
-class DoughnutChartPainter extends CustomPainter {
-  final List<double> values;
-  final List<Color> colors;
-  final double strokeWidth;
-
-  DoughnutChartPainter({
-    required this.values,
-    required this.colors,
-    this.strokeWidth = 10,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = (size.width - strokeWidth) / 2;
-
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-
-    double startAngle = -3.141592653589793 / 2; // start from top
-    final total = values.fold(0.0, (sum, val) => sum + val);
-
-    if (total == 0) {
-      paint.color = Colors.white.withOpacity(0.05);
-      canvas.drawCircle(center, radius, paint);
-      return;
-    }
-
-    final bgPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..color = Colors.white.withOpacity(0.03);
-    canvas.drawCircle(center, radius, bgPaint);
-
-    for (int i = 0; i < values.length; i++) {
-      if (values[i] <= 0) continue;
-      final sweepAngle = (values[i] / total) * 3.141592653589793 * 2;
-      final gap = sweepAngle > 0.15 ? 0.04 : 0.0;
-      paint.color = colors[i % colors.length];
-      
-      canvas.drawArc(
-        Rect.fromCircle(center: center, radius: radius),
-        startAngle + gap,
-        sweepAngle - (gap * 2),
-        false,
-        paint,
-      );
-      
-      startAngle += sweepAngle;
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant DoughnutChartPainter oldDelegate) {
-    return oldDelegate.values != values ||
-        oldDelegate.colors != colors ||
-        oldDelegate.strokeWidth != strokeWidth;
-  }
-}
-

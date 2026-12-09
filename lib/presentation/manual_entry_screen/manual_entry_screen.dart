@@ -1,6 +1,5 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'dart:ui';
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -20,6 +19,7 @@ import '../../services/supabase_service.dart';
 import '../../services/track_venue_catalog.dart';
 import '../../services/venue_manager.dart';
 import '../../theme/app_theme.dart';
+import 'manual_entry_display.dart';
 
 // ─── NATRAX Other Service model ───────────────────────────────────────────────
 
@@ -96,8 +96,29 @@ class _CustomCharge {
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
+/// Stands in for the database in a widget test: the sessions the screen reads,
+/// and a record of what Save would have inserted. Never set by the app, which
+/// constructs the screen with no hooks and reads and writes Supabase as before.
+@visibleForTesting
+class ManualEntryTestHooks {
+  ManualEntryTestHooks({List<Map<String, dynamic>>? sessions, this.engineerId = 'test-engineer'})
+      : sessions = sessions ?? [];
+
+  /// Every session "in the database". Saved rows are added here too, so the
+  /// next same-day lookup sees them exactly as it would see a real insert.
+  final List<Map<String, dynamic>> sessions;
+  final String engineerId;
+
+  /// One list of rows per Save, in the order saved.
+  final List<List<Map<String, dynamic>>> inserted = [];
+}
+
 class ManualEntryScreen extends StatefulWidget {
-  const ManualEntryScreen({super.key});
+  const ManualEntryScreen({super.key, this.testHooks});
+
+  /// Tests only. See [ManualEntryTestHooks].
+  final ManualEntryTestHooks? testHooks;
+
   @override
   State<ManualEntryScreen> createState() => _ManualEntryScreenState();
 }
@@ -132,8 +153,13 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   String _trackCode = 'T3W';
   String _trackName = 'T3 Wet Braking Track';
   DateTime _date    = DateTime.now();
+  // Start and end open equal, so the slot on screen (none) matches the empty
+  // Hours / Minutes boxes. They used to open an hour apart with the boxes
+  // still empty, so the summary showed a 1-hour slot beside "0h 0m". Opening
+  // at a real hour instead would make one press of Save log an hour nobody
+  // ran; at zero, Save asks for a duration first.
   TimeOfDay _start  = TimeOfDay.now();
-  TimeOfDay _end    = TimeOfDay(hour: (TimeOfDay.now().hour + 1) % 24, minute: TimeOfDay.now().minute);
+  TimeOfDay _end    = TimeOfDay.now();
   String _status    = 'completed';
   bool _savingTrack = false;
 
@@ -210,15 +236,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   Future<void> _pickRunTime(int i, bool isStart) async {
     final r = _moreRuns[i];
-    final p = await showTimePicker(
-      context: context,
-      initialTime: isStart ? r.start : r.end,
-      builder: (ctx, child) => Theme(
-        data: Theme.of(ctx).copyWith(colorScheme: const ColorScheme.dark(
-            primary: Color(0xFFFF9500), surface: Color(0xFF0A1025))),
-        child: child!,
-      ),
-    );
+    final p = await _askTime(isStart ? r.start : r.end);
     if (p == null) return;
     setState(() => _moreRuns[i] =
         isStart ? (start: p, end: r.end) : (start: r.start, end: p));
@@ -257,6 +275,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   /// own; this is the part of the day's minimum they have already covered
   /// between them, so it is counted in hours, not minutes.
   double _siblingCeilHours = 0.0;
+
+  /// Display only: the sibling surface's minutes that day, so the line
+  /// beside the duration can say what is on it. Never used in the price.
+  int _siblingMinutes = 0;
 
   /// True while fetching the same-day total from Supabase.
   bool _loadingDayTotal = false;
@@ -363,13 +385,20 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     _NatraxService('S16',  'Bisleri Water 20L',                 'Per Unit',   67.80, ServiceInputType.perQty),
   ];
 
-  final _inr = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
   @override
   void initState() {
     super.initState();
     _svcProject = ProjectManager.instance.activeProject;
     _trackProject = ProjectManager.instance.activeProject;
+    // The booking summary reads these three boxes. Nothing used to listen to
+    // them, and _recalcCost runs from onChanged without a setState, so the
+    // summary kept the figures of the last rebuild while the boxes moved on.
+    // Rebuilding on every change makes the summary match the fields always,
+    // whoever changed them - a keystroke, a time pick, or the same-day lookup.
+    _hrsCtrl.addListener(_onFieldChanged);
+    _minsCtrl.addListener(_onFieldChanged);
+    _costCtrl.addListener(_onFieldChanged);
     _initOffline();
     _loadRecentEntries();
     // Seed the day total for today + default track so the cost field is
@@ -390,6 +419,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     super.dispose();
   }
 
+  void _onFieldChanged() {
+    if (mounted) setState(() {});
+  }
+
   Future<void> _initOffline() async {
     await OfflineQueueService.instance.initialize();
     _isOnline     = OfflineQueueService.instance.isOnline;
@@ -408,6 +441,20 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   Future<void> _loadRecentEntries() async {
     setState(() => _loadingEntries = true);
+    final hooks = widget.testHooks;
+    if (hooks != null) {
+      final rows = hooks.sessions
+          .where((r) =>
+              (r['notes'] as String? ?? '').toLowerCase().startsWith('manual entry') ||
+              r['track_code'] == 'MISC')
+          .toList()
+        ..sort((a, b) => (b['started_at'] as String).compareTo(a['started_at'] as String));
+      setState(() {
+        _recentEntries = rows.take(10).toList();
+        _loadingEntries = false;
+      });
+      return;
+    }
     try {
       // Other Services containers belong here too.
       //
@@ -459,15 +506,21 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     // own cascade, so deleting the container is the whole job.
     final isServices = code == 'MISC';
 
-    // What the day looks like once this one is gone.
-    final track = isServices
-        ? const <String, dynamic>{'rate': 0.0}
-        : _tracks.firstWhere((t) => t['code'] == code,
-            orElse: () => _tracks.first);
-    final rate = track['rate'] as double;
-    final remainingMins = isServices ? 0 : _sameDayMinutes - mins;
-    final remainingDue = _ceilHours(remainingMins) * rate;
-    final remainingBilled = _sameDayCost - cost;
+    // What the day looks like once this one is gone: that track, that
+    // programme, that venue, priced by the same rules as a new entry.
+    final venue = TrackVenueCatalog.resolve(entry['venue'] as String?);
+    final venueTracks = venue.key == 'coastt' ? _coasttTracks : _natraxTracks;
+    final track = venueTracks.cast<Map<String, dynamic>?>().firstWhere(
+        (t) => t!['code'] == code,
+        orElse: () => null);
+    final remainder = (isServices || track == null)
+        ? null
+        : deleteRemainderText(
+            dayEntries: _todayEntries,
+            removed: entry,
+            track: track,
+            venueDb: venue.dbValue,
+          );
 
     final ok = await showDialog<bool>(
       context: context,
@@ -490,8 +543,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                   // a confident Rs 0 for an entry that is worth something.
                   ? 'Other Services  ·  '
                       '${started == null ? '' : DateFormat('d MMM yyyy').format(started)}'
-                  : '$code  ·  $slot  ·  ${mins ~/ 60}h ${mins % 60}m  ·  '
-                      '${_inr.format(cost)}',
+                  : '$code  ·  $slot  ·  ${fmtMins(mins)}  ·  '
+                      '${inrMoney(cost)}',
               style: GoogleFonts.spaceGrotesk(
                   color: Colors.white70, fontSize: 12)),
           const SizedBox(height: 12),
@@ -502,20 +555,12 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                 'entry is recosted.',
                 style: GoogleFonts.spaceGrotesk(
                     color: const Color(0xFF6B7490), fontSize: 11, height: 1.4))
-          else if (remainingMins > 0)
-            Text(
-                '${_todayEntries.length - 1} session'
-                '${_todayEntries.length - 1 == 1 ? '' : 's'} left on $code that '
-                'day: ${remainingMins ~/ 60}h ${remainingMins % 60}m, which '
-                'bills ${_ceilHours(remainingMins).toStringAsFixed(0)} hr at '
-                '${_inr.format(remainingDue)}.'
-                '${(remainingBilled - remainingDue).abs() < 1 ? '' : ' They '
-                    'currently carry ${_inr.format(remainingBilled)} between '
-                    'them, so re-enter them to settle the difference.'}',
+          else if (remainder != null)
+            Text(remainder,
                 style: GoogleFonts.spaceGrotesk(
                     color: const Color(0xFFFFB547), fontSize: 11, height: 1.4))
           else
-            Text('Nothing else is logged on $code that day.',
+            Text('Nothing else is logged on $code that day for this programme.',
                 style: GoogleFonts.spaceGrotesk(
                     color: const Color(0xFF6B7490), fontSize: 11)),
           const SizedBox(height: 8),
@@ -560,6 +605,18 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   Future<void> _loadTodayEntries() async {
     setState(() => _loadingTodayEntries = true);
+    final hooks = widget.testHooks;
+    if (hooks != null) {
+      final rows = _hookRowsOnDate(hooks)
+          .where((r) => r['track_code'] != 'MISC')
+          .toList()
+        ..sort((a, b) => (a['started_at'] as String).compareTo(b['started_at'] as String));
+      setState(() {
+        _todayEntries = rows;
+        _loadingTodayEntries = false;
+      });
+      return;
+    }
     try {
       final dayStart = DateTime(_date.year, _date.month, _date.day);
       final dayEnd   = dayStart.add(const Duration(days: 1));
@@ -585,52 +642,52 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   /// recomputes the cost for the current entry. Called whenever _date or
   /// _trackCode changes so the minimum-hours rule is applied per day, not
   /// per individual entry.
+  /// Test hook rows started on [_date], as the date-range queries select.
+  List<Map<String, dynamic>> _hookRowsOnDate(ManualEntryTestHooks hooks) {
+    final dayStart = DateTime(_date.year, _date.month, _date.day);
+    final dayEnd = dayStart.add(const Duration(days: 1));
+    return hooks.sessions.where((r) {
+      final t = DateTime.tryParse(r['started_at'] as String? ?? '');
+      return t != null && !t.isBefore(dayStart) && t.isBefore(dayEnd);
+    }).toList();
+  }
+
   Future<void> _fetchSameDayMinutes() async {
     setState(() => _loadingDayTotal = true);
     try {
       final dayStart = DateTime(_date.year, _date.month, _date.day);
       final dayEnd   = dayStart.add(const Duration(days: 1));
-      final rows = await SupabaseService.instance.client
-          .from('engineer_sessions')
-          .select('track_code, duration_minutes, total_cost, project_name, venue')
-          .inFilter('track_code', _minGroupCodes)
-          .gte('started_at', dayStart.toIso8601String())
-          .lt('started_at', dayEnd.toIso8601String());
-      final list = List<Map<String, dynamic>>.from(rows as List);
-      int totalMins  = 0;
-      double totalCost = 0.0;
-      // Minutes on the OTHER surface of the same track, kept per code so each
-      // rounds up on its own before the day's shared minimum is tested.
-      final siblingMins = <String, int>{};
-      for (final r in list) {
-        // The minimum is charged once per programme per track per day, not
-        // once per track. Each PoC is invoiced separately, so letting one
-        // programme's session satisfy another's minimum would make one
-        // invoice quietly subsidise the other and neither would reconcile.
-        if (!ProjectManager.sessionBelongsTo(
-            r['project_name'] as String?, _trackProject)) {
-          continue;
-        }
-        // track_code is unique per venue, not globally, so an unscoped match
-        // would let a CoASTT layout sharing a code count towards a NATRAX day.
-        final venue = (r['venue'] as String? ?? '').trim();
-        if (venue.isNotEmpty && venue != _venue.dbValue) continue;
-        final code = (r['track_code'] as String? ?? '').trim();
-        final mins = (r['duration_minutes'] as int? ?? 0);
-        if (code == _trackCode) {
-          totalMins += mins;
-          totalCost += (r['total_cost'] as num? ?? 0).toDouble();
-        } else {
-          siblingMins[code] = (siblingMins[code] ?? 0) + mins;
-        }
-      }
-      final siblingHours =
-          siblingMins.values.fold<double>(0.0, (s, m) => s + _ceilHours(m));
+      final hooks = widget.testHooks;
+      final list = hooks != null
+          ? _hookRowsOnDate(hooks)
+              .where((r) => _minGroupCodes.contains(r['track_code']))
+              .toList()
+          : List<Map<String, dynamic>>.from(await SupabaseService.instance.client
+              .from('engineer_sessions')
+              .select('track_code, duration_minutes, total_cost, project_name, venue')
+              .inFilter('track_code', _minGroupCodes)
+              .gte('started_at', dayStart.toIso8601String())
+              .lt('started_at', dayEnd.toIso8601String()) as List);
+      // The minimum is charged once per programme per track per day, not
+      // once per track. Each PoC is invoiced separately, so letting one
+      // programme's session satisfy another's minimum would make one invoice
+      // quietly subsidise the other and neither would reconcile. track_code
+      // is unique per venue, not globally, so an unscoped match would let a
+      // CoASTT layout sharing a code count towards a NATRAX day. Minutes on
+      // the OTHER surface of the same track are kept per code so each rounds
+      // up on its own before the day's shared minimum is tested.
+      //
+      // That loop lived here; it is sameDayTotals now, unchanged, so the
+      // delete dialog can price what is left by the very same rules
+      // (test/manual_entry_display_test.dart).
+      final totals = sameDayTotals(list,
+          trackCode: _trackCode, project: _trackProject, venueDb: _venue.dbValue);
       if (mounted) {
         setState(() {
-          _sameDayMinutes   = totalMins;
-          _sameDayCost      = totalCost;
-          _siblingCeilHours = siblingHours;
+          _sameDayMinutes   = totals.minutes;
+          _sameDayCost      = totals.cost;
+          _siblingCeilHours = totals.siblingCeilHours;
+          _siblingMinutes   = totals.siblingMinutesTotal;
           _loadingDayTotal  = false;
         });
         _recalcCost();
@@ -679,7 +736,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             blockHours: blockHrs,
           ) -
           _sameDayCost;
-      _costCtrl.text = (cost < 0 ? 0 : cost).toStringAsFixed(0);
+      // Grouped the Indian way (1,80,000). Save and the summary both strip
+      // the commas before parsing, so the value read back is unchanged.
+      _costCtrl.text = groupedRupees(cost < 0 ? 0 : cost);
       return;
     }
 
@@ -711,14 +770,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       minHours: minHrs,
       siblingCeilHours: _siblingCeilHours,
     );
-    _costCtrl.text = cost.toStringAsFixed(0);
+    _costCtrl.text = groupedRupees(cost);
   }
-
-  /// Minutes to whole billable hours, always rounding up.
-  ///
-  /// Zero stays zero: a day with nothing logged has nothing to bill. One
-  /// minute is an hour, which is the floor NATRAX charges.
-  double _ceilHours(int minutes) => TrackCostRules.ceilHours(minutes);
 
   void _recalcFromTime() {
     final s = _start.hour * 60 + _start.minute;
@@ -727,9 +780,35 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     if (diff > 0) {
       _hrsCtrl.text  = (diff ~/ 60).toString();
       _minsCtrl.text = (diff % 60).toString();
+    } else {
+      // Start == end is no time at all. Leaving the boxes as they were kept
+      // an old duration under a slot that no longer has one.
+      _hrsCtrl.clear();
+      _minsCtrl.clear();
     }
     _recalcCost();
   }
+
+  /// Hours or Minutes typed: run 1's end follows, so the slot on screen is
+  /// the one that saves (`ended_at` is start + the typed duration).
+  void _onDurationTyped() {
+    final endMin = (_start.hour * 60 + _start.minute + _run1Mins) % TrackCostRules.minutesInDay;
+    setState(() => _end = TimeOfDay(hour: endMin ~/ 60, minute: endMin % 60));
+    _recalcCost();
+  }
+
+  /// Time pickers open on the keyboard entry, not the clock face: the times
+  /// come off a gate log, and typing 09:41 is quicker than dragging to it.
+  Future<TimeOfDay?> _askTime(TimeOfDay initial) => showTimePicker(
+        context: context,
+        initialTime: initial,
+        initialEntryMode: TimePickerEntryMode.input,
+        builder: (ctx, child) => Theme(
+          data: Theme.of(ctx).copyWith(colorScheme: const ColorScheme.dark(
+              primary: Color(0xFF00F3FF), surface: Color(0xFF0A1025))),
+          child: child!,
+        ),
+      );
 
   Future<void> _pickDate() async {
     final p = await showDatePicker(
@@ -761,15 +840,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   }
 
   Future<void> _pickTime(bool isStart) async {
-    final p = await showTimePicker(
-      context: context, initialTime: isStart ? _start : _end,
-      builder: (ctx, child) => Theme(
-        data: Theme.of(ctx).copyWith(colorScheme: const ColorScheme.dark(
-            primary: Color(0xFFFF9500), surface: Color(0xFF0A1025))),
-        child: child!,
-      ),
-    );
-    if (p != null) setState(() { if (isStart) _start = p; else _end = p; _recalcFromTime(); });
+    final p = await _askTime(isStart ? _start : _end);
+    if (p == null) return;
+    setState(() {
+      if (isStart) {
+        _start = p;
+      } else {
+        _end = p;
+      }
+    });
+    _recalcFromTime();
   }
 
   Future<void> _saveTrackEntry() async {
@@ -777,7 +857,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     final runMins = _allRunMins;
     for (var i = 0; i < runMins.length; i++) {
       if (runMins[i] <= 0) {
-        _snack(runMins.length == 1 ? 'Duration must be > 0' : 'Run ${i + 1} has no duration',
+        _snack(runMins.length == 1 ? 'Enter the start and end times first' : 'Run ${i + 1} has no duration',
             error: true);
         return;
       }
@@ -810,9 +890,12 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                 : (i == 0 ? entered : 0)),
     ];
     setState(() => _savingTrack = true);
+    final hooks = widget.testHooks;
     try {
-      final user = EngineerAuthService.instance.currentUser;
-      if (user == null) throw Exception('Not signed in');
+      final engineerId = hooks != null
+          ? hooks.engineerId
+          : EngineerAuthService.instance.currentUser?.id;
+      if (engineerId == null) throw Exception('Not signed in');
       final track     = _tracks.firstWhere((t) => t['code'] == _trackCode);
       final starts = [_start, for (final r in _moreRuns) r.start];
       final cardRate = track['rate'] as double;
@@ -831,7 +914,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             final startedAt = DateTime(
                 _date.year, _date.month, _date.day, starts[i].hour, starts[i].minute);
             return <String, dynamic>{
-              'engineer_id':    user.id,
+              'engineer_id':    engineerId,
               'track_code':     _trackCode,
               'track_name':     _trackName,
               'venue':          _venue.dbValue,
@@ -859,7 +942,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       ];
       if (_isOnline) {
         // One insert for every run, so the day is never left half-entered.
-        await SupabaseService.instance.client.from('engineer_sessions').insert(payloads);
+        if (hooks != null) {
+          hooks.inserted.add(payloads);
+          hooks.sessions.addAll([
+            for (final p in payloads) {...p, 'id': 'test-${hooks.sessions.length}-${p['started_at']}'},
+          ]);
+        } else {
+          await SupabaseService.instance.client.from('engineer_sessions').insert(payloads);
+        }
         _snack(payloads.length == 1
             ? 'Track session saved to $_trackProject ✓'
             : '${payloads.length} runs on $_trackCode saved to $_trackProject ✓');
@@ -886,7 +976,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     }
   }
 
+  /// After a save: keep the date, programme, venue and track, clear the rest.
+  ///
+  /// It used to go back to today and T3W, so logging several tracks for a
+  /// past day meant picking the date and the track again for every one.
+  /// The times start where the saved entry ended, with no duration yet, so
+  /// the next entry cannot be saved by accident with the last one's time.
   void _resetTrackForm() {
+    final lastEnd = _moreRuns.isEmpty ? _end : _moreRuns.last.end;
     _notesCtrl.clear(); _hrsCtrl.clear(); _minsCtrl.clear(); _costCtrl.clear();
     setState(() {
       // The next entry starts on the rate card again. Carrying the flag over
@@ -894,10 +991,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       // leave in it.
       _costEdited = false;
       _moreRuns.clear();
-      _trackCode = 'T3W'; _trackName = 'T3 Wet Braking Track';
-      _date = DateTime.now(); _status = 'completed';
-      _start = TimeOfDay.now();
-      _end   = TimeOfDay(hour: (TimeOfDay.now().hour + 1) % 24, minute: TimeOfDay.now().minute);
+      // A Warning is about one session; the next starts as Completed.
+      _status = 'completed';
+      _start = lastEnd;
+      _end   = lastEnd;
     });
     // Re-fetch the day total so the next entry already accounts for what was
     // just saved — the cost calculation must reflect the updated DB state.
@@ -982,7 +1079,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             for (final c in _readyCustomCharges)
               (
                 name: c.name,
-                qtyDesc: '${_qtyText(c.qty)} × ₹${_qtyText(c.rate)}',
+                qtyDesc: '${_qtyText(c.qty)} × ${inrMoney(c.rate)}',
                 total: c.total,
                 custom: true,
               ),
@@ -1178,13 +1275,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
         rethrow;
       }
       final savedCount = _selectedLineCount;
-      _snack('$savedCount ${savedCount == 1 ? 'line' : 'lines'} saved ✓ · ${_inr.format(_svcGrandTotal)}');
+      _snack('$savedCount ${savedCount == 1 ? 'line' : 'lines'} saved ✓ · ${inrMoney(_svcGrandTotal)}');
       SessionLogService.instance.changed();
       _loadRecentEntries();
       _backUpAfterEntry();
       setState(() {
         _svcQty.clear(); _svcInDate.clear(); _svcOutDate.clear();
         _svcKwh.clear(); _svcTons.clear(); _svcBags.clear();
+        for (final c in _qtyControllers.values)  c.clear();
         for (final c in _kwhControllers.values)  c.clear();
         for (final c in _tonsControllers.values) c.clear();
         for (final c in _bagsControllers.values) c.clear();
@@ -1232,56 +1330,11 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       backgroundColor: Colors.transparent,
       body: Stack(
         children: [
-          // Background ambient glows for added color appeal
-          Positioned(
-            top: -120,
-            left: -80,
-            child: Container(
-              width: 480,
-              height: 380,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    const Color(0xFFFFB547).withOpacity(0.12), // Amber glow
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: -80,
-            right: -60,
-            child: Container(
-              width: 400,
-              height: 320,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    const Color(0xFF00F3FF).withOpacity(0.12), // Cyan glow
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 250,
-            right: -100,
-            child: Container(
-              width: 350,
-              height: 300,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    const Color(0xFFA855F7).withOpacity(0.10), // Purple glow
-                    Colors.transparent,
-                  ],
-                ),
-              ),
+          // Painted once, on its own layer, so typing in a box no longer
+          // repaints three gradient circles behind the whole form.
+          const Positioned.fill(
+            child: IgnorePointer(
+              child: RepaintBoundary(child: CustomPaint(painter: _GlowPainter())),
             ),
           ),
           SafeArea(
@@ -1350,68 +1403,55 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   // ── Tab switcher ───────────────────────────────────────────────────────────
 
+  /// Pill tabs in the look of the Projects page's RUNNING / COMPLETED rail
+  /// tabs: a dot, small capitals, a faint fill when selected. They replace a
+  /// full-width bar of bright cyan and amber gradients.
   Widget _buildTabSwitcher() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: Container(
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0A1025).withAlpha(200),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFF849495).withAlpha(80)),
-        ),
-        child: Row(children: [
-          _tabBtn(0, Icons.timer_outlined, 'Track Session'),
-          _tabBtn(1, Icons.miscellaneous_services_rounded, 'Other Services'),
-        ]),
-      ),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: Row(children: [
+        _tabBtn(0, 'TRACK SESSION'),
+        const SizedBox(width: 10),
+        _tabBtn(1, 'OTHER SERVICES'),
+      ]),
     );
   }
 
-  Widget _tabBtn(int idx, IconData icon, String label) {
-    final active = _activeTab == idx;
-
-    // Choose distinct premium gradients for active tabs
-    final activeGradient = idx == 0
-        ? const LinearGradient(
-            colors: [Color(0xFF00F3FF), Color(0xFF08B5FF)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          )
-        : const LinearGradient(
-            colors: [Color(0xFFFFB547), Color(0xFFFF9500)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          );
-
-    return Expanded(
+  Widget _tabBtn(int idx, String label) {
+    final selected = _activeTab == idx;
+    const color = _kTeal;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: () => setState(() => _activeTab = idx),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeInOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 11),
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
-            gradient: active ? activeGradient : null,
-            color: active ? null : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            boxShadow: active
-                ? [
-                    BoxShadow(
-                      color: (idx == 0 ? const Color(0xFF00F3FF) : const Color(0xFFFF9500)).withOpacity(0.2),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    )
-                  ]
+            color: selected ? color.withAlpha(31) : Colors.white.withAlpha(8),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: selected ? color.withAlpha(140) : Colors.white.withAlpha(20),
+            ),
+            boxShadow: selected
+                ? [BoxShadow(color: color.withAlpha(46), blurRadius: 14)]
                 : null,
           ),
-          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 15,
-                color: active ? Colors.black : const Color(0xFF6B7490)),
-            const SizedBox(width: 6),
-            Text(label, style: GoogleFonts.spaceGrotesk(
-                fontSize: 12, fontWeight: FontWeight.w700,
-                color: active ? Colors.black : const Color(0xFF6B7490))),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 6, height: 6,
+              decoration: BoxDecoration(
+                color: selected ? color : const Color(0xFF5A6480),
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(label,
+                style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.8,
+                    color: selected ? color : const Color(0xFF8892B0))),
           ]),
         ),
       ),
@@ -1459,58 +1499,58 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     _recalcCost();
   }
 
+  /// Left: one entry card, then the track grid. Right: the booking summary
+  /// with Save, then the day's entries — sized so Save sits above the fold at
+  /// 900 px and the day's entries start on the same screen.
   Widget _buildTrackTab(bool isWide) {
     if (isWide) {
-      return Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              flex: 5,
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.only(bottom: 40),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildBookedToCard(),
-                      const SizedBox(height: 12),
-                      _buildTrackSelectionCard(),
-                      const SizedBox(height: 12),
-                      _buildDateTimeCard(),
-                      const SizedBox(height: 12),
-                      _buildDurationCostCard(),
-                      const SizedBox(height: 12),
-                      _buildStatusNotesCard(),
-                      if (!_loadingEntries && _recentEntries.isNotEmpty) ...[
-                        const SizedBox(height: 20),
-                        _buildRecentEntriesCard(),
+      return LayoutBuilder(builder: (context, c) {
+        final side = c.maxWidth >= 1200 ? 380.0 : 340.0;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.only(bottom: 40),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildEntryCard(),
+                        const SizedBox(height: 12),
+                        _buildTrackSelectionCard(),
+                        if (!_loadingEntries && _recentEntries.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          _buildRecentEntriesCard(),
+                        ],
                       ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              SizedBox(
+                width: side,
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.only(bottom: 40),
+                  child: Column(
+                    children: [
+                      _buildTrackCheckoutCard(),
+                      const SizedBox(height: 12),
+                      _buildTodayEntriesCard(),
                     ],
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 16),
-            SizedBox(
-              width: 380,
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                child: Column(
-                  children: [
-                    _buildTrackCheckoutCard(),
-                    const SizedBox(height: 12),
-                    _buildTodayEntriesCard(),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
+            ],
+          ),
+        );
+      });
     } else {
       return Center(
         child: Container(
@@ -1523,15 +1563,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildBookedToCard(),
+                  _buildEntryCard(),
                   const SizedBox(height: 12),
                   _buildTrackSelectionCard(),
-                  const SizedBox(height: 12),
-                  _buildDateTimeCard(),
-                  const SizedBox(height: 12),
-                  _buildDurationCostCard(),
-                  const SizedBox(height: 12),
-                  _buildStatusNotesCard(),
                   const SizedBox(height: 16),
                   _buildTrackSaveButton(),
                   const SizedBox(height: 20),
@@ -1551,36 +1585,34 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   Widget _buildServicesTab(bool isWide) {
     if (isWide) {
-      return Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              flex: 5,
-              child: Column(
-                children: [
-                  _buildServicesHeaderCard(false),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 40),
-                      physics: const BouncingScrollPhysics(),
-                      itemCount: _serviceListCount,
-                      itemBuilder: (_, i) => _buildServiceListItem(i),
-                    ),
-                  ),
-                ],
+      return LayoutBuilder(builder: (context, c) {
+        final side = c.maxWidth >= 1200 ? 380.0 : 340.0;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  children: [
+                    _buildServicesHeaderCard(false),
+                    const SizedBox(height: 12),
+                    Expanded(child: _buildServicesTable()),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(width: 16),
-            SizedBox(
-              width: 380,
-              child: _buildServicesCheckoutCard(),
-            ),
-          ],
-        ),
-      );
+              const SizedBox(width: 16),
+              SizedBox(
+                width: side,
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  child: _buildServicesCheckoutCard(),
+                ),
+              ),
+            ],
+          ),
+        );
+      });
     } else {
       return Center(
         child: Container(
@@ -1589,11 +1621,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             _buildServicesHeaderCard(true),
             const SizedBox(height: 8),
             Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 120),
-                physics: const BouncingScrollPhysics(),
-                itemCount: _serviceListCount,
-                itemBuilder: (_, i) => _buildServiceListItem(i),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: _buildServicesTable(),
               ),
             ),
             _buildServicesSubmitButton(inCard: false),
@@ -1602,6 +1632,44 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       );
     }
   }
+
+  /// The rate card as a table, one compact row per service. These were
+  /// seventeen tall cards, so the list scrolled for several screens to reach
+  /// the last of them.
+  Widget _buildServicesTable() {
+    Text head(String t, {TextAlign align = TextAlign.start}) => Text(t,
+        textAlign: align,
+        style: GoogleFonts.spaceGrotesk(
+            fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 1.4, color: _kInkSecondary));
+    return _card(
+      padding: EdgeInsets.zero,
+      child: Column(children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 11, 14, 9),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: Colors.white.withAlpha(22))),
+          ),
+          child: Row(children: [
+            Expanded(flex: 4, child: head('SERVICE · RATE')),
+            const SizedBox(width: 10),
+            Expanded(flex: 6, child: head('HOW MUCH')),
+            const SizedBox(width: 10),
+            SizedBox(width: _amountWidth, child: head('AMOUNT', align: TextAlign.end)),
+          ]),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.only(bottom: 12),
+            physics: const BouncingScrollPhysics(),
+            itemCount: _serviceListCount,
+            itemBuilder: (_, i) => _buildServiceListItem(i),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  static const double _amountWidth = 96;
 
   Widget _buildServiceRow(_NatraxService s) {
     final selected = _isServiceSelected(s);
@@ -1612,59 +1680,56 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             ? const Color(0xFFA855F7)
             : const Color(0xFFFF9500);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: selected ? accent.withAlpha(15) : const Color(0xFF0A1025).withAlpha(180),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? accent.withAlpha(120) : Colors.white.withAlpha(10),
-            width: selected ? 1.5 : 1,
-          ),
-        ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          // Header row: name + rate + total
-          Row(children: [
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(s.name, style: GoogleFonts.spaceGrotesk(
-                  fontSize: 13, fontWeight: FontWeight.w700,
-                  color: selected ? Colors.white : Colors.white70)),
-              Row(children: [
-                Text('₹${s.rate.toStringAsFixed(0)}',
-                    style: GoogleFonts.spaceGrotesk(fontSize: 10, color: accent)),
-                Text(' · ${s.unit}',
-                    style: GoogleFonts.spaceGrotesk(fontSize: 10, color: const Color(0xFF6B7490))),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: selected ? accent.withAlpha(16) : Colors.transparent,
+        border: Border(bottom: BorderSide(color: Colors.white.withAlpha(12))),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+        Expanded(
+          flex: 4,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(s.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.spaceGrotesk(
+                    fontSize: 12, fontWeight: FontWeight.w700,
+                    color: selected ? Colors.white : Colors.white70)),
+            const SizedBox(height: 1),
+            // Paise kept: Bisleri is ₹67.80 a jar, not ₹68.
+            Text.rich(
+              TextSpan(children: [
+                TextSpan(text: inrMoney(s.rate), style: TextStyle(color: accent)),
+                TextSpan(text: ' · ${s.unit} · ${s.code}'),
               ]),
-            ])),
-            if (selected && total > 0)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF4CAF50).withAlpha(25),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFF4CAF50).withAlpha(60)),
-                ),
-                child: Text(_inr.format(total),
-                    style: GoogleFonts.spaceGrotesk(
-                        fontSize: 12, fontWeight: FontWeight.w800,
-                        color: const Color(0xFF4CAF50))),
-              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.spaceGrotesk(fontSize: 10, color: _kInkMuted),
+            ),
           ]),
-
-          const SizedBox(height: 12),
-
-          // Input area based on type
-          switch (s.inputType) {
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          flex: 6,
+          child: switch (s.inputType) {
             ServiceInputType.perQty    => _buildQtyInput(s, accent),
             ServiceInputType.perDay    => _buildDateRangeInput(s, accent),
             ServiceInputType.evCharger => _buildEvChargerInput(s),
             ServiceInputType.deadWeight=> _buildDeadWeightInput(s),
           },
-        ]),
-      ),
+        ),
+        const SizedBox(width: 10),
+        SizedBox(
+          width: _amountWidth,
+          child: Text(selected && total > 0 ? inrMoney(total) : '—',
+              textAlign: TextAlign.end,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 12, fontWeight: FontWeight.w800,
+                  color: selected && total > 0 ? const Color(0xFF4CAF50) : const Color(0xFF4A5470))),
+        ),
+      ]),
     );
   }
 
@@ -1705,7 +1770,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     final started  = c.isStarted;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.all(14),
@@ -1742,7 +1807,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: const Color(0xFF4CAF50).withAlpha(60)),
                 ),
-                child: Text(_inr.format(c.total),
+                child: Text(inrMoney(c.total),
                     style: GoogleFonts.spaceGrotesk(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
@@ -1798,7 +1863,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           if (complete) ...[
             const SizedBox(height: 10),
             Text(
-              '${_qtyText(c.qty)} × ₹${_qtyText(c.rate)} = ${_inr.format(c.total)}',
+              '${_qtyText(c.qty)} × ${inrMoney(c.rate)} = ${inrMoney(c.total)}',
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 10, color: const Color(0xFF6B7490)),
             ),
@@ -1847,7 +1912,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   Widget _buildAddCustomChargeButton() {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
       child: GestureDetector(
         onTap: _addCustomCharge,
         behavior: HitTestBehavior.opaque,
@@ -1892,27 +1957,144 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     );
   }
 
-  // ── Per-Qty input (stepper + text field) ─────────────────────────────────
+  // ── Per-Qty input (stepper + typed quantity) ───────────────────────────────
 
+  /// Sets a per-quantity service's count from a stepper and keeps its box in
+  /// step. Zero takes the service off the receipt, as the stepper always did.
+  void _setQty(String code, int q) {
+    setState(() {
+      if (q > 0) {
+        _svcQty[code] = q;
+      } else {
+        _svcQty.remove(code);
+      }
+    });
+    final ctrl = _qtyControllers[code];
+    final t = q > 0 ? '$q' : '';
+    if (ctrl != null && ctrl.text != t) {
+      ctrl.value = TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
+    }
+  }
+
+  /// Small boxes inside a service row.
+  InputDecoration _compactField(Color accent, {String? hint, String? suffix}) {
+    final edge = OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: BorderSide(color: Colors.white.withAlpha(22)));
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 12),
+      suffixText: suffix,
+      suffixStyle: GoogleFonts.spaceGrotesk(color: _kInkMuted, fontSize: 10),
+      isDense: true,
+      filled: true,
+      fillColor: Colors.white.withAlpha(6),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      border: edge,
+      enabledBorder: edge,
+      focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(color: accent, width: 1.5)),
+    );
+  }
+
+  /// The count can be typed as well as stepped: sixty lunch coupons used to
+  /// be sixty clicks.
   Widget _buildQtyInput(_NatraxService s, Color accent) {
     final qty = _svcQty[s.code] ?? 0;
+    final ctrl = _qtyControllers.putIfAbsent(
+        s.code, () => TextEditingController(text: qty > 0 ? '$qty' : ''));
     return Row(children: [
-      _stepBtn(Icons.remove_rounded, qty > 0 ? () => setState(() {
-        if (qty > 1) _svcQty[s.code] = qty - 1; else _svcQty.remove(s.code);
-      }) : null),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        child: Text('$qty', style: GoogleFonts.spaceGrotesk(
-            fontSize: 18, fontWeight: FontWeight.w800,
-            color: qty > 0 ? accent : const Color(0xFF4A5470))),
+      _stepBtn(Icons.remove_rounded, qty > 0 ? () => _setQty(s.code, qty - 1) : null),
+      const SizedBox(width: 6),
+      SizedBox(
+        width: 62,
+        child: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          textAlign: TextAlign.center,
+          style: GoogleFonts.spaceGrotesk(
+              fontSize: 13, fontWeight: FontWeight.w800,
+              color: qty > 0 ? accent : const Color(0xFFdfe2f0)),
+          decoration: _compactField(accent, hint: '0'),
+          onChanged: (v) {
+            final n = int.tryParse(v.trim()) ?? 0;
+            setState(() {
+              if (n > 0) {
+                _svcQty[s.code] = n;
+              } else {
+                _svcQty.remove(s.code);
+              }
+            });
+          },
+        ),
       ),
-      _stepBtn(Icons.add_rounded, () => setState(() {
-        _svcQty[s.code] = qty + 1;
-      }), isPrimary: true, accent: accent),
+      const SizedBox(width: 6),
+      _stepBtn(Icons.add_rounded, () => _setQty(s.code, qty + 1), isPrimary: true, accent: accent),
       const SizedBox(width: 10),
-      Text(s.unit, style: GoogleFonts.spaceGrotesk(
-          fontSize: 11, color: const Color(0xFF6B7490))),
+      Flexible(
+        child: Text(s.unit.toLowerCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: _kInkMuted)),
+      ),
     ]);
+  }
+
+  /// Takes a dated service back off the receipt. Once both dates were picked
+  /// there used to be no way to undo it short of leaving the page.
+  void _clearDatedService(_NatraxService s) {
+    setState(() {
+      _svcInDate.remove(s.code);
+      _svcOutDate.remove(s.code);
+      _svcTons.remove(s.code);
+      _svcBags.remove(s.code);
+      if (s.code == 'S13') _svcQty.remove(s.code);
+    });
+    _tonsControllers[s.code]?.clear();
+    _bagsControllers[s.code]?.clear();
+  }
+
+  Widget _daysChip(int days, Color accent) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        decoration: BoxDecoration(
+          color: accent.withAlpha(25),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text('$days day${days == 1 ? '' : 's'}',
+            style: GoogleFonts.spaceGrotesk(
+                fontSize: 10.5, fontWeight: FontWeight.w700, color: accent)),
+      );
+
+  List<Widget> _inOutTaps(_NatraxService s) {
+    final inD = _svcInDate[s.code];
+    final outD = _svcOutDate[s.code];
+    return [
+      SizedBox(
+        width: 108,
+        child: _dateTap(
+          label: inD != null ? 'In: ${DateFormat('dd MMM').format(inD)}' : 'In date',
+          icon: Icons.login_rounded,
+          onTap: () async {
+            final p = await _pickSvcDate2();
+            if (p != null) setState(() => _svcInDate[s.code] = p);
+          },
+          selected: inD != null,
+        ),
+      ),
+      SizedBox(
+        width: 108,
+        child: _dateTap(
+          label: outD != null ? 'Out: ${DateFormat('dd MMM').format(outD)}' : 'Out date',
+          icon: Icons.logout_rounded,
+          onTap: () async {
+            final p = await _pickSvcDate2(first: inD);
+            if (p != null) setState(() => _svcOutDate[s.code] = p);
+          },
+          selected: outD != null,
+        ),
+      ),
+    ];
   }
 
   // ── Per-Day input (in/out date) ────────────────────────────────────────────
@@ -1927,59 +2109,34 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     final showNos = s.code == 'S13'; // Sand Bags: also ask for Nos/Day
     final nos = _svcQty[s.code] ?? 1;
 
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        Expanded(child: _dateTap(
-          label: inD != null ? 'In: ${DateFormat('dd MMM').format(inD)}' : 'In Date',
-          icon: Icons.login_rounded,
-          onTap: () async {
-            final p = await _pickSvcDate2();
-            if (p != null) setState(() => _svcInDate[s.code] = p);
-          },
-          selected: inD != null,
-        )),
-        const SizedBox(width: 8),
-        Expanded(child: _dateTap(
-          label: outD != null ? 'Out: ${DateFormat('dd MMM').format(outD)}' : 'Out Date',
-          icon: Icons.logout_rounded,
-          onTap: () async {
-            final p = await _pickSvcDate2(first: inD);
-            if (p != null) setState(() => _svcOutDate[s.code] = p);
-          },
-          selected: outD != null,
-        )),
-        if (days > 0) ...[
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: accent.withAlpha(25),
-              borderRadius: BorderRadius.circular(8),
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        ..._inOutTaps(s),
+        if (days > 0) _daysChip(days, accent),
+        if (showNos)
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            _stepBtn(Icons.remove_rounded,
+                nos > 1 ? () => setState(() => _svcQty[s.code] = nos - 1) : null),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text('$nos', style: GoogleFonts.spaceGrotesk(
+                  fontSize: 13, fontWeight: FontWeight.w800, color: accent)),
             ),
-            child: Text('$days day${days == 1 ? '' : 's'}',
-                style: GoogleFonts.spaceGrotesk(fontSize: 11,
-                    fontWeight: FontWeight.w700, color: accent)),
+            _stepBtn(Icons.add_rounded, () => setState(() => _svcQty[s.code] = nos + 1),
+                isPrimary: true, accent: accent),
+            const SizedBox(width: 6),
+            Text('bags a day', style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: _kInkMuted)),
+          ]),
+        if (inD != null || outD != null)
+          Tooltip(
+            message: 'Clear',
+            child: _stepBtn(Icons.close_rounded, () => _clearDatedService(s)),
           ),
-        ],
-      ]),
-      if (showNos) ...[
-        const SizedBox(height: 8),
-        Row(children: [
-          const Icon(Icons.inventory_2_outlined, size: 14, color: Color(0xFF6B7490)),
-          const SizedBox(width: 6),
-          Text('Bags per day:', style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF6B7490))),
-          const SizedBox(width: 10),
-          _stepBtn(Icons.remove_rounded, nos > 1 ? () => setState(() => _svcQty[s.code] = nos - 1) : null),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Text('$nos', style: GoogleFonts.spaceGrotesk(
-                fontSize: 15, fontWeight: FontWeight.w800, color: accent)),
-          ),
-          _stepBtn(Icons.add_rounded, () => setState(() => _svcQty[s.code] = nos + 1),
-              isPrimary: true, accent: accent),
-        ]),
       ],
-    ]);
+    );
   }
 
   // ── EV Charger input (kWh) ────────────────────────────────────────────────
@@ -1987,39 +2144,32 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   Widget _buildEvChargerInput(_NatraxService s) {
     _kwhControllers.putIfAbsent(s.code, () => TextEditingController());
     final ctrl = _kwhControllers[s.code]!;
+    const green = Color(0xFF4CAF50);
     return Row(children: [
-      const Icon(Icons.electric_bolt_rounded, color: Color(0xFF4CAF50), size: 16),
-      const SizedBox(width: 8),
       SizedBox(
-        width: 120,
+        width: 112,
         child: TextField(
           controller: ctrl,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          style: GoogleFonts.spaceGrotesk(fontSize: 14, fontWeight: FontWeight.w700,
-              color: const Color(0xFF4CAF50)),
-          decoration: InputDecoration(
-            hintText: '0.0',
-            hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 13),
-            suffixText: 'kWh',
-            suffixStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 11),
-            filled: true, fillColor: Colors.white.withAlpha(5),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                borderSide: const BorderSide(color: Color(0xFF4CAF50), width: 1.5)),
-          ),
+          style: GoogleFonts.spaceGrotesk(fontSize: 13, fontWeight: FontWeight.w700, color: green),
+          decoration: _compactField(green, hint: '0.0', suffix: 'kWh'),
           onChanged: (v) => setState(() {
             final d = double.tryParse(v) ?? 0;
-            if (d > 0) _svcKwh[s.code] = d; else _svcKwh.remove(s.code);
+            if (d > 0) {
+              _svcKwh[s.code] = d;
+            } else {
+              _svcKwh.remove(s.code);
+            }
           }),
         ),
       ),
       const SizedBox(width: 10),
-      Text('× ₹${s.rate.toStringAsFixed(0)}/kWh',
-          style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF6B7490))),
+      Flexible(
+        child: Text('× ${inrMoney(s.rate)}/kWh',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: _kInkMuted)),
+      ),
     ]);
   }
 
@@ -2032,105 +2182,56 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     final outD = _svcOutDate[s.code];
     int days = 0;
     if (inD != null && outD != null) days = outD.difference(inD).inDays + 1;
+    const purple = Color(0xFFA855F7);
 
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      // In/Out dates
-      Row(children: [
-        Expanded(child: _dateTap(
-          label: inD != null ? 'In: ${DateFormat('dd MMM').format(inD)}' : 'In Date',
-          icon: Icons.login_rounded,
-          onTap: () async {
-            final p = await _pickSvcDate2();
-            if (p != null) setState(() => _svcInDate[s.code] = p);
-          },
-          selected: inD != null,
-        )),
-        const SizedBox(width: 8),
-        Expanded(child: _dateTap(
-          label: outD != null ? 'Out: ${DateFormat('dd MMM').format(outD)}' : 'Out Date',
-          icon: Icons.logout_rounded,
-          onTap: () async {
-            final p = await _pickSvcDate2(first: inD);
-            if (p != null) setState(() => _svcOutDate[s.code] = p);
-          },
-          selected: outD != null,
-        )),
-        if (days > 0) ...[
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFFA855F7).withAlpha(25),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text('$days day${days == 1 ? '' : 's'}',
-                style: GoogleFonts.spaceGrotesk(fontSize: 11,
-                    fontWeight: FontWeight.w700, color: const Color(0xFFA855F7))),
-          ),
-        ],
-      ]),
-      const SizedBox(height: 8),
-      // Weight + Bags
-      Row(children: [
-        // Tons input
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        ..._inOutTaps(s),
+        if (days > 0) _daysChip(days, purple),
         SizedBox(
-          width: 120,
+          width: 96,
           child: TextField(
             controller: _tonsControllers[s.code],
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            style: GoogleFonts.spaceGrotesk(fontSize: 13, color: const Color(0xFFA855F7)),
-            decoration: InputDecoration(
-              hintText: '0.0',
-              hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 12),
-              suffixText: 'Tons',
-              suffixStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 10),
-              filled: true, fillColor: Colors.white.withAlpha(5),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: Color(0xFFA855F7), width: 1.5)),
-            ),
+            style: GoogleFonts.spaceGrotesk(fontSize: 13, color: purple),
+            decoration: _compactField(purple, hint: '0.0', suffix: 'tons'),
             onChanged: (v) => setState(() {
               final d = double.tryParse(v) ?? 0;
-              if (d > 0) _svcTons[s.code] = d; else _svcTons.remove(s.code);
+              if (d > 0) {
+                _svcTons[s.code] = d;
+              } else {
+                _svcTons.remove(s.code);
+              }
             }),
           ),
         ),
-        const SizedBox(width: 12),
-        // Bags input
         SizedBox(
-          width: 130,
+          width: 96,
           child: TextField(
             controller: _bagsControllers[s.code],
             keyboardType: TextInputType.number,
             style: GoogleFonts.spaceGrotesk(fontSize: 13, color: const Color(0xFF94A3B8)),
-            decoration: InputDecoration(
-              hintText: '0',
-              hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 12),
-              suffixText: 'Bags',
-              suffixStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 10),
-              labelText: 'No. of Bags',
-              labelStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 10),
-              filled: true, fillColor: Colors.white.withAlpha(5),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: Colors.white.withAlpha(20), width: 1)),
-            ),
+            decoration: _compactField(purple, hint: '0', suffix: 'bags'),
             onChanged: (v) => setState(() {
               final n = int.tryParse(v) ?? 0;
-              if (n > 0) _svcBags[s.code] = n; else _svcBags.remove(s.code);
+              if (n > 0) {
+                _svcBags[s.code] = n;
+              } else {
+                _svcBags.remove(s.code);
+              }
             }),
           ),
         ),
-      ]),
-    ]);
+        if (inD != null || outD != null || (_svcTons[s.code] ?? 0) > 0)
+          Tooltip(
+            message: 'Clear',
+            child: _stepBtn(Icons.close_rounded, () => _clearDatedService(s)),
+          ),
+      ],
+    );
   }
 
   // ── Date picker helper ────────────────────────────────────────────────────
@@ -2198,57 +2299,128 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 
   // ── Shared helpers ─────────────────────────────────────────────────────────
 
-  Widget _card({required Widget child, EdgeInsets? margin, Color? accentColor}) {
+  /// The panel every section sits on.
+  ///
+  /// No BackdropFilter. The blur put one extra compositing layer per card on
+  /// every rebuild — and this page rebuilds on each keystroke — to blur a
+  /// background that sits under an almost opaque teal wash anyway. A gradient
+  /// gives the same glass look, as the Projects page did on 8 Dec 2026.
+  Widget _card({required Widget child, EdgeInsets? margin, Color? accentColor,
+      EdgeInsets padding = const EdgeInsets.all(16)}) {
     return Padding(
       padding: margin ?? EdgeInsets.zero,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0A1025).withAlpha(200),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: accentColor != null 
-                    ? accentColor.withOpacity(0.35) 
-                    : const Color(0xFF849495).withAlpha(80),
-                width: accentColor != null ? 1.2 : 1.0,
-              ),
-              boxShadow: accentColor != null
-                  ? [
-                      BoxShadow(
-                        color: accentColor.withOpacity(0.04),
-                        blurRadius: 12,
-                        spreadRadius: 1,
-                      )
-                    ]
-                  : null,
-            ),
-            child: accentColor == null
-                ? child
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Accent line at the very top of the card
-                      Container(
-                        height: 2.5,
-                        width: double.infinity,
-                        margin: const EdgeInsets.only(bottom: 12),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [accentColor, accentColor.withOpacity(0.08)],
-                            begin: Alignment.centerLeft,
-                            end: Alignment.centerRight,
-                          ),
-                          borderRadius: BorderRadius.circular(1.5),
-                        ),
-                      ),
-                      child,
-                    ],
-                  ),
+      child: Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Colors.white.withAlpha(12), const Color(0xFF0B1220).withAlpha(205)],
           ),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+              color: accentColor != null ? accentColor.withAlpha(70) : Colors.white.withAlpha(22)),
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  /// Small capitals naming a part of a card: BOOKED TO, STATUS, RECENT.
+  Widget _fieldLabel(String text, {String? caption}) {
+    return Text.rich(
+      TextSpan(children: [
+        TextSpan(text: text),
+        if (caption != null)
+          TextSpan(
+              text: '   $caption',
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 10, letterSpacing: 0, fontWeight: FontWeight.w500, color: _kInkMuted)),
+      ]),
+      style: GoogleFonts.spaceGrotesk(
+          fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 1.6, color: _kInkSecondary),
+    );
+  }
+
+  /// One pill to click: a programme, a venue, a status.
+  Widget _choiceChip({
+    required String label,
+    required bool selected,
+    required Color color,
+    required VoidCallback onTap,
+    String? tooltip,
+  }) {
+    final chip = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? color.withAlpha(36) : Colors.white.withAlpha(8),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+                color: selected ? color.withAlpha(170) : Colors.white.withAlpha(24),
+                width: selected ? 1.3 : 1),
+          ),
+          child: Text(label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                  color: selected ? color : Colors.white70)),
+        ),
+      ),
+    );
+    return tooltip == null ? chip : Tooltip(message: tooltip, child: chip);
+  }
+
+  /// The look every box on the entry card shares, typed or tapped.
+  InputDecoration _boxDecoration(String label,
+      {String? suffix, String? prefix, String? hint, Color? accent, IconData? icon}) {
+    final edge = accent ?? Colors.white.withAlpha(24);
+    return InputDecoration(
+      labelText: label,
+      labelStyle: GoogleFonts.spaceGrotesk(color: accent ?? _kInkMuted, fontSize: 12),
+      floatingLabelStyle: GoogleFonts.spaceGrotesk(color: accent ?? _kInkSecondary, fontSize: 12),
+      hintText: hint,
+      hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 12),
+      suffixText: suffix,
+      suffixStyle: GoogleFonts.spaceGrotesk(color: _kInkMuted, fontSize: 11),
+      prefixText: prefix,
+      prefixStyle: GoogleFonts.spaceGrotesk(
+          fontSize: 14, color: accent ?? Colors.white, fontWeight: FontWeight.w700),
+      prefixIcon: icon == null ? null : Icon(icon, size: 16, color: _kTeal),
+      prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 20),
+      isDense: true,
+      filled: true,
+      fillColor: Colors.white.withAlpha(6),
+      border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: edge)),
+      enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: edge)),
+      focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: accent ?? _kTeal, width: 1.5)),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+    );
+  }
+
+  /// A date or a time: looks like the typed boxes beside it, opens a picker.
+  Widget _pickTile(String label, IconData icon, String value, VoidCallback onTap) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: InputDecorator(
+          decoration: _boxDecoration(label, icon: icon),
+          child: Text(value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 13, fontWeight: FontWeight.w700, color: const Color(0xFFdfe2f0))),
         ),
       ),
     );
@@ -2270,438 +2442,441 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     ]);
   }
 
-  Widget _timeTile(IconData icon, String label, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-        decoration: BoxDecoration(
-          color: Colors.white.withAlpha(5), borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Colors.white.withAlpha(15)),
-        ),
-        child: Column(children: [
-          Icon(icon, color: AppTheme.primary, size: 16),
-          const SizedBox(height: 4),
-          Text(label, style: GoogleFonts.spaceGrotesk(
-              fontSize: 9, fontWeight: FontWeight.w600, color: const Color(0xFFdfe2f0)),
-              textAlign: TextAlign.center, overflow: TextOverflow.ellipsis),
-        ]),
-      ),
-    );
-  }
-
   Widget _numField(TextEditingController ctrl, String label, String suffix, void Function(String) onChange) {
     return TextFormField(
       controller: ctrl, keyboardType: TextInputType.number,
-      style: GoogleFonts.spaceGrotesk(fontSize: 13, color: const Color(0xFFdfe2f0)),
+      style: GoogleFonts.spaceGrotesk(fontSize: 13, fontWeight: FontWeight.w700, color: const Color(0xFFdfe2f0)),
       onChanged: onChange,
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 12),
-        suffixText: suffix,
-        suffixStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF6B7490), fontSize: 11),
-        filled: true, fillColor: Colors.white.withAlpha(5),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: AppTheme.primary, width: 1.5)),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      ),
-    );
-  }
-
-  Widget _statusChip(String val, String label, Color color) {
-    final sel = _status == val;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _status = val),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(
-            color: sel ? color.withAlpha(35) : Colors.white.withAlpha(5),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: sel ? color : Colors.white.withAlpha(12),
-                width: sel ? 1.5 : 1),
-          ),
-          child: Text(label, textAlign: TextAlign.center,
-              style: GoogleFonts.spaceGrotesk(
-                  fontSize: 12, fontWeight: FontWeight.w700,
-                  color: sel ? color : const Color(0xFF6B7490))),
-        ),
-      ),
+      decoration: _boxDecoration(label, suffix: suffix),
     );
   }
 
   // ── Modular card components ───────────────────────────────────────────────
 
-  /// Which programme this entry bills to.
+  static const _kProgrammeAccent = Color(0xFF9C88FF);
+
+  /// Programme, date, times, duration, cost, status and notes in one card.
   ///
-  /// Deliberately the first card on the form. Track time is charged to a PoC,
-  /// and an entry filed against the wrong one is only ever found later, in a
-  /// reconciliation — so the answer is stated up front rather than inherited
-  /// silently from whatever was last selected on another screen.
-  Widget _buildBookedToCard() {
-    const accent = Color(0xFF9C88FF);
-    final programme = ProjectCatalog.byKey(_trackProject);
+  /// These were four cards with a header each (Booked To, Date & Time,
+  /// Duration & Cost, Status & Notes), and the form scrolled before it reached
+  /// the status. The programme still comes first: track time is charged to a
+  /// PoC, and an entry filed against the wrong one is only ever found later,
+  /// in a reconciliation — so it is stated up front, one click to change,
+  /// rather than inherited silently from another screen.
+  Widget _buildEntryCard() {
     final globalProject = ProjectManager.instance.activeProject;
     final differsFromGlobal = _trackProject != globalProject;
+    final names = ProjectCatalog.displayNames;
 
     return _card(
-      accentColor: accent,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _cardTitle(Icons.science_rounded, 'Booked To', accent),
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          decoration: BoxDecoration(
-            color: accent.withAlpha(20),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: accent.withAlpha(90)),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: _trackProject,
-              isExpanded: true,
-              dropdownColor: const Color(0xFF0A1025),
-              icon: const Icon(Icons.expand_more_rounded, color: accent, size: 18),
-              style: GoogleFonts.spaceGrotesk(
-                  fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-              items: ProjectCatalog.displayNames
-                  .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                  .toList(),
-              onChanged: (v) {
-                // The day total is now scoped to the programme, so changing
-                // the programme changes which sessions count towards the
-                // minimum — the cost has to be recomputed, not just relabelled.
-                if (v != null) {
-                  setState(() => _trackProject = v);
-                  _fetchSameDayMinutes();
-                }
+        _fieldLabel('BOOKED TO'),
+        const SizedBox(height: 7),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final p in [...names, if (!names.contains(_trackProject)) _trackProject])
+            _choiceChip(
+              label: p,
+              selected: p == _trackProject,
+              color: _kProgrammeAccent,
+              tooltip: ProjectCatalog.byKey(p)?.vehicle,
+              onTap: () {
+                if (p == _trackProject) return;
+                // The day total is scoped to the programme, so changing the
+                // programme changes which sessions count towards the minimum
+                // — the cost has to be recomputed, not just relabelled.
+                setState(() => _trackProject = p);
+                _fetchSameDayMinutes();
               },
             ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(children: [
-          Icon(
-            programme?.powertrain.isIce ?? false
-                ? Icons.local_fire_department_rounded
-                : Icons.electric_bolt_rounded,
-            size: 13,
-            color: const Color(0xFF6B7490),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              programme == null
-                  ? 'This session will be filed under $_trackProject.'
-                  : 'This session will be filed under ${programme.displayName} '
-                      '— ${programme.vehicle}.',
-              style: GoogleFonts.spaceGrotesk(
-                  fontSize: 10.5, color: const Color(0xFF6B7490), height: 1.4),
-            ),
-          ),
         ]),
         if (differsFromGlobal) ...[
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFB547).withAlpha(20),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFFFB547).withAlpha(70)),
-            ),
-            child: Row(children: [
-              const Icon(Icons.info_outline_rounded,
-                  size: 13, color: Color(0xFFFFB547)),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  'Not the project you have open ($globalProject). '
-                  'The entry follows this card, not the open project.',
-                  style: GoogleFonts.spaceGrotesk(
-                      fontSize: 10,
-                      color: const Color(0xFFFFB547),
-                      height: 1.4),
-                ),
+          const SizedBox(height: 7),
+          Row(children: [
+            const Icon(Icons.info_outline_rounded, size: 13, color: Color(0xFFFFB547)),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'Not the project you have open ($globalProject). This entry '
+                'goes to the one picked here.',
+                style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10.5, color: const Color(0xFFFFB547), height: 1.35),
               ),
+            ),
+          ]),
+        ],
+        const SizedBox(height: 16),
+        _buildTimeRow(),
+        for (var i = 0; i < _moreRuns.length; i++) ...[
+          const SizedBox(height: 8),
+          _buildRunRow(i),
+        ],
+        const SizedBox(height: 8),
+        _buildAlreadyLogged(),
+        const SizedBox(height: 6),
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 10, runSpacing: 4, children: [
+          TextButton.icon(
+            onPressed: _addRun,
+            style: TextButton.styleFrom(
+              foregroundColor: _kTeal,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: const Size(0, 30),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            icon: const Icon(Icons.add_rounded, size: 15),
+            label: Text('Add another run on $_trackCode this day',
+                style: GoogleFonts.spaceGrotesk(fontSize: 11.5, fontWeight: FontWeight.w700)),
+          ),
+          if (_moreRuns.isNotEmpty)
+            Text(
+                '${_moreRuns.length + 1} runs, ${fmtMins(_entryMins)} in all. Each '
+                'saves as its own entry; the day is priced as a whole.',
+                style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: _kInkMuted)),
+        ]),
+        const SizedBox(height: 14),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(flex: 4, child: _buildCostField()),
+          const SizedBox(width: 14),
+          Expanded(
+            flex: 6,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              _fieldLabel('STATUS'),
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final s in const [
+                  ('completed', 'Completed', Color(0xFF4CAF50)),
+                  ('warning', 'Warning', Color(0xFFFFB547)),
+                  ('active', 'Active', _kTeal),
+                ])
+                  _choiceChip(
+                    label: s.$2,
+                    selected: _status == s.$1,
+                    color: s.$3,
+                    onTap: () => setState(() => _status = s.$1),
+                  ),
+              ]),
+              if (_status == 'active')
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Text('Active means still running — it is not billed until marked Completed.',
+                      style: GoogleFonts.spaceGrotesk(fontSize: 10, color: _kInkMuted, height: 1.35)),
+                ),
             ]),
           ),
+        ]),
+        if (_costEdited) _buildTypedCostNotice(),
+        const SizedBox(height: 12),
+        TextFormField(
+          controller: _notesCtrl,
+          minLines: 1,
+          maxLines: 2,
+          style: GoogleFonts.spaceGrotesk(fontSize: 13, color: const Color(0xFFdfe2f0)),
+          decoration: _boxDecoration('Notes (optional)',
+              hint: 'e.g. system failure, GPS lost, correction reason'),
+        ),
+      ]),
+    );
+  }
+
+  /// Date, start, end and duration on one line.
+  Widget _buildTimeRow() {
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Expanded(
+          flex: 4,
+          child: _pickTile('Date', Icons.calendar_month_outlined,
+              DateFormat('d MMM yyyy').format(_date), _pickDate)),
+      const SizedBox(width: 8),
+      Expanded(
+          flex: 3,
+          child: _pickTile(_moreRuns.isEmpty ? 'Start' : 'Run 1 start',
+              Icons.play_arrow_rounded, _start.format(context), () => _pickTime(true))),
+      const SizedBox(width: 8),
+      Expanded(
+          flex: 3,
+          child: _pickTile('End', Icons.stop_rounded, _end.format(context),
+              () => _pickTime(false))),
+      const SizedBox(width: 8),
+      Expanded(flex: 2, child: _numField(_hrsCtrl, 'Hours', 'h', (_) => _onDurationTyped())),
+      const SizedBox(width: 8),
+      Expanded(flex: 2, child: _numField(_minsCtrl, 'Min', 'm', (_) => _onDurationTyped())),
+    ]);
+  }
+
+  /// A further run on the same track and date, lined up under run 1.
+  Widget _buildRunRow(int i) {
+    final r = _moreRuns[i];
+    return Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+      Expanded(
+        flex: 4,
+        child: Container(
+          height: 44,
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: _kTeal.withAlpha(12),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _kTeal.withAlpha(50)),
+          ),
+          child: Text('Run ${i + 2} · ${fmtMins(_minsOf(r.start, r.end))}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 11.5, fontWeight: FontWeight.w700, color: _kTeal)),
+        ),
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+          flex: 3,
+          child: _pickTile('Start', Icons.play_arrow_rounded, r.start.format(context),
+              () => _pickRunTime(i, true))),
+      const SizedBox(width: 8),
+      Expanded(
+          flex: 3,
+          child: _pickTile('End', Icons.stop_rounded, r.end.format(context),
+              () => _pickRunTime(i, false))),
+      const SizedBox(width: 8),
+      Expanded(
+        flex: 4,
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: IconButton(
+            tooltip: 'Remove run ${i + 2}',
+            onPressed: () {
+              setState(() => _moreRuns.removeAt(i));
+              _recalcCost();
+            },
+            icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFFFF6B6B)),
+          ),
+        ),
+      ),
+    ]);
+  }
+
+  /// The other surface sharing this track's minimum (T3D for T3W), if any.
+  String? get _siblingCode {
+    for (final c in _minGroupCodes) {
+      if (c != _trackCode) return c;
+    }
+    return null;
+  }
+
+  /// What the chosen track already carries that day for this programme, and
+  /// what this entry adds to it — the figures behind the 2-hour minimum.
+  Widget _buildAlreadyLogged() {
+    final text = _loadingDayTotal
+        ? 'Checking what is already on $_trackCode that day…'
+        : alreadyLoggedLine(
+            code: _trackCode,
+            when: dayWord(_date, DateTime.now()),
+            sameDayMinutes: _sameDayMinutes,
+            sameDayCost: _sameDayCost,
+            entryMinutes: _entryMins,
+            entryCost: _trackBaseCost,
+            siblingCode: _siblingCode,
+            siblingMinutes: _siblingMinutes,
+            ratesPending: _venue.ratesPending,
+          );
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Padding(
+        padding: EdgeInsets.only(top: 1),
+        child: Icon(Icons.today_rounded, size: 13, color: _kInkMuted),
+      ),
+      const SizedBox(width: 6),
+      Expanded(
+        child: Text(text,
+            style: GoogleFonts.spaceGrotesk(fontSize: 11, color: _kInkSecondary, height: 1.4)),
+      ),
+    ]);
+  }
+
+  /// The cost box. Amber once typed: the figure is the engineer's, not
+  /// NATRAX's rate card, and at reconciliation that difference is the point.
+  Widget _buildCostField() {
+    final c = _costEdited ? _typedCostAccent : null;
+    return TextFormField(
+      controller: _costCtrl,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      // Only a real keystroke reaches here; assigning to the controller in
+      // _recalcCost does not. That is what makes the flag trustworthy.
+      onChanged: (_) {
+        if (!_costEdited) setState(() => _costEdited = true);
+      },
+      style: GoogleFonts.spaceGrotesk(
+          fontSize: 14, fontWeight: FontWeight.w700, color: c ?? const Color(0xFF4CAF50)),
+      decoration: _boxDecoration(
+        _costEdited
+            ? 'Cost — typed in'
+            : (_moreRuns.isEmpty ? 'Cost' : 'Cost — all ${_moreRuns.length + 1} runs'),
+        prefix: '₹ ',
+        hint: 'Worked out from the times',
+        accent: c,
+      ),
+      validator: (v) => (v == null || v.isEmpty) ? 'Enter the times first' : null,
+    );
+  }
+
+  /// Track tiles are one width so the grid reads as columns.
+  static const double _tileWidth = 158;
+  static const double _tileHeight = 60;
+
+  /// Venue, then the tracks: recently used first, then grouped by how NATRAX
+  /// charge them — by the hour, or with a minimum / as a block — each tile
+  /// carrying its own price and minimum.
+  Widget _buildTrackSelectionCard() {
+    final tracks = _tracks;
+    final recent = recentTrackCodes(_recentEntries, tracks.map((t) => t['code'] as String));
+    final byCode = {for (final t in tracks) t['code'] as String: t};
+    final rest = tracks.where((t) => !recent.contains(t['code'])).toList();
+    final hourly = rest.where((t) => billingOf(t) == TrackBilling.hourly).toList();
+    // Minimum tracks before blocks; the rate card order is kept inside each.
+    final fixed = [
+      ...rest.where((t) => billingOf(t) == TrackBilling.minimum),
+      ...rest.where((t) => billingOf(t) == TrackBilling.block),
+    ];
+
+    // Said from the data, not assumed: which minimums there are, whether a
+    // pair shares one, whether any track is sold in blocks.
+    final mins = {
+      for (final t in tracks)
+        if (billingOf(t) == TrackBilling.minimum) (t['minHrs'] as num).toDouble()
+    }.toList()
+      ..sort();
+    final blocks = {
+      for (final t in tracks)
+        if (billingOf(t) == TrackBilling.block) (t['blockHrs'] as num).toDouble()
+    }.toList()
+      ..sort();
+    final shared = TrackCostRules.minimumGroups.keys.where(byCode.containsKey).toList();
+    final fixedCaption = [
+      if (mins.isNotEmpty)
+        '${mins.map((m) => m.toStringAsFixed(0)).join(' or ')}-hour minimum a day'
+            '${shared.length > 1 ? ' (${shared.join(' and ')} share one)' : ''}',
+      if (blocks.isNotEmpty)
+        'exclusive is sold in ${blocks.map((b) => b.toStringAsFixed(0)).join(' or ')}-hour blocks',
+    ].join(' · ');
+
+    return _card(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          _fieldLabel('TRACK'),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text('${_venue.displayName} · ${_venue.location}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: Colors.white38)),
+          ),
+          const SizedBox(width: 8),
+          // Venue first in meaning: the track list depends on it, so a track
+          // picked before the venue would come from the wrong proving ground.
+          for (final v in TrackVenueCatalog.bookable) ...[
+            const SizedBox(width: 6),
+            _choiceChip(
+              label: v.ratesPending ? '${v.shortName} · rates pending' : v.shortName,
+              selected: _venueKey == v.key,
+              color: _kTeal,
+              tooltip: v.displayName,
+              onTap: () {
+                if (_venueKey == v.key) return;
+                setState(() {
+                  _venueKey = v.key;
+                  VenueManager.instance.setVenue(v.key);
+                  // The old code belongs to the old venue, so reset to this
+                  // one's first layout rather than leaving a NATRAX code
+                  // selected under CoASTT.
+                  final first = _tracks.first;
+                  _trackCode = first['code'] as String;
+                  _trackName = first['name'] as String;
+                });
+                _fetchSameDayMinutes();
+              },
+            ),
+          ],
+        ]),
+        if (recent.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _fieldLabel('RECENT'),
+          const SizedBox(height: 7),
+          _tileWrap([for (final c in recent) byCode[c]!]),
+        ],
+        if (hourly.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _fieldLabel('BY THE HOUR', caption: 'whole hours, rounded up'),
+          const SizedBox(height: 7),
+          _tileWrap(hourly),
+        ],
+        if (fixed.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _fieldLabel('MINIMUM OR BLOCK', caption: fixedCaption.isEmpty ? null : fixedCaption),
+          const SizedBox(height: 7),
+          _tileWrap(fixed),
         ],
       ]),
     );
   }
 
-  Widget _buildTrackSelectionCard() {
-    return _card(
-      accentColor: const Color(0xFFFF9500),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _cardTitle(Icons.location_on_rounded, 'Track Selection', const Color(0xFFFF9500)),
-        const SizedBox(height: 12),
+  Widget _tileWrap(List<Map<String, dynamic>> tracks) =>
+      Wrap(spacing: 8, runSpacing: 8, children: [for (final t in tracks) _trackTile(t)]);
 
-        // Venue first: the track list depends on it, so choosing a track
-        // before a venue would offer layouts from the wrong proving ground.
-        Wrap(spacing: 8, runSpacing: 8,
-          children: TrackVenueCatalog.bookable.map((v) {
-            final sel = _venueKey == v.key;
-            return GestureDetector(
-              onTap: sel
-                  ? null
-                  : () {
-                      setState(() {
-                        _venueKey = v.key;
-                        VenueManager.instance.setVenue(v.key);
-                        // The old code belongs to the old venue, so reset to
-                        // this one's first layout rather than leaving a
-                        // NATRAX code selected under CoASTT.
-                        final first = _tracks.first;
-                        _trackCode = first['code'] as String;
-                        _trackName = first['name'] as String;
-                      });
-                      _fetchSameDayMinutes();
-                    },
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 9),
-                  decoration: BoxDecoration(
-                    color: sel
-                        ? const Color(0xFFFF9500).withAlpha(32)
-                        : Colors.white.withAlpha(10),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: sel
-                          ? const Color(0xFFFF9500).withAlpha(160)
-                          : Colors.white.withAlpha(28),
-                      width: sel ? 1.4 : 1,
-                    ),
-                  ),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.place_outlined,
-                        size: 13,
-                        color: sel
-                            ? const Color(0xFFFF9500)
-                            : Colors.white54),
-                    const SizedBox(width: 6),
-                    Text(v.shortName,
-                        style: GoogleFonts.spaceGrotesk(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: sel
-                                ? const Color(0xFFFF9500)
-                                : Colors.white70)),
-                    if (v.ratesPending) ...[
-                      const SizedBox(width: 6),
-                      Text('rates pending',
-                          style: GoogleFonts.spaceGrotesk(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white38)),
-                    ],
-                  ]),
-                ),
-              ),
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 10),
-        Text('${_venue.displayName} · ${_venue.location}',
-            style: GoogleFonts.spaceGrotesk(
-                fontSize: 10.5, color: Colors.white38)),
-        const SizedBox(height: 14),
-        Wrap(spacing: 8, runSpacing: 8,
-          children: _tracks.map((t) {
-            final sel = _trackCode == t['code'];
-            final trackColor = _getTrackColor(t['code'] as String);
-            return GestureDetector(
-              onTap: () {
-                setState(() {
-                  _trackCode = t['code'] as String;
-                  _trackName = t['name'] as String;
-                });
-                _fetchSameDayMinutes();
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: sel ? trackColor.withAlpha(35) : Colors.white.withAlpha(5),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: sel ? trackColor : Colors.white.withAlpha(15),
-                    width: sel ? 1.5 : 1,
-                  ),
-                ),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(t['code'] as String, style: GoogleFonts.spaceGrotesk(
-                      fontSize: 12, fontWeight: FontWeight.w800,
-                      color: sel ? trackColor : Colors.white70)),
-                  Text(t['name'] as String, style: GoogleFonts.spaceGrotesk(
-                      fontSize: 9, color: sel ? trackColor.withOpacity(0.8) : const Color(0xFF6B7490))),
-                  Text('₹${(t['rate'] as double).toStringAsFixed(0)}/hr',
-                      style: GoogleFonts.spaceGrotesk(
-                          fontSize: 9, color: sel ? Colors.white70 : const Color(0xFF4A5470))),
-                ]),
-              ),
-            );
-          }).toList(),
-        ),
-      ]));
-  }
-
-  Widget _buildDateTimeCard() {
-    return _card(
-      accentColor: const Color(0xFF00F3FF),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _cardTitle(Icons.calendar_today_rounded, 'Date & Time', const Color(0xFF00F3FF)),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: _timeTile(Icons.calendar_month_outlined,
-              DateFormat('dd MMM yyyy').format(_date), _pickDate)),
-          const SizedBox(width: 8),
-          Expanded(child: _timeTile(Icons.play_arrow_rounded,
-              '${_moreRuns.isEmpty ? '' : 'Run 1 · '}Start: ${_start.format(context)}',
-              () => _pickTime(true))),
-          const SizedBox(width: 8),
-          Expanded(child: _timeTile(Icons.stop_rounded,
-              'End: ${_end.format(context)}', () => _pickTime(false))),
-        ]),
-        // Further runs on the same track and date, each with its own times.
-        for (var i = 0; i < _moreRuns.length; i++) ...[
-          const SizedBox(height: 8),
-          Row(children: [
-            Expanded(
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF00F3FF).withAlpha(10),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFF00F3FF).withAlpha(40)),
-                ),
-                child: Text(
-                    'Run ${i + 2} · ${_fmtMins(_minsOf(_moreRuns[i].start, _moreRuns[i].end))}',
+  Widget _trackTile(Map<String, dynamic> t) {
+    final code = t['code'] as String;
+    final name = t['name'] as String;
+    final sel = _trackCode == code;
+    final c = _getTrackColor(code);
+    return Tooltip(
+      message: name,
+      waitDuration: const Duration(milliseconds: 600),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () {
+            setState(() {
+              _trackCode = code;
+              _trackName = name;
+            });
+            _fetchSameDayMinutes();
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: _tileWidth,
+            height: _tileHeight,
+            padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+            decoration: BoxDecoration(
+              color: sel ? c.withAlpha(36) : Colors.white.withAlpha(6),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: sel ? c : Colors.white.withAlpha(20), width: sel ? 1.5 : 1),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(code,
+                    maxLines: 1,
                     style: GoogleFonts.spaceGrotesk(
-                        fontSize: 11.5, fontWeight: FontWeight.w700,
-                        color: const Color(0xFF00F3FF))),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: _timeTile(Icons.play_arrow_rounded,
-                'Start: ${_moreRuns[i].start.format(context)}', () => _pickRunTime(i, true))),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Row(children: [
-                Expanded(child: _timeTile(Icons.stop_rounded,
-                    'End: ${_moreRuns[i].end.format(context)}', () => _pickRunTime(i, false))),
-                IconButton(
-                  tooltip: 'Remove run ${i + 2}',
-                  onPressed: () {
-                    setState(() => _moreRuns.removeAt(i));
-                    _recalcCost();
-                  },
-                  icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFFFF6B6B)),
+                        fontSize: 12, fontWeight: FontWeight.w800,
+                        color: sel ? c : Colors.white)),
+                Text(name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.spaceGrotesk(
+                        fontSize: 9.5, color: sel ? c.withAlpha(220) : _kInkMuted)),
+                // Scaled down rather than cut: a price must never lose digits.
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(trackTileRate(t, ratesPending: _venue.ratesPending),
+                      maxLines: 1,
+                      style: GoogleFonts.spaceGrotesk(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                          color: sel ? Colors.white : _kInkSecondary)),
                 ),
-              ]),
+              ],
             ),
-          ]),
-        ],
-        const SizedBox(height: 10),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: _addRun,
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF00F3FF),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              side: BorderSide(color: const Color(0xFF00F3FF).withAlpha(90)),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            icon: const Icon(Icons.add_rounded, size: 16),
-            label: Text('Add another run on $_trackCode this day',
-                style: GoogleFonts.spaceGrotesk(fontSize: 12, fontWeight: FontWeight.w700)),
           ),
         ),
-        if (_moreRuns.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-                '${_moreRuns.length + 1} runs, ${_fmtMins(_entryMins)} in all. Each saves as its '
-                'own entry with its own times; the day is priced as a whole.',
-                style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: const Color(0xFF6B7490))),
-          ),
-      ]));
-  }
-
-  String _fmtMins(int m) => '${m ~/ 60}h ${m % 60}m';
-
-  Widget _buildDurationCostCard() {
-    return _card(
-      accentColor: const Color(0xFF4CAF50),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _cardTitle(Icons.timer_rounded, 'Duration & Cost', const Color(0xFF4CAF50)),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: _numField(_hrsCtrl, 'Hours', 'hrs', (_) => _recalcCost())),
-          const SizedBox(width: 10),
-          Expanded(child: _numField(_minsCtrl, 'Minutes', 'min', (_) => _recalcCost())),
-        ]),
-        if (_moreRuns.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-                'Hours and minutes are run 1. All ${_moreRuns.length + 1} runs: '
-                '${_fmtMins(_entryMins)}.',
-                style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: const Color(0xFF6B7490))),
-          ),
-        const SizedBox(height: 10),
-        // Amber once typed: the figure is the engineer's, not NATRAX's rate
-        // card, and at reconciliation that difference is the whole point.
-        Builder(builder: (_) {
-          final c = _costEdited ? _typedCostAccent : const Color(0xFF4CAF50);
-          return TextFormField(
-            controller: _costCtrl,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            // Only a real keystroke reaches here; assigning to the controller
-            // in _recalcCost does not. That is what makes the flag trustworthy.
-            onChanged: (_) {
-              if (!_costEdited) setState(() => _costEdited = true);
-            },
-            style: GoogleFonts.spaceGrotesk(fontSize: 14, fontWeight: FontWeight.w700,
-                color: c),
-            decoration: InputDecoration(
-              labelText: _costEdited
-                  ? 'Total Cost — typed in, not the rate card'
-                  : (_moreRuns.isEmpty
-                      ? 'Total Cost (excl. GST)'
-                      : 'Total Cost (excl. GST) — all ${_moreRuns.length + 1} runs'),
-              labelStyle: _costEdited
-                  ? GoogleFonts.spaceGrotesk(fontSize: 12, color: c)
-                  : null,
-              prefixText: '₹ ',
-              prefixStyle: GoogleFonts.spaceGrotesk(
-                  fontSize: 14, color: c, fontWeight: FontWeight.w700),
-              hintText: 'Auto-calculated',
-              filled: true, fillColor: Colors.white.withAlpha(5),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(
-                      color: _costEdited ? c.withAlpha(120) : Colors.white.withAlpha(15))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: c, width: 1.5)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-            ),
-            validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
-          );
-        }),
-        if (_costEdited) _buildTypedCostNotice(),
-      ]));
+      ),
+    );
   }
 
   static const _typedCostAccent = Color(0xFFFFB547);
@@ -2726,7 +2901,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             child: Text(
                 'Your figure — it will be saved as it stands and will not be '
                 'recalculated. $_trackCode on the rate card comes to '
-                '${_inr.format(card)}.',
+                '${inrMoney(card)}.',
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 10, height: 1.4, color: _typedCostAccent)),
           ),
@@ -2750,44 +2925,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     );
   }
 
-  Widget _buildStatusNotesCard() {
-    return _card(
-      accentColor: const Color(0xFF4A9EFF),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _cardTitle(Icons.flag_rounded, 'Status & Notes', const Color(0xFF4A9EFF)),
-        const SizedBox(height: 12),
-        Row(children: [
-          _statusChip('completed', 'Completed', const Color(0xFF4CAF50)),
-          const SizedBox(width: 8),
-          _statusChip('warning',   'Warning',   const Color(0xFFFFB547)),
-          const SizedBox(width: 8),
-          _statusChip('active',    'Active',    const Color(0xFF00F3FF)),
-        ]),
-        const SizedBox(height: 12),
-        TextFormField(
-          controller: _notesCtrl, maxLines: 2,
-          style: GoogleFonts.spaceGrotesk(fontSize: 13, color: const Color(0xFFdfe2f0)),
-          decoration: InputDecoration(
-            hintText: 'e.g. System failure, GPS lost, correction reason...',
-            hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 12),
-            filled: true, fillColor: Colors.white.withAlpha(5),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.white.withAlpha(15))),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Color(0xFF00F3FF), width: 1.5)),
-            contentPadding: const EdgeInsets.all(14),
-          ),
-        ),
-      ]));
-  }
-
   Widget _buildRecentEntriesCard() {
     return _card(
-      accentColor: const Color(0xFF6B7490),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _cardTitle(Icons.history_rounded, 'Recent Manual Entries', const Color(0xFF6B7490)),
+        _fieldLabel('RECENT MANUAL ENTRIES'),
         const SizedBox(height: 12),
       ..._recentEntries.take(5).map((e) {
         final dt   = DateTime.tryParse(e['started_at'] as String? ?? '');
@@ -2822,11 +2963,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                   overflow: TextOverflow.ellipsis),
             ])),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text('₹${cost.toStringAsFixed(0)}',
+              // A services container carries 0 itself; its money is on its
+              // service lines, so no figure rather than a confident ₹0.
+              Text(code == 'MISC' ? 'Services' : inrMoney(cost),
                   style: GoogleFonts.spaceGrotesk(fontSize: 13, fontWeight: FontWeight.w700,
                       color: AppTheme.primary)),
-              Text('${mins ~/ 60}h ${mins % 60}m',
-                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF6B7490))),
+              if (code != 'MISC')
+                Text(fmtMins(mins),
+                    style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF6B7490))),
             ]),
           ]),
         );
@@ -2850,17 +2994,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     }
 
     return _card(
-      accentColor: const Color(0xFF00F3FF),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         // Header row with refresh button
         Row(children: [
-          Icon(Icons.list_alt_rounded, color: const Color(0xFF00F3FF), size: 16),
+          const Icon(Icons.list_alt_rounded, color: _kTeal, size: 15),
           const SizedBox(width: 8),
           Expanded(
             child: Text(title,
                 style: GoogleFonts.spaceGrotesk(
-                    fontSize: 13, fontWeight: FontWeight.w800,
-                    color: const Color(0xFF00F3FF))),
+                    fontSize: 12.5, fontWeight: FontWeight.w800,
+                    color: _kTeal)),
           ),
           if (_loadingTodayEntries)
             const SizedBox(
@@ -2947,7 +3090,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                               fontSize: 11, fontWeight: FontWeight.w700,
                               color: Colors.white),
                           overflow: TextOverflow.ellipsis),
-                      Text('$timeSlot  ·  ${mins ~/ 60}h ${mins % 60}m',
+                      Text('$timeSlot  ·  ${fmtMins(mins)}',
                           style: GoogleFonts.spaceGrotesk(
                               fontSize: 10, color: const Color(0xFF6B7490))),
                       if (project.isNotEmpty)
@@ -2957,15 +3100,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                             overflow: TextOverflow.ellipsis),
                     ],
                   )),
-                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text('₹${cost.toStringAsFixed(0)}',
-                        style: GoogleFonts.spaceGrotesk(
-                            fontSize: 12, fontWeight: FontWeight.w800,
-                            color: const Color(0xFF00F3FF))),
-                    Text('excl. GST',
-                        style: GoogleFonts.spaceGrotesk(
-                            fontSize: 8, color: const Color(0xFF4A5470))),
-                  ]),
+                  Text(inrMoney(cost),
+                      style: GoogleFonts.spaceGrotesk(
+                          fontSize: 12, fontWeight: FontWeight.w800,
+                          color: _kTeal)),
                   // Delete, so a wrong entry can be removed and logged again.
                   // There is no edit: changing one session's duration changes
                   // how the whole day rounds, and therefore what every other
@@ -2992,17 +3130,19 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           const DottedLine(color: Colors.white12, height: 1),
           const SizedBox(height: 8),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            Text(
-              'Day total  ${totalMins ~/ 60}h ${totalMins % 60}m · ${_todayEntries.length} session${_todayEntries.length == 1 ? '' : 's'}',
-              style: GoogleFonts.spaceGrotesk(
-                  fontSize: 10, fontWeight: FontWeight.w700,
-                  color: const Color(0xFF6B7490)),
+            Flexible(
+              child: Text(
+                'Day total  ${fmtMins(totalMins)} · ${_todayEntries.length} session${_todayEntries.length == 1 ? '' : 's'}',
+                style: GoogleFonts.spaceGrotesk(
+                    fontSize: 10, fontWeight: FontWeight.w700,
+                    color: const Color(0xFF6B7490)),
+              ),
             ),
             Text(
-              '₹${totalCost.toStringAsFixed(0)}',
+              inrMoney(totalCost),
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 13, fontWeight: FontWeight.w900,
-                  color: const Color(0xFF00F3FF)),
+                  color: _kTeal),
             ),
           ]),
         ],
@@ -3010,296 +3150,185 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     );
   }
 
+  /// The receipt beside the form: what will be saved, the rate, the hours
+  /// NATRAX will actually bill, one total, and Save.
+  ///
+  /// Venue, track name and status are on the form right beside it, so they
+  /// are not repeated here. With GST nil there is one total; the subtotal and
+  /// tax rows come back by themselves if the current rate is ever above zero.
   Widget _buildTrackCheckoutCard() {
     final track = _tracks.firstWhere((t) => t['code'] == _trackCode, orElse: () => _tracks.first);
-    final rate = track['rate'] as double;
-
     final entryMins = _entryMins;
     final dayTotalMins = _sameDayMinutes + entryMins;
-
-    // Rounding is applied to the day total, not per entry. 'Already satisfied'
-    // now means the day has whole hours banked that this entry can use before
-    // it costs anything; 'enforced' means the day is being rounded up.
-    final dayAlreadySatisfied = _sameDayMinutes > 0;
-    final isMinHrsEnforced =
-        entryMins > 0 && dayTotalMins % 60 != 0 && _sameDayMinutes == 0;
-
     final baseCost = _trackBaseCost;
+    final hasCost = _costCtrl.text.trim().isNotEmpty;
+
     // Nil-rated: NATRAX bill this SEZ unit under Bond / LUT without IGST, so
-    // the total a session carries is its ex-GST cost.
-    final gst = baseCost * BillingBaseline.currentGstRate;
-    final totalCost = baseCost * (1 + BillingBaseline.currentGstRate);
+    // the total a session carries is its cost.
+    final gstRate = BillingBaseline.currentGstRate;
+    final gst = baseCost * gstRate;
+    final totalCost = baseCost * (1 + gstRate);
+
+    // The hours actually charged for the day, from the same rules as the
+    // cost (minimum, wet/dry pairing, blocks). Shown whenever they differ
+    // from the time logged. The old note rounded on its own and ignored the
+    // minimum: 45 min on T3W read "1 billable hr" and was charged two.
+    final note = entryMins <= 0
+        ? null
+        : billedNote(
+            code: _trackCode,
+            dayMinutes: dayTotalMins,
+            minHours: (track['minHrs'] as num).toDouble(),
+            blockHours: (track['blockHrs'] as num?)?.toDouble(),
+            siblingCeilHours: _siblingCeilHours,
+            siblingCode: _siblingCode,
+          );
+
+    // With a typed total the card rate is no longer what this session works
+    // out at, and showing it alone makes the receipt contradict its own
+    // total. Both are shown, each labelled.
+    final rate = _venue.ratesPending
+        ? '— not recorded'
+        : (_costEdited && entryMins > 0
+            ? '${inrMoney((baseCost / (entryMins / 60.0)).roundToDouble())}/h'
+                '  ·  card ${rateText(track)}'
+            : rateText(track));
 
     return _card(
-      accentColor: const Color(0xFFFF9500),
+      accentColor: _kTeal,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Center(
-            child: Column(
-              children: [
-                Text(
-                  'BOOKING SUMMARY',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.5,
-                    color: const Color(0xFFFF9500),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'NATRAX Estimate',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 10,
-                    color: const Color(0xFF6B7490),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
+          _summaryHeader('BOOKING SUMMARY'),
+          const SizedBox(height: 12),
           const DottedLine(color: Colors.white24, height: 1),
-          const SizedBox(height: 16),
-          
+          const SizedBox(height: 12),
           _receiptRow('Project', _trackProject, valueBold: true),
-          const SizedBox(height: 8),
-          _receiptRow('Venue', _venue.shortName, valueBold: true),
-          const SizedBox(height: 8),
+          const SizedBox(height: 7),
           _receiptRow('Track', _trackCode, valueBold: true),
-          const SizedBox(height: 8),
-          _receiptRow('Track Name', _trackName, valueStyle: GoogleFonts.spaceGrotesk(fontSize: 11, color: Colors.white70)),
-          const SizedBox(height: 8),
-          _receiptRow('Date', DateFormat('dd MMM yyyy').format(_date)),
-          const SizedBox(height: 8),
+          const SizedBox(height: 7),
+          _receiptRow('Date', DateFormat('d MMM yyyy').format(_date)),
+          const SizedBox(height: 7),
           _receiptRow(
-              _moreRuns.isEmpty ? 'Time Slot' : 'Time Slots',
+              _moreRuns.isEmpty ? 'Time' : 'Times',
               [
-                '${_start.format(context)} - ${_end.format(context)}',
-                for (final r in _moreRuns) '${r.start.format(context)} - ${r.end.format(context)}',
+                '${_start.format(context)} – ${_end.format(context)}',
+                for (final r in _moreRuns) '${r.start.format(context)} – ${r.end.format(context)}',
               ].join('\n')),
-          const SizedBox(height: 8),
+          const SizedBox(height: 7),
           _receiptRow(
-              'Duration Entered',
+              'Duration',
               _moreRuns.isEmpty
-                  ? _fmtMins(entryMins)
-                  : '${_fmtMins(entryMins)} (${_moreRuns.length + 1} runs)'),
-
-          // Show how much has already been logged today on this track.
-          if (_sameDayMinutes > 0) ...[
-            const SizedBox(height: 8),
-            _receiptRow(
-              'Day logged so far',
-              _loadingDayTotal
-                  ? '…'
-                  : '${_sameDayMinutes ~/ 60}h ${_sameDayMinutes % 60}m on $_trackCode',
-              valueStyle: GoogleFonts.spaceGrotesk(
-                  fontSize: 11,
-                  color: dayAlreadySatisfied
-                      ? const Color(0xFF4CAF50)
-                      : const Color(0xFFFFB547)),
-            ),
+                  ? fmtMins(entryMins)
+                  : '${fmtMins(entryMins)} (${_moreRuns.length + 1} runs)'),
+          const SizedBox(height: 7),
+          _receiptRow(_costEdited ? 'Rate (your figure)' : 'Rate', rate),
+          if (note != null) ...[
+            const SizedBox(height: 10),
+            _summaryNotice(Icons.info_outline_rounded, note, const Color(0xFFFFB547)),
           ],
-
-          const SizedBox(height: 8),
-          // With a typed total the card rate is no longer what this session
-          // works out at, and showing it alone makes the receipt contradict
-          // its own subtotal. Both are shown, each labelled.
-          _receiptRow(
-              _costEdited ? 'Rate (your figure)' : 'Hourly Rate',
-              _venue.ratesPending
-                  ? '— not recorded'
-                  : (_costEdited && entryMins > 0
-                      ? '₹${(baseCost / (entryMins / 60.0)).toStringAsFixed(0)}/hr'
-                        '  ·  card ₹${rate.toStringAsFixed(0)}'
-                      : '₹${rate.toStringAsFixed(0)}/hr')),
-
           // A venue with no rate card would otherwise price every session at
           // zero, which reads as billed rather than unpriced.
           if (_venue.ratesPending) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF59E0B).withAlpha(24),
-                borderRadius: BorderRadius.circular(8),
-                border:
-                    Border.all(color: const Color(0xFFF59E0B).withAlpha(90)),
-              ),
-              child: Row(children: [
-                const Icon(Icons.warning_amber_rounded,
-                    color: Color(0xFFF59E0B), size: 15),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                      '${_venue.shortName} has no rate card loaded. This '
-                      'session saves with zero cost and will not appear in '
-                      'billing totals until rates are entered.',
-                      style: GoogleFonts.spaceGrotesk(
-                          fontSize: 9.5,
-                          height: 1.4,
-                          color: const Color(0xFFF59E0B))),
-                ),
-              ]),
-            ),
+            const SizedBox(height: 10),
+            _summaryNotice(
+                Icons.warning_amber_rounded,
+                '${_venue.shortName} has no rate card loaded. This session saves '
+                    'with zero cost and will not appear in billing totals until '
+                    'rates are entered.',
+                const Color(0xFFF59E0B)),
           ],
-
-          // Minimum-hours notice — context-aware:
-          //   • Green: minimum already met by earlier sessions today.
-          //   • Amber: this entry (alone) triggers the minimum.
-          if (entryMins > 0) ...[
-            const SizedBox(height: 8),
-            if (dayAlreadySatisfied)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF4CAF50).withAlpha(20),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF4CAF50).withAlpha(40)),
-                ),
-                child: Row(children: [
-                  const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF4CAF50), size: 12),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Day already billed at ${_ceilHours(_sameDayMinutes).toStringAsFixed(0)} hr on $_trackCode — this entry adds only what crosses into the next whole hour.',
-                      style: GoogleFonts.spaceGrotesk(fontSize: 10, color: const Color(0xFF4CAF50), fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ]),
-              )
-            else if (isMinHrsEnforced)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFF9500).withAlpha(20),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFFFF9500).withAlpha(40)),
-                ),
-                child: Row(children: [
-                  const Icon(Icons.info_outline_rounded, color: Color(0xFFFF9500), size: 12),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Day total ${dayTotalMins ~/ 60}h ${dayTotalMins % 60}m rounds up to ${_ceilHours(dayTotalMins).toStringAsFixed(0)} billable hrs — NATRAX bills whole hours.',
-                      style: GoogleFonts.spaceGrotesk(fontSize: 10, color: const Color(0xFFFF9500), fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ]),
-              ),
-          ],
-          
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           const DottedLine(color: Colors.white24, height: 1),
-          const SizedBox(height: 16),
-          
-          _receiptRow('Subtotal', _inr.format(baseCost)),
-          if (BillingBaseline.currentGstRate > 0) ...[
-            const SizedBox(height: 8),
-            _receiptRow(
-                'GST (${(BillingBaseline.currentGstRate * 100).toStringAsFixed(0)}%)',
-                _inr.format(gst)),
+          const SizedBox(height: 12),
+          if (gstRate > 0) ...[
+            _receiptRow('Before tax', inrMoney(baseCost)),
+            const SizedBox(height: 6),
+            _receiptRow('GST (${(gstRate * 100).toStringAsFixed(0)}%)', inrMoney(gst)),
+            const SizedBox(height: 10),
           ],
-          const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [
-                  Color(0xFF042D2A),
-                  Color(0xFF021E20),
-                ],
+                colors: [Color(0xFF042D2A), Color(0xFF021E20)],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: const Color(0xFF00F3FF).withOpacity(0.3),
-                width: 1,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(0xFF00F3FF).withOpacity(0.06),
-                  blurRadius: 8,
-                  spreadRadius: 1,
-                ),
-              ],
+              border: Border.all(color: _kTeal.withAlpha(77)),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Grand Total',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF00F3FF),
-                  ),
-                ),
-                Text(
-                  _inr.format(totalCost),
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900,
-                    color: const Color(0xFF00F3FF),
+                Text('Total cost',
+                    style: GoogleFonts.spaceGrotesk(
+                        fontSize: 13, fontWeight: FontWeight.w800, color: _kTeal)),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(hasCost ? inrMoney(totalCost) : '—',
+                        style: GoogleFonts.spaceGrotesk(
+                            fontSize: 17, fontWeight: FontWeight.w900, color: _kTeal)),
                   ),
                 ),
               ],
             ),
           ),
-          
-          const SizedBox(height: 16),
-          const DottedLine(color: Colors.white24, height: 1),
-          const SizedBox(height: 16),
-          
-          Row(
-            children: [
-              Text(
-                'Status: ',
-                style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF6B7490)),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: _statusColor(_status).withAlpha(30),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  _status.toUpperCase(),
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w800,
-                    color: _statusColor(_status),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          
+          const SizedBox(height: 12),
           _buildTrackSaveButton(),
-          const SizedBox(height: 8),
-          Center(
-            child: Text(
-              '* Database saves Subtotal (Excl. GST)',
-              style: GoogleFonts.spaceGrotesk(
-                fontSize: 9,
-                color: const Color(0xFF4A5470),
-                fontStyle: FontStyle.italic,
-              ),
+          if (gstRate > 0) ...[
+            const SizedBox(height: 6),
+            Center(
+              child: Text('Saved before tax',
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 9, color: const Color(0xFF4A5470), fontStyle: FontStyle.italic)),
             ),
-          ),
+          ],
         ],
       ),
     );
   }
 
-  Color _statusColor(String status) {
-    switch (status) {
-      case 'completed': return const Color(0xFF4CAF50);
-      case 'warning': return const Color(0xFFFFB547);
-      default: return AppTheme.primary;
-    }
+  Widget _summaryHeader(String title) {
+    return Row(children: [
+      Expanded(
+        child: Text(title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.spaceGrotesk(
+                fontSize: 11.5, fontWeight: FontWeight.w800, letterSpacing: 1.5, color: _kTeal)),
+      ),
+      const SizedBox(width: 8),
+      Text('${_venue.shortName} estimate',
+          maxLines: 1,
+          style: GoogleFonts.spaceGrotesk(fontSize: 10, color: _kInkMuted)),
+    ]);
+  }
+
+  Widget _summaryNotice(IconData icon, String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: color.withAlpha(20),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withAlpha(60)),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(icon, color: color, size: 13),
+        ),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(text,
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 10.5, height: 1.35, color: color, fontWeight: FontWeight.w600)),
+        ),
+      ]),
+    );
   }
 
   Widget _buildTrackSaveButton() {
@@ -3409,7 +3438,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               Text('$_selectedLineCount ${_selectedLineCount == 1 ? 'line' : 'lines'} selected',
                   style: GoogleFonts.spaceGrotesk(color: const Color(0xFF4CAF50), fontSize: 11)),
               const Spacer(),
-              Text(_inr.format(_svcGrandTotal),
+              Text(inrMoney(_svcGrandTotal),
                   style: GoogleFonts.spaceGrotesk(
                       color: const Color(0xFF4CAF50), fontSize: 14, fontWeight: FontWeight.w800)),
             ]),
@@ -3427,40 +3456,18 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
     final lines = _receiptLines;
 
     return _card(
-      accentColor: const Color(0xFFFF9500),
+      accentColor: _kTeal,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Center(
-            child: Column(
-              children: [
-                Text(
-                  'SERVICES INVOICE',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.5,
-                    color: const Color(0xFFFF9500),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'NATRAX Estimate',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 10,
-                    color: const Color(0xFF6B7490),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
+          _summaryHeader('SERVICES SUMMARY'),
+          const SizedBox(height: 12),
           const DottedLine(color: Colors.white24, height: 1),
           const SizedBox(height: 12),
-          
+
           _receiptRow('Project', _svcProject, valueBold: true),
           const SizedBox(height: 6),
-          _receiptRow('Date', DateFormat('dd MMM yyyy').format(_svcDate)),
+          _receiptRow('Date', DateFormat('d MMM yyyy').format(_svcDate)),
           const SizedBox(height: 12),
           const DottedLine(color: Colors.white24, height: 1),
           const SizedBox(height: 12),
@@ -3548,7 +3555,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          _inr.format(line.total),
+                          inrMoney(line.total),
                           style: GoogleFonts.spaceGrotesk(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w700),
                         ),
                       ],
@@ -3563,77 +3570,56 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           const DottedLine(color: Colors.white24, height: 1),
           const SizedBox(height: 12),
           
-          _receiptRow('Subtotal', _inr.format(grandTotal)),
+          // One total while GST is nil; the tax rows return by themselves if
+          // the current rate is ever above zero.
           if (BillingBaseline.currentGstRate > 0) ...[
-            const SizedBox(height: 8),
+            _receiptRow('Before tax', inrMoney(grandTotal)),
+            const SizedBox(height: 6),
             _receiptRow(
                 'GST (${(BillingBaseline.currentGstRate * 100).toStringAsFixed(0)}%)',
-                _inr.format(gst)),
+                inrMoney(gst)),
+            const SizedBox(height: 10),
           ],
-          const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [
-                  Color(0xFF042D2A),
-                  Color(0xFF021E20),
-                ],
+                colors: [Color(0xFF042D2A), Color(0xFF021E20)],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: const Color(0xFF00F3FF).withOpacity(0.3),
-                width: 1,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(0xFF00F3FF).withOpacity(0.06),
-                  blurRadius: 8,
-                  spreadRadius: 1,
-                ),
-              ],
+              border: Border.all(color: _kTeal.withAlpha(77)),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Grand Total',
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF00F3FF),
-                  ),
-                ),
-                Text(
-                  _inr.format(totalCost),
-                  style: GoogleFonts.spaceGrotesk(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900,
-                    color: const Color(0xFF00F3FF),
+                Text('Total cost',
+                    style: GoogleFonts.spaceGrotesk(
+                        fontSize: 13, fontWeight: FontWeight.w800, color: _kTeal)),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(inrMoney(totalCost),
+                        style: GoogleFonts.spaceGrotesk(
+                            fontSize: 17, fontWeight: FontWeight.w900, color: _kTeal)),
                   ),
                 ),
               ],
             ),
           ),
-          
-          const SizedBox(height: 16),
-          const DottedLine(color: Colors.white24, height: 1),
-          const SizedBox(height: 16),
-          
+          const SizedBox(height: 12),
           _buildServicesSubmitButton(inCard: true),
-          const SizedBox(height: 8),
-          Center(
-            child: Text(
-              '* Database saves Subtotal (Excl. GST)',
-              style: GoogleFonts.spaceGrotesk(
-                fontSize: 9,
-                color: const Color(0xFF4A5470),
-                fontStyle: FontStyle.italic,
-              ),
+          if (BillingBaseline.currentGstRate > 0) ...[
+            const SizedBox(height: 6),
+            Center(
+              child: Text('Saved before tax',
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 9, color: const Color(0xFF4A5470), fontStyle: FontStyle.italic)),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -3667,7 +3653,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                 ? 'Finish the custom charge'
                 : nothingToSave
                     ? 'Select services above'
-                    : 'Save $_selectedLineCount Line${_selectedLineCount == 1 ? '' : 's'} · ${_inr.format(_svcGrandTotal)}',
+                    : 'Save $_selectedLineCount Line${_selectedLineCount == 1 ? '' : 's'} · ${inrMoney(_svcGrandTotal)}',
         style: GoogleFonts.spaceGrotesk(fontSize: 13, fontWeight: FontWeight.w800),
       ),
     );
@@ -3688,6 +3674,43 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       ),
     );
   }
+}
+
+// ─── Page colours and background ─────────────────────────────────────────────
+
+const _kTeal = Color(0xFF00F3FF);
+const _kInkSecondary = Color(0xFF94A3B8);
+const _kInkMuted = Color(0xFF6B7490);
+
+/// The page's soft colour glows, painted once. They were three gradient
+/// circles rebuilt with every setState of the form; the same look, now on a
+/// layer of its own that nothing in front of it repaints.
+class _GlowPainter extends CustomPainter {
+  const _GlowPainter();
+
+  void _glow(Canvas canvas, Offset c, double r, Color color, double alpha) {
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..shader = RadialGradient(colors: [
+          color.withValues(alpha: alpha),
+          color.withValues(alpha: 0),
+        ]).createShader(Rect.fromCircle(center: c, radius: r)),
+    );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Where the three glows sat before: amber top-left, cyan bottom-right,
+    // purple on the right a little down.
+    _glow(canvas, const Offset(160, 70), 190, const Color(0xFFFFB547), 0.12);
+    _glow(canvas, Offset(size.width - 140, size.height - 80), 160, _kTeal, 0.12);
+    _glow(canvas, Offset(size.width - 75, 400), 150, const Color(0xFFA855F7), 0.10);
+  }
+
+  @override
+  bool shouldRepaint(_GlowPainter old) => false;
 }
 
 // ─── Dotted Line widget for receipt layout ───────────────────────────────────
