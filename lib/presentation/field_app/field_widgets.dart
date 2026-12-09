@@ -550,8 +550,8 @@ class BigMessage extends StatelessWidget {
 /// A failure, said in the chosen language.
 String fieldErrorText(FieldStrings s, Object e) => switch (classifyFieldError(e)) {
       FieldErrorKind.noSignal => s.noSignal,
-      FieldErrorKind.wrongPassword => s.wrongPassword,
-      FieldErrorKind.emailNotConfirmed => s.confirmEmailFirst,
+      FieldErrorKind.signInOff => s.signInOff,
+      FieldErrorKind.tooManyTries => s.tooManyTries,
       FieldErrorKind.notSetUp => s.notSetUp,
       FieldErrorKind.notAllowed => s.notAllowed,
       FieldErrorKind.alreadyDecided => s.alreadyDecided,

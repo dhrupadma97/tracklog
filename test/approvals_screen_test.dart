@@ -58,11 +58,24 @@ class FakeApprovals implements ApprovalsBackend {
   final approvals = <({FieldSubmission sub, FieldMergePlan plan, String? note, bool dryRun})>[];
   final rejections = <(String, String)>[];
   List<FieldUser> users = [
-    FieldUser('mohan@example.com', 'Mohan Lal', '98765 43210', 'requested', DateTime(2026, 12, 8)),
-    FieldUser('ravi@example.com', 'Ravi Kumar', null, 'approved', DateTime(2026, 12, 1)),
-    FieldUser('old@example.com', '', null, 'blocked', DateTime(2026, 11, 1)),
+    // A name-only sign-in (no email), and the older email accounts.
+    FieldUser(
+        id: 'u-mohan',
+        userId: 'auth-mohan',
+        displayName: 'Mohan Lal',
+        phone: '98765 43210',
+        requestedAt: DateTime(2026, 12, 8)),
+    FieldUser(
+        id: 'u-ravi',
+        email: 'ravi@example.com',
+        displayName: 'Ravi Kumar',
+        status: 'approved',
+        requestedAt: DateTime(2026, 12, 1)),
+    FieldUser(id: 'u-old', email: 'old@example.com', status: 'blocked', requestedAt: DateTime(2026, 11, 1)),
   ];
   List<String> rosterNames = ['Ravi Kumar', 'Suresh Patel'];
+
+  /// (row id, approve?) per Approve / Block tap.
   final decisions = <(String, bool)>[];
   final added = <String>[];
   final hidden = <String>[];
@@ -103,8 +116,21 @@ class FakeApprovals implements ApprovalsBackend {
   @override
   Future<List<FieldUser>> fieldUsers() async => users;
   @override
-  Future<void> decideFieldUser(String email, {required bool approve}) async =>
-      decisions.add((email, approve));
+  Future<void> decideFieldUser(String id, {required bool approve}) async {
+    decisions.add((id, approve));
+    final i = users.indexWhere((u) => u.id == id);
+    if (i < 0) return;
+    final u = users[i];
+    users = [...users]
+      ..[i] = FieldUser(
+          id: u.id,
+          userId: u.userId,
+          email: u.email,
+          displayName: u.displayName,
+          phone: u.phone,
+          status: approve ? 'approved' : 'blocked',
+          requestedAt: u.requestedAt);
+  }
   @override
   Future<List<String>> roster() async => rosterNames;
   @override
@@ -312,10 +338,10 @@ void main() {
     await _pump(t, b, const Size(412, 915));
     await t.tap(find.byKey(const Key('tab-technicians')));
     await _settle(t);
-    await _tap(t, find.byKey(const Key('approve-mohan@example.com')));
-    expect(b.decisions, [('mohan@example.com', true)]);
-    await _tap(t, find.byKey(const Key('block-ravi@example.com')));
-    expect(b.decisions.last, ('ravi@example.com', false));
+    await _tap(t, find.byKey(const Key('approve-u-mohan')));
+    expect(b.decisions, [('u-mohan', true)]);
+    await _tap(t, find.byKey(const Key('block-u-ravi')));
+    expect(b.decisions.last, ('u-ravi', false));
     await _reveal(t, find.byKey(const Key('roster-new')));
     await t.enterText(find.byKey(const Key('roster-new')), '  Mohan  Lal ');
     await _tap(t, find.byKey(const Key('roster-add')));
@@ -326,6 +352,43 @@ void main() {
     await _settle(t);
     expect(b.hidden, ['Suresh Patel']);
   });
+
+  for (final size in const [Size(360, 780), Size(1280, 900)]) {
+    testWidgets('technicians: name, phone, "asked on"; email only if there; decided by row id '
+        '(${size.width.toInt()}×${size.height.toInt()})', (t) async {
+      final b = FakeApprovals()
+        ..users = [
+          // The same name twice: a reinstall asks again from the same phone.
+          FieldUser(id: 'u-mohan', userId: 'auth-1', displayName: 'Mohan Lal', phone: '98765 43210',
+              requestedAt: DateTime(2026, 12, 8)),
+          FieldUser(id: 'u-mohan-2', userId: 'auth-2', displayName: 'Mohan Lal', requestedAt: DateTime(2026, 12, 9)),
+          FieldUser(id: 'u-ravi', email: 'ravi@example.com', displayName: 'Ravi Kumar', status: 'approved',
+              requestedAt: DateTime(2026, 12, 1)),
+        ];
+      await _pump(t, b, size);
+      // At 360 wide the tab bar scrolls: bring the tab on screen first.
+      await _tap(t, find.byKey(const Key('tab-technicians')));
+      await _settle(t);
+
+      Finder inRow(String id, Finder f) => find.descendant(of: find.byKey(Key('user-$id')), matching: f);
+      expect(inRow('u-mohan', find.text('Mohan Lal')), findsOneWidget);
+      expect(inRow('u-mohan', find.text('98765 43210 · asked on 8 Dec 2026')), findsOneWidget);
+      expect(inRow('u-mohan-2', find.text('asked on 9 Dec 2026')), findsOneWidget);
+      // No email for a name-only sign-in; shown for an older email account.
+      expect(inRow('u-mohan', find.textContaining('@')), findsNothing);
+      expect(inRow('u-ravi', find.text('asked on 1 Dec 2026 · ravi@example.com')), findsOneWidget);
+
+      // Approve acts on that one request only, by its id.
+      await _tap(t, find.byKey(const Key('approve-u-mohan-2')));
+      expect(b.decisions, [('u-mohan-2', true)]);
+      expect(find.textContaining('Mohan Lal can now send entries'), findsOneWidget);
+      expect(await _reveal(t, find.byKey(const Key('approve-u-mohan'))), findsOneWidget);
+      await _tap(t, find.byKey(const Key('block-u-mohan')));
+      expect(b.decisions.last, ('u-mohan', false));
+      expect(await _reveal(t, find.byKey(const Key('unblock-u-mohan'))), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   group('website guard', () {
     setUp(FieldAccountGuard.resetCache);

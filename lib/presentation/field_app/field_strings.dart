@@ -73,48 +73,23 @@ class FieldStrings {
   String get badNumber => _t('Type a number, like 12 or 42.5', 'नंबर लिखें, जैसे 12 या 42.5');
   String signedInAs(String email) => _t('Signed in as $email', '$email से साइन इन');
 
-  // ── Sign in ────────────────────────────────────────────────────────────
-  String get signInTitle => _t('Sign in', 'साइन इन');
-  String get signInIntro =>
-      _t("Sign in to send the day's attendance.", 'दिन की हाज़िरी भेजने के लिए साइन इन करें।');
-  String get email => _t('Email', 'ईमेल');
-  String get password => _t('Password', 'पासवर्ड');
-  String get showPassword => _t('Show password', 'पासवर्ड दिखाएँ');
-  String get hidePassword => _t('Hide password', 'पासवर्ड छिपाएँ');
-  String get signInButton => _t('Sign in', 'साइन इन करें');
-  String get forgotPassword => _t('Forgot password?', 'पासवर्ड भूल गए?');
-  String get newHere => _t('New here? Create account', 'नए हैं? खाता बनाएँ');
-  String get haveAccount => _t('Already have an account? Sign in', 'पहले से खाता है? साइन इन करें');
-  String get createAccountTitle => _t('Create account', 'खाता बनाएँ');
-  String get createAccountIntro => _t('Make an account, then ask Dhrupad for access.',
-      'खाता बनाएँ, फिर ध्रुपद से इजाज़त माँगें।');
+  // ── Sign in: a name, nothing else (9 Dec 2026) ─────────────────────────
+  String get signInIntro => _t('Type your name and tap Continue. Then Dhrupad approves this phone.',
+      'अपना नाम लिखें और "आगे बढ़ें" दबाएँ। फिर ध्रुपद इस फ़ोन को मंज़ूरी देंगे।');
   String get yourName => _t('Your name', 'आपका नाम');
-  String get createButton => _t('Create account', 'खाता बनाएँ');
-  String get needEmail => _t('Type your email', 'अपना ईमेल लिखें');
-  String get badEmail => _t("That doesn't look like an email", 'यह ईमेल सही नहीं लगता');
-  String get needPassword => _t('Type your password', 'पासवर्ड लिखें');
-  String get shortPassword =>
-      _t('Use at least 6 letters or numbers', 'कम से कम 6 अक्षर या अंक रखें');
+  String get continueButton => _t('Continue', 'आगे बढ़ें');
   String get needName => _t('Type your name', 'अपना नाम लिखें');
-  String get wrongPassword => _t('Wrong email or password.', 'ईमेल या पासवर्ड गलत है।');
-  String get confirmEmailFirst => _t('Open the link we emailed you first, then sign in.',
-      'पहले ईमेल में भेजा गया लिंक खोलें, फिर साइन इन करें।');
-  String checkEmailToConfirm(String email) => _t(
-      'We sent an email to $email. Open the link in it, then come back and sign in.',
-      '$email पर ईमेल भेजा है। उसमें दिया लिंक खोलें, फिर यहाँ आकर साइन इन करें।');
-  String get alreadyAccount => _t(
-      'There is already an account for this email. Sign in, or tap "Forgot password?".',
-      'इस ईमेल से पहले से खाता है। साइन इन करें, या "पासवर्ड भूल गए?" दबाएँ।');
-  String get resetTitle => _t('Forgot password', 'पासवर्ड भूल गए');
-  String get resetIntro => _t("We'll email you a link to set a new password.",
-      'नया पासवर्ड बनाने के लिए हम ईमेल पर लिंक भेजेंगे।');
-  String get sendLink => _t('Send link', 'लिंक भेजें');
-  String resetSent(String email) =>
-      _t('Done. Check $email for the link.', 'हो गया। लिंक के लिए $email देखें।');
+  String get signOutTitle => _t('Sign out?', 'साइन आउट करें?');
+  String get signOutBody =>
+      _t('This phone will need approval again.', 'इस फ़ोन को फिर से मंज़ूरी लेनी होगी।');
 
   // ── Errors, in plain words ─────────────────────────────────────────────
   String get noSignal => _t('No signal. Try again when you have signal.',
       'सिग्नल नहीं है। सिग्नल आने पर फिर कोशिश करें।');
+  String get signInOff =>
+      _t('Sign-in is not switched on yet. Ask Dhrupad.', 'साइन इन अभी चालू नहीं हुआ है। ध्रुपद से पूछें।');
+  String get tooManyTries => _t('Too many tries just now. Wait a few minutes, then try again.',
+      'अभी बहुत बार कोशिश हुई है। कुछ मिनट रुककर फिर कोशिश करें।');
   String get notSetUp =>
       _t("The app isn't switched on yet. Ask Dhrupad.", 'ऐप अभी चालू नहीं हुआ है। ध्रुपद से पूछें।');
   String get notAllowed =>

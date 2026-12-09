@@ -27,7 +27,10 @@ abstract class ApprovalsBackend {
   Future<void> reject(FieldSubmission sub, String reason);
 
   Future<List<FieldUser>> fieldUsers();
-  Future<void> decideFieldUser(String email, {required bool approve});
+
+  /// Approves or blocks one request, by its row id ([FieldUser.id]): a
+  /// name-only sign-in has no email to go by.
+  Future<void> decideFieldUser(String id, {required bool approve});
   Future<List<String>> roster();
   Future<void> addToRoster(String name);
   Future<void> hideFromRoster(String name);
@@ -65,8 +68,8 @@ class LiveApprovalsBackend implements ApprovalsBackend {
   Future<List<FieldUser>> fieldUsers() => _svc.fieldUsers();
 
   @override
-  Future<void> decideFieldUser(String email, {required bool approve}) =>
-      _svc.decideFieldUser(email, approve: approve);
+  Future<void> decideFieldUser(String id, {required bool approve}) =>
+      _svc.decideFieldUser(id, approve: approve);
 
   @override
   Future<List<String>> roster() => _svc.roster();

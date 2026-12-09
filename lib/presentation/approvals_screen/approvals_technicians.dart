@@ -71,9 +71,10 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
     }
   }
 
+  /// By the row's id: a name-only sign-in has no email.
   void _decide(FieldUser u, bool approve) => _run(
-        'u:${u.email}',
-        () => widget.backend.decideFieldUser(u.email, approve: approve),
+        'u:${u.id}',
+        () => widget.backend.decideFieldUser(u.id, approve: approve),
         approve
             ? '${_who(u)} can now send entries from the field app.'
             : '${_who(u)} is blocked from the field app.',
@@ -86,7 +87,8 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
     if (mounted) _newName.clear();
   }
 
-  static String _who(FieldUser u) => u.name.trim().isEmpty ? u.email : u.name.trim();
+  static String _who(FieldUser u) =>
+      u.displayName.trim().isNotEmpty ? u.displayName.trim() : (u.email ?? 'No name given');
 
   @override
   Widget build(BuildContext context) {
@@ -103,7 +105,8 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
         children: [
           _centre(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const Text(
-                'Technicians use the TrackLog Field app. Approve an account here before it can send entries.',
+                'Technicians sign in to the TrackLog Field app with just their name. '
+                'Each phone asks here, and can send entries only once you approve it.',
                 style: TextStyle(color: kApMuted, fontSize: 13)),
             const SizedBox(height: 14),
             if (_usersError != null)
@@ -115,26 +118,26 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
                 if (asking.isEmpty) _empty('Nobody is waiting.'),
                 for (final u in asking)
                   _userRow(u, [
-                    _btn('Approve', kApTeal, () => _decide(u, true), Key('approve-${u.email}'),
-                        filled: true, busy: _busy.contains('u:${u.email}')),
-                    _btn('Block', kApRed, () => _decide(u, false), Key('block-${u.email}'),
-                        busy: _busy.contains('u:${u.email}')),
+                    _btn('Approve', kApTeal, () => _decide(u, true), Key('approve-${u.id}'),
+                        filled: true, busy: _busy.contains('u:${u.id}')),
+                    _btn('Block', kApRed, () => _decide(u, false), Key('block-${u.id}'),
+                        busy: _busy.contains('u:${u.id}')),
                   ]),
               ]),
               _section('CAN SEND ENTRIES (${approved.length})', [
                 if (approved.isEmpty) _empty('No technicians yet.'),
                 for (final u in approved)
                   _userRow(u, [
-                    _btn('Block', kApRed, () => _decide(u, false), Key('block-${u.email}'),
-                        busy: _busy.contains('u:${u.email}')),
+                    _btn('Block', kApRed, () => _decide(u, false), Key('block-${u.id}'),
+                        busy: _busy.contains('u:${u.id}')),
                   ]),
               ]),
               if (blocked.isNotEmpty)
                 _section('BLOCKED (${blocked.length})', [
                   for (final u in blocked)
                     _userRow(u, [
-                      _btn('Let back in', kApTeal, () => _decide(u, true), Key('unblock-${u.email}'),
-                          busy: _busy.contains('u:${u.email}')),
+                      _btn('Let back in', kApTeal, () => _decide(u, true), Key('unblock-${u.id}'),
+                          busy: _busy.contains('u:${u.id}')),
                     ]),
                 ]),
             ],
@@ -206,9 +209,12 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
 
   Widget _empty(String t) => Text(t, style: const TextStyle(color: kApMuted, fontSize: 13));
 
+  /// Name, then phone if given, "asked on 8 Dec 2026", and the email only for
+  /// an older email account (a name-only sign-in has none).
   Widget _userRow(FieldUser u, List<Widget> buttons) {
     final when = u.requestedAt == null ? null : DateFormat('d MMM yyyy').format(u.requestedAt!.toLocal());
     return Padding(
+      key: Key('user-${u.id}'),
       padding: const EdgeInsets.only(bottom: 10),
       child: Wrap(
         spacing: 12,
@@ -222,9 +228,9 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
               Text(_who(u), style: const TextStyle(color: kApText, fontSize: 15, fontWeight: FontWeight.w700)),
               Text(
                 [
-                  u.email,
                   if ((u.phone ?? '').trim().isNotEmpty) u.phone!.trim(),
-                  if (when != null) 'asked $when',
+                  if (when != null) 'asked on $when',
+                  if ((u.email ?? '').trim().isNotEmpty) u.email!.trim(),
                 ].join(' · '),
                 style: const TextStyle(color: kApMuted, fontSize: 12),
               ),

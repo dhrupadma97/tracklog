@@ -8,7 +8,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
@@ -23,8 +22,6 @@ import '../../services/project_registry.dart';
 import '../../services/project_status_service.dart';
 import '../../services/supabase_service.dart';
 
-enum SignUpOutcome { signedIn, confirmEmail, alreadyExists }
-
 /// A programme the technician can file the day under.
 class FieldProgramme {
   final String name;
@@ -34,9 +31,13 @@ class FieldProgramme {
 
 abstract class FieldBackend {
   bool get isSignedIn;
+
+  /// The account's email. Null for a name-only sign-in, which has none.
   String? get email;
 
-  /// The name given when the account was made, if any.
+  /// The technician's name: from their access request, or the one typed at
+  /// sign-in. Sent with each entry as `submitted_name` ("From …" on the
+  /// owner's side).
   String? get accountName;
 
   /// Fires true / false when the account signs in or out (also when the
@@ -46,9 +47,10 @@ abstract class FieldBackend {
   /// Fires when the phone gets a connection back.
   Stream<void> get backOnline;
 
-  Future<void> signIn(String email, String password);
-  Future<SignUpOutcome> signUp(String name, String email, String password);
-  Future<void> sendPasswordReset(String email);
+  /// The only sign-in (9 Dec 2026): a name. Signs this phone in and asks
+  /// the owner for access. May throw with the phone already signed in (the
+  /// request did not go); calling it again then reuses that sign-in.
+  Future<void> signInWithName(String name);
   Future<void> signOut();
 
   Future<FieldAccess> access();
@@ -72,7 +74,20 @@ abstract class FieldBackend {
 }
 
 /// What kind of failure, so it can be said in plain words.
-enum FieldErrorKind { noSignal, wrongPassword, emailNotConfirmed, notSetUp, notAllowed, alreadyDecided, other }
+enum FieldErrorKind {
+  noSignal,
+
+  /// Name-only sign-in is switched off in Supabase (anonymous sign-ins
+  /// disabled, or a captcha required that the app cannot show).
+  signInOff,
+
+  /// Supabase's limit on new sign-ins from one network was hit.
+  tooManyTries,
+  notSetUp,
+  notAllowed,
+  alreadyDecided,
+  other,
+}
 
 FieldErrorKind classifyFieldError(Object e) {
   if (e is FieldAlreadyDecided) return FieldErrorKind.alreadyDecided;
@@ -88,11 +103,20 @@ FieldErrorKind classifyFieldError(Object e) {
   if (e is AuthException) {
     final code = (e.code ?? '').toLowerCase();
     final msg = e.message.toLowerCase();
-    if (code == 'invalid_credentials' || msg.contains('invalid login')) {
-      return FieldErrorKind.wrongPassword;
+    // Supabase answers 422 "Anonymous sign-ins are disabled"
+    // (anonymous_provider_disabled) while the setting is off. New sign-ups
+    // switched off, or a captcha demanded, stop it the same way.
+    if (code == 'anonymous_provider_disabled' ||
+        code == 'signup_disabled' ||
+        code == 'captcha_failed' ||
+        msg.contains('anonymous sign-ins are disabled') ||
+        msg.contains('signups not allowed')) {
+      return FieldErrorKind.signInOff;
     }
-    if (code == 'email_not_confirmed' || msg.contains('not confirmed')) {
-      return FieldErrorKind.emailNotConfirmed;
+    if (code == 'over_request_rate_limit' ||
+        e.statusCode == '429' ||
+        msg.contains('rate limit')) {
+      return FieldErrorKind.tooManyTries;
     }
   }
   if (type.contains('RetryableFetch') ||
@@ -145,12 +169,21 @@ class LiveFieldBackend implements FieldBackend {
   bool get isSignedIn => _user != null;
 
   @override
-  String? get email => _user?.email;
+  String? get email {
+    final u = _user;
+    final e = u?.email?.trim();
+    // A name-only (anonymous) account has none; Supabase may give ''.
+    return u == null || u.isAnonymous || e == null || e.isEmpty ? null : e;
+  }
 
+  /// The name on the access request (what the owner approved), else the
+  /// one in the account's metadata: `display_name` from a name-only
+  /// sign-in, `engineer_name` from an older email account.
   @override
   String? get accountName {
-    final n = _user?.userMetadata?['engineer_name'];
-    return n is String && n.trim().isNotEmpty ? n.trim() : null;
+    String? clean(Object? v) => v is String && v.trim().isNotEmpty ? v.trim() : null;
+    final meta = _user?.userMetadata;
+    return clean(_svc.ownName) ?? clean(meta?['display_name']) ?? clean(meta?['engineer_name']);
   }
 
   @override
@@ -175,30 +208,7 @@ class LiveFieldBackend implements FieldBackend {
   }
 
   @override
-  Future<void> signIn(String email, String password) =>
-      EngineerAuthService.instance.signIn(email: email.trim(), password: password);
-
-  @override
-  Future<SignUpOutcome> signUp(String name, String email, String password) async {
-    // engineer_profiles.engineer_id is filled from this; the sign-up trigger
-    // needs it unique, so a technician gets FLD- and six random characters.
-    final r = Random.secure();
-    final tag = List.generate(6, (_) => '0123456789ABCDEF'[r.nextInt(16)]).join();
-    final res = await EngineerAuthService.instance.signUp(
-      engineerName: name.trim(),
-      engineerId: 'FLD-$tag',
-      email: email.trim(),
-      password: password,
-    );
-    // An address that already has an account comes back with no identities.
-    if (res.user?.identities?.isEmpty ?? false) return SignUpOutcome.alreadyExists;
-    if (res.session == null) return SignUpOutcome.confirmEmail;
-    return SignUpOutcome.signedIn;
-  }
-
-  @override
-  Future<void> sendPasswordReset(String email) =>
-      _db.auth.resetPasswordForEmail(email.trim(), redirectTo: SupabaseService.appUrl);
+  Future<void> signInWithName(String name) => _svc.signInWithName(name);
 
   @override
   Future<void> signOut() => EngineerAuthService.instance.signOut();

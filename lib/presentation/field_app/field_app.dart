@@ -130,16 +130,47 @@ class _FieldGateState extends State<FieldGate> {
     if (mounted) setState(() => _stage = _Stage.signedOut);
   }
 
+  /// Every Sign out except the blocked page's asks first. A name-only
+  /// sign-in cannot be got back: signing in again is a new request that
+  /// Dhrupad has to approve again.
+  Future<void> _confirmSignOut() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final s = ctx.fs;
+        return AlertDialog(
+          key: const Key('signout-confirm'),
+          title: Text(s.signOutTitle),
+          content: Text(s.signOutBody, style: const TextStyle(fontSize: 18)),
+          actions: [
+            TextButton(
+                key: const Key('signout-cancel'),
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(s.cancel)),
+            FilledButton(
+                key: const Key('signout-ok'),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(s.signOut)),
+          ],
+        );
+      },
+    );
+    if (ok == true && mounted) await _signOut();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.fs;
     switch (_stage) {
       case _Stage.signedOut:
+        // After Continue the gate reads the new request: the waiting page.
         return FieldSignInScreen(onSignedIn: _check);
       case _Stage.ready:
-        return FieldHome(onSignOut: _signOut);
+        return FieldHome(onSignOut: _confirmSignOut);
       case _Stage.none:
-        return _AskAccessScreen(onSent: _check, onSignOut: _signOut);
+        // Signed in but no request on record: the one made at sign-in did
+        // not go through. Filled in from the name given then.
+        return _AskAccessScreen(onSent: _check, onSignOut: _confirmSignOut);
       case _Stage.checking:
         return _Frame(
           onSignOut: null,
@@ -151,7 +182,7 @@ class _FieldGateState extends State<FieldGate> {
         );
       case _Stage.requested:
         return _Frame(
-          onSignOut: _signOut,
+          onSignOut: _confirmSignOut,
           child: BigMessage(
             key: const Key('access-waiting'),
             icon: Icons.hourglass_empty,
@@ -171,11 +202,15 @@ class _FieldGateState extends State<FieldGate> {
                 icon: const Icon(Icons.refresh),
                 label: Text(s.refresh),
               ),
-              OutlinedButton(onPressed: _signOut, child: Text(s.signOut)),
+              OutlinedButton(
+                  key: const Key('waiting-sign-out'),
+                  onPressed: _confirmSignOut,
+                  child: Text(s.signOut)),
             ],
           ),
         );
       case _Stage.blocked:
+        // Nothing to lose here, so Sign out does not ask.
         return _Frame(
           onSignOut: _signOut,
           child: BigMessage(
@@ -189,7 +224,7 @@ class _FieldGateState extends State<FieldGate> {
         );
       case _Stage.error:
         return _Frame(
-          onSignOut: _signOut,
+          onSignOut: _confirmSignOut,
           child: BigMessage(
             icon: Icons.cloud_off,
             colour: FieldColors.amber,
@@ -197,7 +232,7 @@ class _FieldGateState extends State<FieldGate> {
             actions: [
               FilledButton.icon(
                   onPressed: _check, icon: const Icon(Icons.refresh), label: Text(s.retry)),
-              OutlinedButton(onPressed: _signOut, child: Text(s.signOut)),
+              OutlinedButton(onPressed: _confirmSignOut, child: Text(s.signOut)),
             ],
           ),
         );
@@ -230,6 +265,8 @@ class _Frame extends StatelessWidget {
 }
 
 /// One small form: name (filled in from the account) and an optional phone.
+/// Normally never seen: Continue on the sign-in screen sends the request.
+/// It is the way back when that request did not go through.
 class _AskAccessScreen extends StatefulWidget {
   final Future<Object?> Function() onSent;
   final VoidCallback onSignOut;

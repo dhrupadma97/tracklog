@@ -28,22 +28,48 @@ enum FieldAccess {
   none,
 }
 
-/// One technician account, as the owner sees it.
+/// One technician's access request (a row in `field_users`), as the owner
+/// sees it. A name-only sign-in (9 Dec 2026) has no email; older accounts
+/// made with an email and password do.
 class FieldUser {
-  final String email;
-  final String name;
+  /// The row's own id. Approve and Block act on this.
+  final String id;
+
+  /// The sign-in it belongs to (`auth.uid()`). Null on an older email row
+  /// the migration could not link.
+  final String? userId;
+  final String? email;
+  final String displayName;
   final String? phone;
   final String status;
   final DateTime? requestedAt;
-  const FieldUser(this.email, this.name, this.phone, this.status, this.requestedAt);
 
-  factory FieldUser.fromJson(Map<String, dynamic> j) => FieldUser(
-        j['email'] as String,
-        (j['display_name'] as String?) ?? '',
-        j['phone'] as String?,
-        (j['status'] as String?) ?? 'requested',
-        DateTime.tryParse((j['requested_at'] as String?) ?? ''),
-      );
+  const FieldUser({
+    required this.id,
+    this.userId,
+    this.email,
+    this.displayName = '',
+    this.phone,
+    this.status = 'requested',
+    this.requestedAt,
+  });
+
+  factory FieldUser.fromJson(Map<String, dynamic> j) {
+    String? text(Object? v) {
+      final t = v is String ? v.trim() : null;
+      return t == null || t.isEmpty ? null : t;
+    }
+
+    return FieldUser(
+      id: '${j['id']}',
+      userId: text(j['user_id']),
+      email: text(j['email']),
+      displayName: text(j['display_name']) ?? '',
+      phone: text(j['phone']),
+      status: text(j['status']) ?? 'requested',
+      requestedAt: DateTime.tryParse(text(j['requested_at']) ?? ''),
+    );
+  }
 }
 
 /// What an approval needs to know about the muster for one day.
@@ -82,14 +108,59 @@ class FieldSubmissionService {
 
   // ── Access ──────────────────────────────────────────────────────────────
 
+  /// This account's email, or null when it has none. A name-only sign-in
+  /// (anonymous) has none; Supabase may report it as an empty string.
+  String? get _ownEmail {
+    final user = _db.auth.currentUser;
+    final e = user?.email?.trim();
+    return user == null || user.isAnonymous || e == null || e.isEmpty ? null : e;
+  }
+
+  /// The name on this account's own `field_users` row, as last read by
+  /// [access] (kept with the user id, so it never carries over to the
+  /// next account signed in on the phone).
+  String? get ownName {
+    final own = _ownRow;
+    return own != null && own.userId == _db.auth.currentUser?.id ? own.name : null;
+  }
+
+  ({String userId, String? name})? _ownRow;
+
+  /// Where this account stands.
+  ///
+  /// A name-only sign-in (anonymous) is looked up by its user id only. The
+  /// database hides `tracklog_writers` from such an account, so the writer
+  /// check would answer "no" after a wasted call. Email accounts keep the
+  /// writer check, then their row by user id or, for a row made before user
+  /// ids were recorded, by email.
   Future<FieldAccess> access() async {
-    if (_db.auth.currentUser == null) return FieldAccess.none;
-    if (await EngineerAuthService.instance.canWrite(refresh: true)) return FieldAccess.writer;
-    final row = await _db
-        .from('field_users')
-        .select('status')
-        .ilike('email', _email ?? '')
-        .maybeSingle();
+    final user = _db.auth.currentUser;
+    if (user == null) return FieldAccess.none;
+    Map<String, dynamic>? row;
+    if (user.isAnonymous) {
+      row = await _db
+          .from('field_users')
+          .select('status, display_name')
+          .eq('user_id', user.id)
+          .maybeSingle();
+    } else {
+      if (await EngineerAuthService.instance.canWrite(refresh: true)) return FieldAccess.writer;
+      row = await _db
+          .from('field_users')
+          .select('status, display_name')
+          .eq('user_id', user.id)
+          .maybeSingle();
+      final email = _ownEmail;
+      if (row == null && email != null) {
+        row = await _db
+            .from('field_users')
+            .select('status, display_name')
+            .ilike('email', email)
+            .maybeSingle();
+      }
+    }
+    final name = (row?['display_name'] as String?)?.trim();
+    _ownRow = (userId: user.id, name: name == null || name.isEmpty ? null : name);
     return switch (row?['status'] as String?) {
       'approved' => FieldAccess.technician,
       'requested' => FieldAccess.requested,
@@ -98,14 +169,41 @@ class FieldSubmissionService {
     };
   }
 
+  /// Asks the owner for access. `user_id` is filled by the database
+  /// (`auth.uid()`); the email goes in only when the account has one.
   Future<void> requestAccess({required String name, String? phone}) async {
-    final email = _email;
-    if (email == null) throw StateError('Not signed in');
+    if (_db.auth.currentUser == null) throw StateError('Not signed in');
+    final email = _ownEmail;
     await _db.from('field_users').insert({
-      'email': email.toLowerCase(),
       'display_name': name.trim(),
       if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+      if (email != null) 'email': email.toLowerCase(),
     });
+  }
+
+  /// The technician's only sign-in (the owner, 9 Dec 2026): a name. Signs
+  /// the phone in anonymously with the name in the account's metadata, then
+  /// asks for access. The session stays on the phone, so this is done once
+  /// per install.
+  ///
+  /// If the sign-in works but the request does not (no signal, say), the
+  /// error is thrown with the phone already signed in. A second call reuses
+  /// that sign-in rather than making another account; and if the app is
+  /// closed instead, the next open finds no request ([FieldAccess.none]) and
+  /// shows the ask form, filled in from the metadata.
+  Future<void> signInWithName(String name) async {
+    final n = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (n.isEmpty) throw ArgumentError.value(name, 'name', 'is empty');
+    if (_db.auth.currentUser == null) {
+      await _db.auth.signInAnonymously(data: {'display_name': n});
+    }
+    try {
+      await requestAccess(name: n);
+    } on PostgrestException catch (e) {
+      // 23505: the request is already there, from a try whose answer was
+      // lost. Nothing more to do; the gate reads where it stands.
+      if (e.code != '23505') rethrow;
+    }
   }
 
   // ── Technician side ─────────────────────────────────────────────────────
@@ -477,17 +575,29 @@ class FieldSubmissionService {
     }
   }
 
+  /// Every access request, newest first.
   Future<List<FieldUser>> fieldUsers() async {
     final rows = await _db.from('field_users').select().order('requested_at', ascending: false);
     return [for (final r in (rows as List)) FieldUser.fromJson(r.cast<String, dynamic>())];
   }
 
-  Future<void> decideFieldUser(String email, {required bool approve}) async {
-    await _db.from('field_users').update({
-      'status': approve ? 'approved' : 'blocked',
-      'decided_by': _email,
-      'decided_at': DateTime.now().toUtc().toIso8601String(),
-    }).eq('email', email);
+  /// Approves or blocks the request with row id [id]. By id, not email: a
+  /// name-only sign-in has no email.
+  Future<void> decideFieldUser(String id, {required bool approve}) async {
+    final rows = await _db
+        .from('field_users')
+        .update({
+          'status': approve ? 'approved' : 'blocked',
+          'decided_by': _email,
+          'decided_at': DateTime.now().toUtc().toIso8601String(),
+        })
+        .eq('id', id)
+        .select('id');
+    // No row back: it was removed meanwhile, or the update was not allowed.
+    // Saying "approved" then would be wrong.
+    if ((rows as List).isEmpty) {
+      throw StateError('That request is no longer there. Pull down to reload the list.');
+    }
   }
 
   /// Roster names, for the owner to keep tidy.

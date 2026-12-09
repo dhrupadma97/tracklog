@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-import 'field_backend.dart';
 import 'field_scope.dart';
-import 'field_strings.dart';
 import 'field_widgets.dart';
 
-/// Sign in, or make an account. Email and password only.
+/// The technician's sign-in: a name, nothing else (the owner, 9 Dec 2026).
+/// No email, no password, no account to make. Continue signs the phone in
+/// and asks Dhrupad for access; the sign-in then stays on the phone.
 class FieldSignInScreen extends StatefulWidget {
+  /// Called once the phone is signed in and the request has gone. The gate
+  /// then reads where the account stands (the waiting page).
   final VoidCallback onSignedIn;
   const FieldSignInScreen({super.key, required this.onSignedIn});
 
@@ -17,67 +20,45 @@ class FieldSignInScreen extends StatefulWidget {
 class _FieldSignInScreenState extends State<FieldSignInScreen> {
   final _form = GlobalKey<FormState>();
   final _name = TextEditingController();
-  final _email = TextEditingController();
-  final _password = TextEditingController();
-  bool _signUp = false;
-  bool _hidden = true;
   bool _busy = false;
 
-  /// Worked out in build, so it follows a change of language.
-  String Function(FieldStrings s)? _error;
-  String Function(FieldStrings s)? _info;
+  /// Kept as the error itself, so its words follow a change of language.
+  Object? _error;
 
   @override
   void dispose() {
     _name.dispose();
-    _email.dispose();
-    _password.dispose();
     super.dispose();
   }
 
-
   Future<void> _submit() async {
+    if (_busy) return;
     if (!(_form.currentState?.validate() ?? false)) return;
     final backend = context.fieldBackend;
     setState(() {
       _busy = true;
       _error = null;
-      _info = null;
     });
     try {
-      if (_signUp) {
-        final email = _email.text.trim();
-        switch (await backend.signUp(_name.text, email, _password.text)) {
-          case SignUpOutcome.alreadyExists:
-            _error = (s) => s.alreadyAccount;
-          case SignUpOutcome.confirmEmail:
-            _info = (s) => s.checkEmailToConfirm(email);
-            _signUp = false;
-          case SignUpOutcome.signedIn:
-            widget.onSignedIn();
-        }
-      } else {
-        await backend.signIn(_email.text, _password.text);
-        widget.onSignedIn();
-      }
+      // If this fails after the phone is signed in (the request did not
+      // go), the error shows here and Continue tries again on the same
+      // sign-in. Closed instead, the app opens on the ask form next time.
+      await backend.signInWithName(_name.text);
+      if (!mounted) return;
+      widget.onSignedIn();
     } catch (e) {
-      _error = (s) => fieldErrorText(s, e);
+      if (mounted) setState(() => _error = e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
-
-  Future<void> _forgot() => showDialog<void>(
-        context: context,
-        builder: (_) => _ResetDialog(email: _email.text.trim()),
-      );
 
   @override
   Widget build(BuildContext context) {
     final s = context.fs;
     return Scaffold(
       appBar: AppBar(
-        title: Text(_signUp ? s.createAccountTitle : s.appTitle),
+        title: Text(s.appTitle),
         actions: const [LangSwitch(), SizedBox(width: 6)],
       ),
       body: SafeArea(
@@ -88,204 +69,65 @@ class _FieldSignInScreenState extends State<FieldSignInScreen> {
               constraints: const BoxConstraints(maxWidth: 460),
               child: Form(
                 key: _form,
-                child: AutofillGroup(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    const Icon(Icons.how_to_reg, size: 64, color: FieldColors.teal),
-                    const SizedBox(height: 10),
-                    Text(_signUp ? s.createAccountTitle : s.signInTitle,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 6),
-                    Text(_signUp ? s.createAccountIntro : s.signInIntro,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 18, color: FieldColors.inkSoft)),
-                    const SizedBox(height: 24),
-                    if (_info != null) ...[
-                      Notice(
-                          icon: Icons.mark_email_read_outlined,
-                          text: _info!(s),
-                          fg: FieldColors.green,
-                          bg: FieldColors.greenSoft),
-                      const SizedBox(height: 16),
-                    ],
-                    if (_signUp) ...[
-                      TextFormField(
-                        key: const Key('signup-name'),
-                        controller: _name,
-                        textCapitalization: TextCapitalization.words,
-                        autofillHints: const [AutofillHints.name],
-                        style: const TextStyle(fontSize: 19),
-                        decoration: InputDecoration(labelText: s.yourName),
-                        validator: (v) => (v ?? '').trim().isEmpty ? s.needName : null,
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-                    TextFormField(
-                      key: const Key('signin-email'),
-                      controller: _email,
-                      keyboardType: TextInputType.emailAddress,
-                      autocorrect: false,
-                      autofillHints: const [AutofillHints.email],
-                      style: const TextStyle(fontSize: 19),
-                      decoration: InputDecoration(labelText: s.email),
-                      validator: (v) {
-                        final t = (v ?? '').trim();
-                        if (t.isEmpty) return s.needEmail;
-                        if (!_emailRe.hasMatch(t)) return s.badEmail;
-                        return null;
-                      },
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  const Icon(Icons.badge_outlined, size: 64, color: FieldColors.teal),
+                  const SizedBox(height: 10),
+                  Text(s.appTitle,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 8),
+                  Text(s.signInIntro,
+                      key: const Key('signin-intro'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 18, color: FieldColors.inkSoft)),
+                  const SizedBox(height: 24),
+                  TextFormField(
+                    key: const Key('signin-name'),
+                    controller: _name,
+                    enabled: !_busy,
+                    textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.done,
+                    autocorrect: false,
+                    autofillHints: const [AutofillHints.name],
+                    inputFormatters: [LengthLimitingTextInputFormatter(60)],
+                    style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
+                    decoration: InputDecoration(
+                      labelText: s.yourName,
+                      labelStyle: const TextStyle(fontSize: 20, color: FieldColors.inkSoft),
+                      prefixIcon: const Icon(Icons.person_outline, size: 30),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
                     ),
+                    onFieldSubmitted: (_) => _submit(),
+                    validator: (v) => (v ?? '').trim().isEmpty ? s.needName : null,
+                  ),
+                  if (_error != null) ...[
                     const SizedBox(height: 16),
-                    TextFormField(
-                      key: const Key('signin-password'),
-                      controller: _password,
-                      obscureText: _hidden,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      autofillHints: [_signUp ? AutofillHints.newPassword : AutofillHints.password],
-                      style: const TextStyle(fontSize: 19),
-                      decoration: InputDecoration(
-                        labelText: s.password,
-                        suffixIcon: IconButton(
-                          key: const Key('signin-show-password'),
-                          iconSize: 28,
-                          tooltip: _hidden ? s.showPassword : s.hidePassword,
-                          onPressed: () => setState(() => _hidden = !_hidden),
-                          icon: Icon(_hidden ? Icons.visibility : Icons.visibility_off),
-                        ),
-                      ),
-                      onFieldSubmitted: (_) => _submit(),
-                      validator: (v) {
-                        if ((v ?? '').isEmpty) return s.needPassword;
-                        if (_signUp && v!.length < 6) return s.shortPassword;
-                        return null;
-                      },
-                    ),
-                    if (_error != null) ...[
-                      const SizedBox(height: 16),
-                      Notice(
-                          icon: Icons.error_outline,
-                          text: _error!(s),
-                          fg: FieldColors.red,
-                          bg: FieldColors.redSoft),
-                    ],
-                    const SizedBox(height: 22),
-                    FilledButton(
-                      key: const Key('signin-submit'),
-                      onPressed: _busy ? null : _submit,
-                      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(60)),
-                      child: _busy
-                          ? const SizedBox(
-                              width: 26, height: 26, child: CircularProgressIndicator(strokeWidth: 3))
-                          : Text(_signUp ? s.createButton : s.signInButton),
-                    ),
-                    if (!_signUp) ...[
-                      const SizedBox(height: 8),
-                      TextButton(
-                          key: const Key('signin-forgot'),
-                          onPressed: _busy ? null : _forgot,
-                          child: Text(s.forgotPassword)),
-                    ],
-                    const SizedBox(height: 8),
-                    OutlinedButton(
-                      key: const Key('signin-toggle'),
-                      onPressed: _busy
-                          ? null
-                          : () => setState(() {
-                                _signUp = !_signUp;
-                                _error = null;
-                                _info = null;
-                              }),
-                      child: Text(_signUp ? s.haveAccount : s.newHere, textAlign: TextAlign.center),
-                    ),
-                  ]),
-                ),
+                    Notice(
+                        key: const Key('signin-error'),
+                        icon: Icons.error_outline,
+                        text: fieldErrorText(s, _error!),
+                        fg: FieldColors.red,
+                        bg: FieldColors.redSoft),
+                  ],
+                  const SizedBox(height: 22),
+                  FilledButton(
+                    key: const Key('signin-continue'),
+                    onPressed: _busy ? null : _submit,
+                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(64)),
+                    child: _busy
+                        ? const SizedBox(
+                            key: Key('signin-busy'),
+                            width: 28,
+                            height: 28,
+                            child: CircularProgressIndicator(strokeWidth: 3))
+                        : Text(s.continueButton),
+                  ),
+                ]),
               ),
             ),
           ),
         ),
       ),
-    );
-  }
-}
-
-final _emailRe = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-
-/// "Forgot password": sends Supabase's reset link to the address given.
-/// The link opens the TrackLog website, where the new password is set.
-class _ResetDialog extends StatefulWidget {
-  final String email;
-  const _ResetDialog({required this.email});
-
-  @override
-  State<_ResetDialog> createState() => _ResetDialogState();
-}
-
-class _ResetDialogState extends State<_ResetDialog> {
-  late final _ctrl = TextEditingController(text: widget.email);
-  String Function(FieldStrings s)? _msg;
-  bool _ok = false;
-  bool _busy = false;
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _send() async {
-    final backend = context.fieldBackend;
-    final email = _ctrl.text.trim();
-    if (!_emailRe.hasMatch(email)) {
-      setState(() => _msg = (s) => s.badEmail);
-      return;
-    }
-    setState(() => _busy = true);
-    try {
-      await backend.sendPasswordReset(email);
-      _ok = true;
-      _msg = (s) => s.resetSent(email);
-    } catch (e) {
-      _msg = (s) => fieldErrorText(s, e);
-    }
-    if (mounted) setState(() => _busy = false);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.fs;
-    return AlertDialog(
-      title: Text(s.resetTitle),
-      content: SingleChildScrollView(
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(s.resetIntro, style: const TextStyle(fontSize: 17)),
-          const SizedBox(height: 14),
-          TextField(
-            key: const Key('reset-email'),
-            controller: _ctrl,
-            keyboardType: TextInputType.emailAddress,
-            autocorrect: false,
-            decoration: InputDecoration(labelText: s.email),
-          ),
-          if (_msg != null) ...[
-            const SizedBox(height: 12),
-            Text(_msg!(s),
-                style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: _ok ? FieldColors.green : FieldColors.red)),
-          ],
-        ]),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(_ok ? s.ok : s.cancel)),
-        if (!_ok)
-          FilledButton(
-            key: const Key('reset-send'),
-            onPressed: _busy ? null : _send,
-            child: Text(s.sendLink),
-          ),
-      ],
     );
   }
 }

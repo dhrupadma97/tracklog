@@ -3,10 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show AuthException;
+import 'package:supabase_flutter/supabase_flutter.dart' show AuthException, AuthRetryableFetchException;
 import 'package:tracklog/presentation/field_app/field_app.dart';
 import 'package:tracklog/presentation/field_app/field_backend.dart';
 import 'package:tracklog/presentation/field_app/field_strings.dart';
+import 'package:tracklog/presentation/field_app/field_widgets.dart' show fieldErrorText;
 import 'package:tracklog/services/field_submission.dart';
 import 'package:tracklog/services/field_submission_service.dart'
     show FieldAccess, FieldRefusal, FieldRefusalReason;
@@ -36,12 +37,27 @@ class FakeBackend implements FieldBackend {
   final sends = <FieldSubmission>[];
   final requests = <(String, String?)>[];
   final withdrawn = <String>[];
-  String? resetFor;
   String? last;
   int flushes = 0;
   final _auth = StreamController<bool>.broadcast();
   final _count = ValueNotifier<int>(0);
   int _ids = 0;
+
+  /// What was passed to signInWithName, one per tap of Continue.
+  final nameSignIns = <String>[];
+
+  /// Accounts made by signing in. A retry after a failed request must reuse
+  /// the sign-in, as FieldSubmissionService.signInWithName does.
+  int accountsMade = 0;
+
+  /// Thrown by the sign-in itself (anonymous sign-ins switched off, say).
+  Object? signInError;
+
+  /// How many access requests fail (no signal) after the sign-in worked.
+  int requestFailures = 0;
+
+  /// Holds the sign-in open, to see the spinner.
+  Completer<void>? signInHold;
 
   @override
   bool get isSignedIn => signedIn;
@@ -51,20 +67,23 @@ class FakeBackend implements FieldBackend {
   Stream<void> get backOnline => const Stream.empty();
 
   @override
-  Future<void> signIn(String email, String password) async {
-    if (password == 'wrong') {
-      throw const AuthException('Invalid login credentials', code: 'invalid_credentials');
+  Future<void> signInWithName(String name) async {
+    nameSignIns.add(name);
+    if (signInHold != null) await signInHold!.future;
+    final n = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (!signedIn) {
+      if (signInError != null) throw signInError!;
+      signedIn = true;
+      accountsMade++;
+      email = null; // a name-only sign-in has no email
+      accountName = n;
     }
-    signedIn = true;
-    this.email = email;
+    if (requestFailures > 0) {
+      requestFailures--;
+      throw Exception('SocketException: Failed host lookup');
+    }
+    await requestAccess(n, null);
   }
-
-  @override
-  Future<SignUpOutcome> signUp(String name, String email, String password) async =>
-      SignUpOutcome.confirmEmail;
-
-  @override
-  Future<void> sendPasswordReset(String email) async => resetFor = email;
 
   @override
   Future<void> signOut() async {
@@ -267,33 +286,35 @@ void main() {
     for (final lang in FieldLang.values) {
       final s = FieldStrings(lang);
 
-      testWidgets('sign in → ask for access → waiting → approved (${_desc(size, lang)})', (t) async {
-        final b = FakeBackend(signedIn: false, accessValue: FieldAccess.none);
+      testWidgets('name-only sign in → waiting → approved → "From" carries the name (${_desc(size, lang)})',
+          (t) async {
+        final b = FakeBackend(signedIn: false, accessValue: FieldAccess.none)
+          ..email = null
+          ..accountName = null;
         await _pump(t, b, size, lang);
+        expect(find.text(s.appTitle), findsWidgets);
         expect(find.text(s.signInIntro), findsOneWidget);
+        expect(find.text(s.yourName), findsOneWidget);
+        expect(find.byKey(const Key('lang-en')), findsOneWidget);
+        expect(find.byKey(const Key('lang-hi')), findsOneWidget);
+        // Only a name: no email, no password, no account to make.
+        expect(find.byType(TextField), findsOneWidget);
+        expect(find.byType(OutlinedButton), findsNothing);
+        expect(find.byType(TextButton), findsNothing);
+        // Big tap targets, inside the screen.
+        final field = t.getRect(find.byKey(const Key('signin-name')));
+        final button = t.getRect(find.byKey(const Key('signin-continue')));
+        expect(field.height, greaterThanOrEqualTo(56));
+        expect(button.height, greaterThanOrEqualTo(56));
+        expect(button.left, greaterThanOrEqualTo(0));
+        expect(button.right, lessThanOrEqualTo(size.width));
 
-        // Show / hide password.
-        await t.enterText(find.byKey(const Key('signin-email')), 'ravi@example.com');
-        await t.enterText(find.byKey(const Key('signin-password')), 'secret1');
-        await _tap(t, 'signin-show-password');
-        expect(t.widget<EditableText>(find.descendant(
-                of: find.byKey(const Key('signin-password')), matching: find.byType(EditableText)))
-            .obscureText, isFalse);
-
-        // Create account mode has the name field.
-        await _tap(t, 'signin-toggle');
-        expect(find.byKey(const Key('signup-name')), findsOneWidget);
-        await _tap(t, 'signin-toggle');
-
-        await _tap(t, 'signin-submit');
-        // Asked for access, name filled in from the account.
-        expect(find.text(s.askIntro), findsOneWidget);
-        expect(t.widget<EditableText>(find.descendant(
-                of: find.byKey(const Key('ask-name')), matching: find.byType(EditableText)))
-            .controller.text, 'Ravi Kumar');
-        await t.enterText(find.byKey(const Key('ask-phone')), '98765 43210');
-        await _tap(t, 'ask-send');
-        expect(b.requests.single, ('Ravi Kumar', '98765 43210'));
+        await t.enterText(find.byKey(const Key('signin-name')), '  Ravi   Kumar ');
+        await _tap(t, 'signin-continue');
+        expect(b.nameSignIns, ['  Ravi   Kumar ']);
+        expect(b.accountsMade, 1);
+        expect(b.requests.single, ('Ravi Kumar', null));
+        // Straight to the waiting page: no second form to fill.
         expect(find.byKey(const Key('access-waiting')), findsOneWidget);
         expect(find.text(s.waitingTitle), findsOneWidget);
 
@@ -304,6 +325,45 @@ void main() {
         await _tap(t, 'access-refresh');
         await _settle(t);
         expect(find.byKey(const Key('head-count')), findsOneWidget);
+
+        // The name typed at sign-in goes with each entry ("From …").
+        await _tap(t, 'person-Suresh Patel');
+        await _tap(t, 'send-button');
+        await _tap(t, 'sent-ok');
+        expect(b.sends.single.submittedName, 'Ravi Kumar');
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('sign-in screen: an empty name is refused (${_desc(size, lang)})', (t) async {
+        final b = FakeBackend(signedIn: false, accessValue: FieldAccess.none);
+        await _pump(t, b, size, lang);
+        await _tap(t, 'signin-continue');
+        expect(find.text(s.needName), findsOneWidget);
+        await t.enterText(find.byKey(const Key('signin-name')), '    ');
+        await _tap(t, 'signin-continue');
+        expect(find.text(s.needName), findsOneWidget);
+        expect(b.nameSignIns, isEmpty);
+        expect(b.signedIn, isFalse);
+        expect(find.byKey(const Key('signin-name')), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('sign-ins switched off in Supabase: said plainly (${_desc(size, lang)})', (t) async {
+        final b = FakeBackend(signedIn: false, accessValue: FieldAccess.none)
+          ..signInError = const AuthException('Anonymous sign-ins are disabled',
+              statusCode: '422', code: 'anonymous_provider_disabled');
+        await _pump(t, b, size, lang);
+        await t.enterText(find.byKey(const Key('signin-name')), 'Ravi Kumar');
+        await _tap(t, 'signin-continue');
+        expect(find.byKey(const Key('signin-error')), findsOneWidget);
+        expect(find.text(s.signInOff), findsOneWidget);
+        expect(b.signedIn, isFalse);
+        expect(b.requests, isEmpty);
+        // Still on the sign-in screen, name kept, ready to try again.
+        expect(t.widget<EditableText>(find.descendant(
+                of: find.byKey(const Key('signin-name')), matching: find.byType(EditableText)))
+            .controller.text, 'Ravi Kumar');
+        expect(t.takeException(), isNull);
       });
 
       testWidgets('a day: tick two, fill every tile, send (${_desc(size, lang)})', (t) async {
@@ -602,31 +662,121 @@ void main() {
     expect(again.value, FieldLang.hi);
   });
 
-  testWidgets('sign-in errors and forgot password, in plain words', (t) async {
-    final b = FakeBackend(signedIn: false);
+  testWidgets('Continue shows a spinner while it works, and cannot be tapped twice', (t) async {
+    final b = FakeBackend(signedIn: false, accessValue: FieldAccess.none)..signInHold = Completer<void>();
     await _pump(t, b, const Size(360, 780), FieldLang.hi);
-    const s = FieldStrings(FieldLang.hi);
-    await _tap(t, 'signin-submit');
-    expect(find.text(s.needEmail), findsOneWidget);
-    await t.enterText(find.byKey(const Key('signin-email')), 'ravi@example.com');
-    await t.enterText(find.byKey(const Key('signin-password')), 'wrong');
-    await _tap(t, 'signin-submit');
-    expect(find.text(s.wrongPassword), findsOneWidget);
-
-    await _tap(t, 'signin-forgot');
-    expect(find.text(s.resetIntro), findsOneWidget);
-    await _tap(t, 'reset-send');
-    expect(b.resetFor, 'ravi@example.com');
-    expect(find.text(s.resetSent('ravi@example.com')), findsOneWidget);
+    await t.enterText(find.byKey(const Key('signin-name')), 'Mohan Lal');
+    await t.tap(find.byKey(const Key('signin-continue')));
+    await t.pump();
+    expect(find.byKey(const Key('signin-busy')), findsOneWidget);
+    expect(t.widget<FilledButton>(find.byKey(const Key('signin-continue'))).onPressed, isNull);
+    await t.tap(find.byKey(const Key('signin-continue')), warnIfMissed: false);
+    await t.pump();
+    expect(b.nameSignIns, ['Mohan Lal']);
+    b.signInHold!.complete();
+    await _settle(t);
+    expect(find.byKey(const Key('access-waiting')), findsOneWidget);
+    expect(b.requests.single, ('Mohan Lal', null));
   });
 
-  testWidgets('a blocked account sees a plain message and Sign out', (t) async {
+  testWidgets('signed in but the request did not go: Continue again reuses the sign-in', (t) async {
+    final b = FakeBackend(signedIn: false, accessValue: FieldAccess.none)..requestFailures = 1;
+    await _pump(t, b, const Size(412, 915), FieldLang.en);
+    const s = FieldStrings(FieldLang.en);
+    await t.enterText(find.byKey(const Key('signin-name')), 'Ravi Kumar');
+    await _tap(t, 'signin-continue');
+    expect(find.text(s.noSignal), findsOneWidget);
+    expect(b.signedIn, isTrue);
+    expect(b.requests, isEmpty);
+    await _tap(t, 'signin-continue');
+    expect(b.accountsMade, 1); // the same sign-in, not a second account
+    expect(b.requests.single, ('Ravi Kumar', null));
+    expect(find.byKey(const Key('access-waiting')), findsOneWidget);
+  });
+
+  for (final lang in FieldLang.values) {
+    testWidgets('next open after a request that did not go: the ask form, filled in (${lang.name})', (t) async {
+      final s = FieldStrings(lang);
+      // Signed in by name earlier (session kept on the phone); no request
+      // on record.
+      final b = FakeBackend(accessValue: FieldAccess.none)
+        ..email = null
+        ..accountName = 'Ravi Kumar';
+      await _pump(t, b, const Size(360, 780), lang);
+      expect(find.text(s.askIntro), findsOneWidget);
+      expect(t.widget<EditableText>(find.descendant(
+              of: find.byKey(const Key('ask-name')), matching: find.byType(EditableText)))
+          .controller.text, 'Ravi Kumar');
+      // No email to show for a name-only sign-in.
+      expect(find.textContaining('@'), findsNothing);
+      await t.enterText(find.byKey(const Key('ask-phone')), '98765 43210');
+      await _tap(t, 'ask-send');
+      expect(b.requests.single, ('Ravi Kumar', '98765 43210'));
+      expect(find.byKey(const Key('access-waiting')), findsOneWidget);
+    });
+
+    testWidgets('Sign out asks first: this phone will need approval again (${lang.name})', (t) async {
+      final s = FieldStrings(lang);
+      final b = FakeBackend()
+        ..email = null
+        ..accountName = 'Ravi Kumar';
+      await _pump(t, b, const Size(360, 780), lang);
+      await _tap(t, 'home-menu');
+      // The name stands in for the email a name-only sign-in does not have.
+      expect(find.text(s.signedInAs('Ravi Kumar')), findsOneWidget);
+      await _tap(t, 'home-sign-out');
+      expect(find.byKey(const Key('signout-confirm')), findsOneWidget);
+      expect(find.text(s.signOutBody), findsOneWidget);
+      await _tap(t, 'signout-cancel');
+      expect(b.signedIn, isTrue);
+      expect(find.byKey(const Key('head-count')), findsOneWidget);
+
+      await _tap(t, 'home-menu');
+      await _tap(t, 'home-sign-out');
+      await _tap(t, 'signout-ok');
+      expect(b.signedIn, isFalse);
+      expect(find.byKey(const Key('signin-name')), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('the waiting page: Sign out asks first', (t) async {
+    final b = FakeBackend(accessValue: FieldAccess.requested);
+    await _pump(t, b, const Size(412, 915), FieldLang.hi);
+    await _tap(t, 'waiting-sign-out');
+    expect(find.text(const FieldStrings(FieldLang.hi).signOutBody), findsOneWidget);
+    await _tap(t, 'signout-ok');
+    expect(b.signedIn, isFalse);
+    expect(find.byKey(const Key('signin-name')), findsOneWidget);
+  });
+
+  testWidgets('a blocked account sees a plain message and Sign out (no question asked)', (t) async {
     final b = FakeBackend(accessValue: FieldAccess.blocked);
     await _pump(t, b, const Size(360, 780), FieldLang.hi);
     expect(find.byKey(const Key('access-blocked')), findsOneWidget);
     expect(find.text(const FieldStrings(FieldLang.hi).blockedTitle), findsOneWidget);
     await t.tap(find.text(const FieldStrings(FieldLang.hi).signOut).last);
     await _settle(t);
-    expect(find.byKey(const Key('signin-email')), findsOneWidget);
+    expect(find.byKey(const Key('signout-confirm')), findsNothing);
+    expect(find.byKey(const Key('signin-name')), findsOneWidget);
+  });
+
+  test('sign-in errors in plain words, in both languages', () {
+    const off = AuthException('Anonymous sign-ins are disabled',
+        statusCode: '422', code: 'anonymous_provider_disabled');
+    expect(classifyFieldError(off), FieldErrorKind.signInOff);
+    // The same answer with no code (an older Supabase).
+    expect(classifyFieldError(const AuthException('Anonymous sign-ins are disabled', statusCode: '422')),
+        FieldErrorKind.signInOff);
+    expect(
+        classifyFieldError(const AuthException('Request rate limit reached',
+            statusCode: '429', code: 'over_request_rate_limit')),
+        FieldErrorKind.tooManyTries);
+    expect(classifyFieldError(AuthRetryableFetchException(message: 'ClientException: Failed host lookup')),
+        FieldErrorKind.noSignal);
+    expect(fieldErrorText(const FieldStrings(FieldLang.en), off),
+        'Sign-in is not switched on yet. Ask Dhrupad.');
+    expect(fieldErrorText(const FieldStrings(FieldLang.hi), off), const FieldStrings(FieldLang.hi).signInOff);
+    expect(const FieldStrings(FieldLang.hi).signInOff, isNot(const FieldStrings(FieldLang.en).signInOff));
   });
 }

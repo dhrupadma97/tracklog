@@ -137,16 +137,20 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
             key: const Key('home-menu'),
             iconSize: 30,
             tooltip: s.signOut,
+            // Sign out asks first (the gate's onSignOut): the phone would
+            // need approval again.
             onSelected: (v) {
               if (v == 'out') widget.onSignOut();
             },
             itemBuilder: (ctx) => [
-              if (_backend.email != null)
+              // A name-only sign-in has no email: show the name instead.
+              if ((_backend.email ?? _backend.accountName) case final who?)
                 PopupMenuItem<String>(
                   enabled: false,
-                  child: Text(s.signedInAs(_backend.email!), style: const TextStyle(fontSize: 15)),
+                  child: Text(s.signedInAs(who), style: const TextStyle(fontSize: 15)),
                 ),
               PopupMenuItem<String>(
+                key: const Key('home-sign-out'),
                 value: 'out',
                 height: 52,
                 child: Row(children: [
