@@ -12,6 +12,33 @@ import '../../services/natrax_service_catalog.dart';
 const String kDefaultTimeIn = '08:30';
 const String kDefaultTimeOut = '17:30';
 
+/// The main technician (the owner, 9 Dec 2026: "Main technical name will be
+/// Kuldeep. So make it as a default"). Filled in at sign-in, always first
+/// on the attendance list, and ticked on a new day, so head count 1 is the
+/// default.
+const String kMainTechnician = 'Kuldeep';
+
+/// The roster's own spelling of the main technician ("Kuldeep Singh"), so
+/// he is not listed twice; [kMainTechnician] when the roster has no Kuldeep.
+String mainTechnicianIn(Iterable<String> roster) {
+  for (final n in roster) {
+    final l = n.trim().toLowerCase();
+    if (l == 'kuldeep' || l.startsWith('kuldeep ')) return n.trim();
+  }
+  return kMainTechnician;
+}
+
+/// Everyone to list for ticking: the main technician first, then [rest]
+/// in order, each once (case-insensitive).
+List<String> attendanceNames(Iterable<String> roster, Iterable<String> rest) {
+  final out = <String>[mainTechnicianIn(roster)];
+  bool has(String n) => out.any((o) => o.trim().toLowerCase() == n.trim().toLowerCase());
+  for (final n in [...roster, ...rest]) {
+    if (n.trim().isNotEmpty && !has(n)) out.add(n);
+  }
+  return out;
+}
+
 /// Services with their own tile on the form; the rest are under "More
 /// NATRAX services".
 const String kBisleriCode = 'S16';
@@ -107,6 +134,9 @@ class FieldDraft {
   final List<OtherItem> other = [];
   String note = '';
 
+  /// Sent from a trial build: never added to the records ([kFieldTrialBuild]).
+  bool trial = kFieldTrialBuild;
+
   FieldDraft({required DateTime date, this.programme}) : date = dayOf(date) {
     dwFrom = this.date;
     dwTo = this.date;
@@ -191,6 +221,7 @@ class FieldDraft {
             FieldItem(o.name.trim(), quantity: o.count.toDouble()),
       ],
       note: note.trim(),
+      trial: trial,
     );
   }
 
@@ -286,6 +317,7 @@ class FieldDraft {
       }
     }
     d.note = p.note;
+    d.trial = p.trial || kFieldTrialBuild;
     return d;
   }
 }

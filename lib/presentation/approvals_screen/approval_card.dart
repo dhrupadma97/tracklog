@@ -80,6 +80,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
       builder: (_) => _ApproveDialog(
         heading: '${_dateLong(_sub.entryDate)} · ${_sub.projectName ?? 'no programme'}',
         total: plan.total,
+        trial: _sub.payload.trial,
         worstCase: plan.lines.any((l) => l.worstCase && !l.leftOut && (l.amount ?? 0) > 0),
       ),
     );
@@ -92,7 +93,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
     try {
       final res = await widget.backend.approve(_sub, plan, note: text.isEmpty ? null : text);
       final saved = mergedSummary(res);
-      widget.onDecided('Approved ${_dateShort(_sub.entryDate)}.${saved.isEmpty ? '' : ' Saved: $saved.'}');
+      widget.onDecided(_sub.payload.trial
+          ? 'Approved ${_dateShort(_sub.entryDate)} (trial entry: nothing added to the records).'
+          : 'Approved ${_dateShort(_sub.entryDate)}.${saved.isEmpty ? '' : ' Saved: $saved.'}');
     } catch (e) {
       if (mounted) setState(() => _error = approvalsErrorText(e));
     } finally {
@@ -223,6 +226,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
         Text(_dateLong(_sub.entryDate),
             style: TextStyle(color: _c.text, fontSize: 18, fontWeight: FontWeight.w800)),
         apChip(_sub.projectName ?? 'No programme', _sub.projectName == null ? _c.amber : _c.teal),
+        if (_sub.payload.trial) apChip('TRIAL · not added', _c.amber, key: const Key('card-trial')),
       ]),
       const SizedBox(height: 4),
       Text(
@@ -437,7 +441,11 @@ class _ApproveDialog extends StatefulWidget {
   final String heading;
   final double total;
   final bool worstCase;
-  const _ApproveDialog({required this.heading, required this.total, required this.worstCase});
+
+  /// A trial entry: approving it adds nothing to the records.
+  final bool trial;
+  const _ApproveDialog(
+      {required this.heading, required this.total, required this.worstCase, this.trial = false});
 
   @override
   State<_ApproveDialog> createState() => _ApproveDialogState();
@@ -462,7 +470,10 @@ class _ApproveDialogState extends State<_ApproveDialog> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(widget.heading, style: TextStyle(color: _c.muted, fontSize: 13)),
           const SizedBox(height: 12),
-          Text('Adds ${inrFull(widget.total)} to the records.',
+          Text(
+              widget.trial
+                  ? 'Trial entry: nothing is added to the records (a real one would add ${inrFull(widget.total)}).'
+                  : 'Adds ${inrFull(widget.total)} to the records.',
               key: const Key('approve-total'),
               style: TextStyle(color: _c.text, fontSize: 16, fontWeight: FontWeight.w700)),
           if (widget.worstCase)

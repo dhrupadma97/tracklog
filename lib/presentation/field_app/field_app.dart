@@ -14,6 +14,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
+import '../../services/field_submission.dart' show kFieldTrialBuild;
 import '../../services/field_submission_service.dart' show FieldAccess;
 import 'field_backend.dart';
 import 'field_home.dart';
@@ -21,6 +22,9 @@ import 'field_scope.dart';
 import 'field_sign_in.dart';
 import 'field_strings.dart';
 import 'field_widgets.dart';
+
+/// How big the text is drawn against the sizes written in the screens.
+const double kFieldTextScale = 0.85;
 
 class FieldApp extends StatefulWidget {
   /// Null in the real app (LiveFieldBackend); a fake in tests.
@@ -47,12 +51,17 @@ class _FieldAppState extends State<FieldApp> {
         title: 'TrackLog Field',
         debugShowCheckedModeBanner: false,
         theme: fieldTheme(),
-        // Big system text is welcome, up to a point the layout still holds.
-        builder: (context, child) => MediaQuery.withClampedTextScaling(
-          minScaleFactor: 1.0,
-          maxScaleFactor: 1.3,
-          child: child!,
-        ),
+        // The owner, 9 Dec 2026: "The font size on phone seems large". Every
+        // size in these screens is drawn at [kFieldTextScale] of what it
+        // says. The phone's own text size still counts, up to 1.2×.
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          final system = (mq.textScaler.scale(100) / 100).clamp(1.0, 1.2);
+          return MediaQuery(
+            data: mq.copyWith(textScaler: TextScaler.linear(system * kFieldTextScale)),
+            child: child!,
+          );
+        },
         home: const FieldGate(),
       ),
     );
@@ -259,7 +268,12 @@ class _Frame extends StatelessWidget {
                 tooltip: s.signOut, iconSize: 28, onPressed: onSignOut, icon: const Icon(Icons.logout)),
         ],
       ),
-      body: SafeArea(child: child),
+      body: SafeArea(
+        child: Column(children: [
+          if (kFieldTrialBuild) const TrialStrip(),
+          Expanded(child: child),
+        ]),
+      ),
     );
   }
 }

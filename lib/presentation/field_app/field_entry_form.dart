@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../services/field_submission.dart';
 import '../../services/field_submission_service.dart' show FieldRefusedException, FieldSubmissionService;
 import '../../services/natrax_service_catalog.dart';
-import '../../services/project_catalog.dart' show ProgrammeStatus;
 import 'field_backend.dart';
 import 'field_draft.dart';
 import 'field_scope.dart';
@@ -53,7 +52,6 @@ class FieldEntryFormState extends State<FieldEntryForm> {
   late FieldDraft _d;
   late String _baseline;
   final Set<String> _open = {};
-  bool _allProgrammes = false;
   bool _sending = false;
   bool _tried = false;
 
@@ -97,8 +95,20 @@ class FieldEntryFormState extends State<FieldEntryForm> {
     ];
   }
 
+  /// A new day: the main technician ticked (head count 1), unless something
+  /// is already waiting or approved for that day, when ticking him again
+  /// could count him twice.
+  FieldDraft _freshDraft(DateTime day, String? programme) {
+    final d = FieldDraft(date: day, programme: programme);
+    final key = dateKeyOf(day);
+    final sent = widget.entries.any((e) =>
+        e.dateKey == key && (e.status == FieldStatus.pending || e.status == FieldStatus.approved));
+    if (!sent) d.tick(mainTechnicianIn(widget.roster), true);
+    return d;
+  }
+
   /// Opens [day]: its waiting entry if it has one (this programme's first),
-  /// otherwise a blank form on the same programme.
+  /// otherwise a new form on the same programme.
   void _loadDay(DateTime day) {
     final waiting = _waitingOn(day);
     final programme = _d.programme ?? _defaultProgramme();
@@ -107,13 +117,21 @@ class FieldEntryFormState extends State<FieldEntryForm> {
       if (e.projectName == programme) match = e;
     }
     match ??= waiting.isEmpty ? null : waiting.first;
-    _d = match != null ? FieldDraft.fromSubmission(match) : FieldDraft(date: day, programme: programme);
+    _d = match != null ? FieldDraft.fromSubmission(match) : _freshDraft(day, programme);
     _baseline = _d.signature;
     _sentWithoutId = false;
     _tried = false;
     _open
       ..clear()
       ..addAll(_filledTiles());
+  }
+
+  /// Called by the Week tab → "Open day". Asks first if this form has
+  /// unsent changes.
+  Future<void> openDay(DateTime day) async {
+    if (dateKeyOf(day) == dateKeyOf(_d.date)) return;
+    await _goTo(dayOf(day));
+    if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
   /// Called by My entries → "Correct it".
@@ -169,18 +187,24 @@ class FieldEntryFormState extends State<FieldEntryForm> {
         }
       }
     }
-    // The entries arrived after the form was made: open the day's waiting one.
-    if (!_editing && !_dirty && _waitingKey(oldWidget.entries) != _waitingKey(widget.entries)) {
+    // The entries (or the roster) arrived after the form was made: open the
+    // day's waiting entry, or tick the main technician as the roster spells
+    // him, or not at all if the day turns out to be sent already.
+    if (!_editing &&
+        !_dirty &&
+        _dayKey(oldWidget.entries, oldWidget.roster) != _dayKey(widget.entries, widget.roster)) {
       _loadDay(_d.date);
     }
   }
 
-  /// Which entries wait on the form's day, to tell whether a reload changed it.
-  String _waitingKey(List<FieldSubmission> entries) {
+  /// What the form's day depends on, to tell whether a reload changed it.
+  String _dayKey(List<FieldSubmission> entries, List<String> roster) {
     final key = dateKeyOf(_d.date);
     return [
+      mainTechnicianIn(roster),
       for (final e in entries)
-        if (e.status == FieldStatus.pending && e.dateKey == key) '${e.clientId}/${e.id}'
+        if ((e.status == FieldStatus.pending || e.status == FieldStatus.approved) && e.dateKey == key)
+          '${e.clientId}/${e.id}/${e.status.name}'
     ].join(',');
   }
 
@@ -486,62 +510,16 @@ class FieldEntryFormState extends State<FieldEntryForm> {
     );
   }
 
-  Widget _programmeChips(FieldStrings s) {
-    final all = widget.programmes;
-    final main = [for (final p in all) if (p.status != ProgrammeStatus.upcoming) p];
-    final shown = _allProgrammes || main.isEmpty ? all : main;
-    final names = [for (final p in shown) p.name];
-    // The entry's own programme always shows, even when it is not offered.
-    final current = _d.programme;
-    if (current != null && !names.contains(current)) names.add(current);
-    final hidden = all.length > shown.length;
-    return Wrap(spacing: 10, runSpacing: 10, children: [
-      for (final n in names) _bigChoice(n, n == current, () => _pickProgramme(n)),
-      if (hidden && !_allProgrammes)
-        _bigChoice('${s.moreProgrammes} …', false, () => setState(() => _allProgrammes = true),
-            key: const Key('programme-more')),
-    ]);
-  }
-
-  Widget _bigChoice(String label, bool on, VoidCallback onTap, {Key? key}) {
-    return Material(
-      color: on ? FieldColors.teal : FieldColors.card,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(28),
-        side: BorderSide(color: on ? FieldColors.teal : FieldColors.line, width: 2),
-      ),
-      child: InkWell(
-        key: key ?? Key('programme-$label'),
-        borderRadius: BorderRadius.circular(28),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 52),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (on) ...[const Icon(Icons.check, color: FieldColors.onTeal, size: 22), const SizedBox(width: 6)],
-            Flexible(
-              child: Text(label,
-                  style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: on ? FieldColors.onTeal : FieldColors.ink)),
-            ),
-          ]),
-        ),
-      ),
-    );
-  }
+  Widget _programmeChips(FieldStrings s) => ProgrammeChips(
+        programmes: widget.programmes,
+        current: _d.programme,
+        onPick: _pickProgramme,
+      );
 
   // ── Attendance ─────────────────────────────────────────────────────────
 
-  List<String> get _names {
-    final out = <String>[];
-    bool has(String n) => out.any((o) => o.trim().toLowerCase() == n.trim().toLowerCase());
-    for (final n in [...widget.roster, ..._d.people.keys, ..._d.addedNames]) {
-      if (!has(n)) out.add(n);
-    }
-    return out;
-  }
+  /// The main technician first, then the roster, then anyone else on this day.
+  List<String> get _names => attendanceNames(widget.roster, [..._d.people.keys, ..._d.addedNames]);
 
   Widget _attendance(FieldStrings s) {
     final names = _names;

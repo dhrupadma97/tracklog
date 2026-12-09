@@ -138,6 +138,8 @@ String approvalsErrorText(Object e) {
 /// reports back after an approval.
 String mergedSummary(Map<String, dynamic>? m) {
   if (m == null) return '';
+  // A trial entry's counts are what it WOULD have saved: nothing was.
+  if (m['trial'] == true) return 'nothing (trial entry)';
   int n(String k) => (m[k] as num?)?.toInt() ?? 0;
   String p(int v, String one, String many) => '$v ${v == 1 ? one : many}';
   return [

@@ -38,6 +38,14 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 
+# The owner's trial run (9 Dec 2026: "Now I will be using as a trial. So just
+# make dummy logs ... when I say okay you make the final production apk").
+# 'true': TrackLog Field marks every entry TRIAL and approving one adds
+# nothing to the records; the APK is named TrackLog-Field-TRIAL.apk and is
+# never published. Set to 'false' for the production build.
+env:
+  FIELD_TRIAL: 'true'
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -136,6 +144,7 @@ jobs:
           flutter build apk --release --flavor field -t lib/main_field.dart \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }} \
+            --dart-define=FIELD_TRIAL=${FIELD_TRIAL} \
             2>&1 | tee "$RUNNER_TEMP/field.log" || {
               MSG=$(grep -A5 -iE "what went wrong|\* where|error:|^e: " "$RUNNER_TEMP/field.log" | tail -45 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
               echo "::error title=Field build failed::${MSG}"
@@ -145,10 +154,11 @@ jobs:
       - name: Name the APKs
         run: |
           mkdir -p out
-          cp build/app/outputs/flutter-apk/app-field-release.apk out/TrackLog-Field.apk
+          if [ "${FIELD_TRIAL}" = "true" ]; then SUFFIX="-TRIAL"; else SUFFIX=""; fi
+          cp build/app/outputs/flutter-apk/app-field-release.apk "out/TrackLog-Field${SUFFIX}.apk"
           cp build/app/outputs/flutter-apk/app-admin-release.apk out/TrackLog-Admin.apk
           VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
-          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${VERSION}${SUFFIX,,}" >> "$GITHUB_ENV"
           ls -l out
 
       - name: Keep the APKs with this run
@@ -159,7 +169,7 @@ jobs:
           retention-days: 30
 
       - name: Publish to the android-latest release
-        if: github.ref == 'refs/heads/main' && steps.key.outputs.signed == 'true'
+        if: github.ref == 'refs/heads/main' && steps.key.outputs.signed == 'true' && env.FIELD_TRIAL != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

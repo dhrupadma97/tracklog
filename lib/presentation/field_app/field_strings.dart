@@ -122,9 +122,59 @@ class FieldStrings {
   String get blockedBody => _t('Speak to Dhrupad if you think this is wrong.',
       'अगर यह गलत लगे तो ध्रुपद से बात करें।');
 
+  // ── Trial build (9 Dec 2026) ───────────────────────────────────────────
+  String get trialStrip => _t('TRIAL: practice entries only. Nothing is added to the records.',
+      'ट्रायल: सिर्फ़ अभ्यास की एंट्री। रिकॉर्ड में कुछ नहीं जुड़ेगा।');
+
   // ── Today's entry ──────────────────────────────────────────────────────
   String get prevDay => _t('Day before', 'पिछला दिन');
   String get nextDay => _t('Next day', 'अगला दिन');
+  String get pickDate => _t('Pick a day', 'दिन चुनें');
+
+  // ── Week: a whole week's attendance at once (9 Dec 2026) ───────────────
+  String get tabWeek => _t('Week', 'हफ़्ता');
+  String get prevWeek => _t('Week before', 'पिछला हफ़्ता');
+  String get nextWeek => _t('Next week', 'अगला हफ़्ता');
+
+  /// '7 – 13 Dec', '30 Nov – 6 Dec' / '7 – 13 दिसंबर'.
+  String weekRange(DateTime a, DateTime b) {
+    final m = isHindi ? _monHi : _monEn;
+    return a.month == b.month
+        ? '${a.day} – ${b.day} ${m[b.month - 1]}'
+        : '${a.day} ${m[a.month - 1]} – ${b.day} ${m[b.month - 1]}';
+  }
+
+  String weekHint(String main) => _t(
+      '$main is ticked on every day (head count 1). Tap a name to add a 2nd or 3rd person on any day.',
+      'हर दिन $main पर टिक है (कुल लोग 1)। किसी दिन दूसरा या तीसरा व्यक्ति जोड़ने के लिए उसके नाम पर टैप करें।');
+  String get sundayHint =>
+      _t('Sunday starts empty. Tick it if anyone worked.', 'रविवार खाली है। अगर किसी ने काम किया तो टिक करें।');
+  String get weekTimesHint => _t(
+      'Times are 8:30 AM – 5:30 PM. To change them, or to add Bisleri and the rest, open the day.',
+      'समय सुबह 8:30 – शाम 5:30 रहेगा। समय बदलने या बिसलेरी वगैरह जोड़ने के लिए दिन खोलें।');
+  String weekTotal(int n) => _t('This week: $n man-days', 'इस हफ़्ते कुल हाज़िरी: $n');
+  String get dayNew => _t('Not sent', 'नहीं भेजा');
+  String get dayWaiting => _t('Waiting', 'मंज़ूरी बाकी');
+  String get dayApproved => _t('Approved', 'मंज़ूर');
+  String dayOther(String programme) => _t('Sent under $programme', '$programme में भेजा');
+  String get dayNotYet => _t('Not yet', 'अभी नहीं');
+  String get dayTooOld => _t('Too old', 'बहुत पुराना');
+  String get dayEmptied => _t('Nobody ticked. To drop this day, withdraw it in My entries.',
+      'किसी पर टिक नहीं है। यह दिन हटाने के लिए "मेरी एंट्री" में वापस लें।');
+  String get openDay => _t('Open day', 'दिन खोलें');
+  String weekSend(int n) =>
+      _t(n == 1 ? 'Send 1 day for approval' : 'Send $n days for approval', '$n दिन मंज़ूरी के लिए भेजें');
+  String get weekNothing => _t('Nothing new to send for this week.', 'इस हफ़्ते भेजने के लिए कुछ नया नहीं है।');
+  String get askExtraTitle => _t('Was anyone else there?', 'क्या कोई और भी था?');
+  String get askExtraBody => _t('Any day with 2 or 3 people? Check each day before sending.',
+      'किसी दिन 2 या 3 लोग थे? भेजने से पहले हर दिन देख लें।');
+  String get askExtraFix => _t('Yes, add them', 'हाँ, जोड़ना है');
+  String get askExtraSend => _t('No, send', 'नहीं, भेजें');
+  String peopleOn(int n) => _t(n == 1 ? '1 person' : '$n people', '$n लोग');
+  String weekSent(int n) =>
+      _t(n == 1 ? '1 day sent for approval' : '$n days sent for approval', '$n दिन मंज़ूरी के लिए भेज दिए');
+  String weekSaved(int n) =>
+      _t(n == 1 ? '1 day saved on the phone' : '$n days saved on the phone', '$n दिन फ़ोन में सेव हो गए');
   String get programme => _t('Programme', 'प्रोग्राम');
   String get moreProgrammes => _t('More', 'और');
   String get attendance => _t('Attendance', 'हाज़िरी');

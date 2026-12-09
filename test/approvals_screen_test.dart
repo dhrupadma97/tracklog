@@ -216,6 +216,36 @@ String _text(WidgetTester t, String key) => t.widget<Text>(find.byKey(Key(key)))
 void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
 
+  // The owner's trial run (9 Dec 2026): entries from the trial field app.
+  testWidgets('a trial entry is marked TRIAL, and approving it says nothing is added', (t) async {
+    final s = _sub();
+    final trial = FieldSubmission(
+      id: s.id,
+      clientId: s.clientId,
+      entryDate: s.entryDate,
+      projectName: s.projectName,
+      payload: FieldPayload(people: s.payload.people, services: s.payload.services, trial: true),
+      submittedName: s.submittedName,
+      submittedAt: s.submittedAt,
+    );
+    final b = FakeApprovals()..waitingList = [trial];
+    await _pump(t, b, const Size(390, 844));
+    expect(find.byKey(const Key('card-trial')), findsOneWidget);
+    await _tap(t, find.byKey(const Key('approve')));
+    expect(find.textContaining('Trial entry: nothing is added to the records'), findsOneWidget);
+    await _tap(t, find.byKey(const Key('approve-confirm')));
+    await _settle(t);
+    expect(b.approvals.single.dryRun, isFalse);
+    expect(find.textContaining('trial entry: nothing added to the records'), findsOneWidget);
+    // In the Decided list, what was "saved" says nothing was.
+    expect(mergedSummary({'muster_rows': 2, 'people': 2, 'trial': true}), 'nothing (trial entry)');
+    expect(mergedSummary({'muster_rows': 2}), '2 muster days');
+    // A real entry has no TRIAL mark.
+    final real = FakeApprovals();
+    await _pump(t, real, const Size(390, 844));
+    expect(find.byKey(const Key('card-trial')), findsNothing);
+  });
+
   for (final size in _sizes) {
     final label = '${size.width.toInt()}×${size.height.toInt()}';
 

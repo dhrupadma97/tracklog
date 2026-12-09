@@ -557,6 +557,7 @@ class FieldSubmissionService {
     if (!plan.canApprove) {
       throw StateError(plan.blockers.isEmpty ? 'Nothing to approve' : plan.blockers.first);
     }
+    if (sub.payload.trial && !dryRun) return _approveTrial(sub, plan, note);
     final params = {
       'p_id': sub.id,
       'p_plan': plan.toJson(),
@@ -580,6 +581,35 @@ class FieldSubmissionService {
       await refreshPendingCount();
     }
     return (res as Map).cast<String, dynamic>();
+  }
+
+  /// A trial entry (TrackLog Field trial build): the database checks the
+  /// plan as a dry run, so the approval behaves exactly like a real one,
+  /// then only the entry is marked approved. Nothing reaches the muster,
+  /// sessions or attendance.
+  Future<Map<String, dynamic>> _approveTrial(
+      FieldSubmission sub, FieldMergePlan plan, String? note) async {
+    final check = await approve(sub, plan, dryRun: true);
+    final counts = {...check}..remove('dry_run');
+    final text = (note ?? '').trim();
+    final rows = await _db
+        .from('field_submissions')
+        .update({
+          'status': 'approved',
+          'review_note': '$kTrialReviewNote${text.isEmpty ? '' : ' $text'}',
+          'reviewed_by': _email,
+          'reviewed_at': DateTime.now().toUtc().toIso8601String(),
+          'merged': {...counts, 'trial': true},
+        })
+        .eq('id', sub.id!)
+        .eq('status', 'pending')
+        .select('id');
+    await refreshPendingCount();
+    if (rows.isEmpty) {
+      throw StateError('This entry was already approved, turned down or withdrawn. '
+          'Refresh the list to see where it stands.');
+    }
+    return {...counts, 'trial': true};
   }
 
   Future<void> reject(FieldSubmission sub, String reason) async {

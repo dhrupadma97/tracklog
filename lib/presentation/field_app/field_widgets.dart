@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/project_catalog.dart' show ProgrammeStatus;
 import 'field_backend.dart';
 import 'field_draft.dart';
 import 'field_scope.dart';
@@ -314,7 +315,9 @@ class _TextPromptDialogState extends State<_TextPromptDialog> {
   }
 }
 
-/// ‹ date ›, never past [last] (today) and never before [first].
+/// ‹ date ›, never past [last] (today) and never before [first]. Tapping
+/// the date opens a calendar (the owner, 9 Dec 2026: "the technician should
+/// be able to access the calendar").
 class DateStepper extends StatelessWidget {
   final DateTime value;
   final DateTime first;
@@ -322,6 +325,17 @@ class DateStepper extends StatelessWidget {
   final ValueChanged<DateTime> onChanged;
   final String keyPrefix;
   final String? label;
+
+  /// Days per ‹ ›: 7 for the Week tab.
+  final int step;
+
+  /// What the middle says; the date by default.
+  final String? text;
+
+  /// The calendar's range, when wider than [first]–[last] (the Week tab
+  /// steps between Mondays, but any day can be picked).
+  final DateTime? pickFirst;
+  final DateTime? pickLast;
 
   const DateStepper({
     super.key,
@@ -331,7 +345,30 @@ class DateStepper extends StatelessWidget {
     required this.onChanged,
     required this.keyPrefix,
     this.label,
+    this.step = 1,
+    this.text,
+    this.pickFirst,
+    this.pickLast,
   });
+
+  Future<void> _pick(BuildContext context) async {
+    final s = context.fs;
+    final lo = dayOf(pickFirst ?? first);
+    final hi = dayOf(pickLast ?? last);
+    var init = dayOf(value);
+    if (init.isBefore(lo)) init = lo;
+    if (init.isAfter(hi)) init = hi;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: init,
+      firstDate: lo,
+      lastDate: hi,
+      helpText: s.pickDate,
+      cancelText: s.cancel,
+      confirmText: s.ok,
+    );
+    if (picked != null) onChanged(dayOf(picked));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -340,26 +377,138 @@ class DateStepper extends StatelessWidget {
     final canBack = v.isAfter(dayOf(first));
     final canFwd = v.isBefore(dayOf(last));
     return Row(children: [
-      _RoundButton(Icons.chevron_left, s.prevDay,
-          canBack ? () => onChanged(DateTime(v.year, v.month, v.day - 1)) : null,
+      _RoundButton(Icons.chevron_left, step == 7 ? s.prevWeek : s.prevDay,
+          canBack ? () => onChanged(DateTime(v.year, v.month, v.day - step)) : null,
           buttonKey: Key('$keyPrefix-back')),
       Expanded(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            if (label != null)
-              Text(label!, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
-            Text(s.date(v),
-                key: Key('$keyPrefix-label'),
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: Key('$keyPrefix-calendar'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => _pick(context),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                if (label != null)
+                  Text(label!, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  const Icon(Icons.calendar_month, size: 20, color: FieldColors.tealDark),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(text ?? s.date(v),
+                        key: Key('$keyPrefix-label'),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ),
+      _RoundButton(Icons.chevron_right, step == 7 ? s.nextWeek : s.nextDay,
+          canFwd ? () => onChanged(DateTime(v.year, v.month, v.day + step)) : null,
+          buttonKey: Key('$keyPrefix-fwd')),
+    ]);
+  }
+}
+
+/// The programme the day (or week) is filed under: big pills, the
+/// upcoming ones behind "More".
+class ProgrammeChips extends StatefulWidget {
+  final List<FieldProgramme> programmes;
+  final String? current;
+  final ValueChanged<String> onPick;
+
+  /// Each pill's key is `$keyPrefix-name`, and More's `$keyPrefix-more`.
+  final String keyPrefix;
+  const ProgrammeChips({
+    super.key,
+    required this.programmes,
+    required this.current,
+    required this.onPick,
+    this.keyPrefix = 'programme',
+  });
+
+  @override
+  State<ProgrammeChips> createState() => _ProgrammeChipsState();
+}
+
+class _ProgrammeChipsState extends State<ProgrammeChips> {
+  bool _all = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.fs;
+    final all = widget.programmes;
+    final main = [for (final p in all) if (p.status != ProgrammeStatus.upcoming) p];
+    final shown = _all || main.isEmpty ? all : main;
+    final names = [for (final p in shown) p.name];
+    // The entry's own programme always shows, even when it is not offered.
+    final current = widget.current;
+    if (current != null && !names.contains(current)) names.add(current);
+    final hidden = all.length > shown.length;
+    return Wrap(spacing: 10, runSpacing: 10, children: [
+      for (final n in names)
+        _pill(n, n == current, () => widget.onPick(n), Key('${widget.keyPrefix}-$n')),
+      if (hidden && !_all)
+        _pill('${s.moreProgrammes} …', false, () => setState(() => _all = true),
+            Key('${widget.keyPrefix}-more')),
+    ]);
+  }
+
+  Widget _pill(String label, bool on, VoidCallback onTap, Key key) {
+    return Material(
+      color: on ? FieldColors.teal : FieldColors.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(28),
+        side: BorderSide(color: on ? FieldColors.teal : FieldColors.line, width: 2),
+      ),
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(28),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (on) ...[const Icon(Icons.check, color: FieldColors.onTeal, size: 22), const SizedBox(width: 6)],
+            Flexible(
+              child: Text(label,
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: on ? FieldColors.onTeal : FieldColors.ink)),
+            ),
           ]),
         ),
       ),
-      _RoundButton(Icons.chevron_right, s.nextDay,
-          canFwd ? () => onChanged(DateTime(v.year, v.month, v.day + 1)) : null,
-          buttonKey: Key('$keyPrefix-fwd')),
-    ]);
+    );
+  }
+}
+
+/// A trial build says so on every screen: nothing it sends is added to the
+/// records.
+class TrialStrip extends StatelessWidget {
+  const TrialStrip({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('trial-strip'),
+      width: double.infinity,
+      color: FieldColors.amberSoft,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(children: [
+        const Icon(Icons.science_outlined, size: 20, color: FieldColors.amber),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(context.fs.trialStrip,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: FieldColors.amber)),
+        ),
+      ]),
+    );
   }
 }
 

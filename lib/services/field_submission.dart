@@ -99,6 +99,15 @@ class FieldItem {
 }
 
 /// Everything the technician logged for one day.
+/// A trial build of TrackLog Field (`--dart-define=FIELD_TRIAL=true`, set in
+/// .github/workflows/android.yml). The owner tries the apps first (9 Dec
+/// 2026: "just make dummy logs if I use"); every entry it sends is marked
+/// [FieldPayload.trial] and is never added to the records.
+const bool kFieldTrialBuild = bool.fromEnvironment('FIELD_TRIAL');
+
+/// The review note on a trial entry once it is approved.
+const String kTrialReviewNote = 'TRIAL entry: approved, nothing added to the records.';
+
 class FieldPayload {
   static const int version = 1;
 
@@ -116,6 +125,11 @@ class FieldPayload {
   final List<FieldItem> items;
   final String note;
 
+  /// Sent from a trial build of TrackLog Field (the owner's practice run,
+  /// 9 Dec 2026): approving it marks it approved and writes NOTHING to the
+  /// records (FieldSubmissionService.approve).
+  final bool trial;
+
   const FieldPayload({
     this.people = const [],
     this.workshop = false,
@@ -123,6 +137,7 @@ class FieldPayload {
     this.services = const [],
     this.items = const [],
     this.note = '',
+    this.trial = false,
   });
 
   bool get isEmpty =>
@@ -136,6 +151,7 @@ class FieldPayload {
         'services': [for (final s in services) s.toJson()],
         'items': [for (final i in items) i.toJson()],
         if (note.trim().isNotEmpty) 'note': note.trim(),
+        if (trial) 'trial': true,
       };
 
   factory FieldPayload.fromJson(Map<String, dynamic> j) {
@@ -148,6 +164,7 @@ class FieldPayload {
       services: list('services').map(FieldService.fromJson).toList(),
       items: list('items').map(FieldItem.fromJson).where((i) => i.item.isNotEmpty).toList(),
       note: j['note'] as String? ?? '',
+      trial: j['trial'] == true,
     );
   }
 }

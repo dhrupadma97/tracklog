@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthException, AuthRetryableFetchException;
 import 'package:tracklog/presentation/field_app/field_app.dart';
 import 'package:tracklog/presentation/field_app/field_backend.dart';
+import 'package:tracklog/presentation/field_app/field_draft.dart' show kMainTechnician;
 import 'package:tracklog/presentation/field_app/field_strings.dart';
 import 'package:tracklog/presentation/field_app/field_widgets.dart' show fieldErrorText;
 import 'package:tracklog/services/field_submission.dart';
@@ -231,7 +232,7 @@ Future<FieldLangController> _pump(WidgetTester t, FakeBackend b, Size size, Fiel
 /// The list on the tab showing (rows are built lazily, so a row below the
 /// fold is not in the tree until scrolled to).
 Finder? _visibleList() {
-  for (final k in ['mine-list', 'entry-list']) {
+  for (final k in ['mine-list', 'week-list', 'entry-list']) {
     final f = find.descendant(of: find.byKey(Key(k)), matching: find.byType(Scrollable));
     if (f.evaluate().isNotEmpty) return f.first;
   }
@@ -347,6 +348,11 @@ void main() {
       testWidgets('sign-in screen: an empty name is refused (${_desc(size, lang)})', (t) async {
         final b = FakeBackend(signedIn: false, accessValue: FieldAccess.none);
         await _pump(t, b, size, lang);
+        // The main technician's name is filled in.
+        expect(t.widget<EditableText>(find.descendant(
+                of: find.byKey(const Key('signin-name')), matching: find.byType(EditableText)))
+            .controller.text, kMainTechnician);
+        await t.enterText(find.byKey(const Key('signin-name')), '');
         await _tap(t, 'signin-continue');
         expect(find.text(s.needName), findsOneWidget);
         await t.enterText(find.byKey(const Key('signin-name')), '    ');
@@ -380,11 +386,17 @@ void main() {
         final b = FakeBackend();
         await _pump(t, b, size, lang);
         expect(find.text(s.dayLabel(_today, _now)), findsOneWidget);
-        expect(find.text(s.headCount(0)), findsOneWidget);
+        // A new day starts with the main technician ticked: head count 1.
+        expect(find.text(s.headCount(1)), findsOneWidget);
+        expect(t.widget<Semantics>(find.ancestor(
+                of: find.byKey(const Key('person-$kMainTechnician')), matching: find.byType(Semantics)).first)
+            .properties.checked, isTrue);
         // Never a future day.
         expect(t.widget<IconButton>(find.byKey(const Key('day-fwd'))).onPressed, isNull);
         // Defaults to the first active programme.
         expect(find.byKey(const Key('programme-Tata Harrier EV PoC')), findsOneWidget);
+        await _tap(t, 'person-$kMainTechnician');
+        expect(await _seek(t, find.text(s.headCount(0))), findsOneWidget);
 
         await _tap(t, 'person-Ravi Kumar');
         await _tap(t, 'person-Suresh Patel');
@@ -508,6 +520,7 @@ void main() {
     final b = FakeBackend()..online = false;
     await _pump(t, b, const Size(360, 780), FieldLang.hi);
     const s = FieldStrings(FieldLang.hi);
+    await _tap(t, 'person-$kMainTechnician');
     await _tap(t, 'person-Ravi Kumar');
     await _tap(t, 'send-button');
     expect(find.byKey(const Key('saved-dialog')), findsOneWidget);
@@ -579,7 +592,8 @@ void main() {
     expect(b.withdrawn, ['today']);
     await _tap(t, 'tab-today');
     expect(find.byKey(const Key('editing-banner')), findsNothing);
-    expect(await _seek(t, find.text(s.headCount(0))), findsOneWidget);
+    // A new day again: the main technician ticked.
+    expect(await _seek(t, find.text(s.headCount(1))), findsOneWidget);
     await _tap(t, 'person-Suresh Patel');
     await _tap(t, 'send-button');
     await _tap(t, 'sent-ok');
@@ -635,6 +649,7 @@ void main() {
   testWidgets('nothing to send: says so plainly', (t) async {
     final b = FakeBackend();
     await _pump(t, b, const Size(360, 780), FieldLang.hi);
+    await _tap(t, 'person-$kMainTechnician');
     await _tap(t, 'send-button');
     expect(await _seek(t, find.text(const FieldStrings(FieldLang.hi).nothingToSend)), findsOneWidget);
     expect(b.sends, isEmpty);
@@ -643,6 +658,7 @@ void main() {
   testWidgets('+ Add a name ticks the new person', (t) async {
     final b = FakeBackend();
     await _pump(t, b, const Size(360, 780), FieldLang.en);
+    await _tap(t, 'person-$kMainTechnician');
     await _tap(t, 'add-name');
     await t.enterText(find.byKey(const Key('add-name-field')), '  Mohan   Lal ');
     await _tap(t, 'add-name-ok');
@@ -788,5 +804,120 @@ void main() {
         'Sign-in is not switched on yet. Ask Dhrupad.');
     expect(fieldErrorText(const FieldStrings(FieldLang.hi), off), const FieldStrings(FieldLang.hi).signInOff);
     expect(const FieldStrings(FieldLang.hi).signInOff, isNot(const FieldStrings(FieldLang.en).signInOff));
+  });
+
+  // ── Week tab, calendar, smaller text (the owner, 9 Dec 2026) ───────────
+
+  for (final size in _sizes) {
+    for (final lang in FieldLang.values) {
+      final s = FieldStrings(lang);
+      testWidgets('week: head count 1 a day, a 2nd person on one day, asked before sending (${_desc(size, lang)})',
+          (t) async {
+        final b = FakeBackend();
+        await _pump(t, b, size, lang);
+        await _tap(t, 'tab-week');
+        expect(find.text(s.weekRange(DateTime(2026, 12, 7), DateTime(2026, 12, 13))), findsOneWidget);
+        expect(await _seek(t, find.text(s.weekTotal(3))), findsOneWidget);
+        // Tuesday had a second person.
+        await _tap(t, 'week-2026-12-08-Suresh Patel');
+        expect(await _seek(t, find.text(s.weekTotal(4))), findsOneWidget);
+        // Send asks about 2 or 3 people first; "Yes, add them" sends nothing.
+        await _tap(t, 'week-send');
+        expect(find.byKey(const Key('week-ask')), findsOneWidget);
+        expect(find.text(s.askExtraTitle), findsOneWidget);
+        await t.tap(find.byKey(const Key('week-ask-fix')));
+        await _settle(t, 4);
+        expect(b.sends, isEmpty);
+        await _tap(t, 'week-send');
+        await t.tap(find.byKey(const Key('week-ask-send')));
+        await _settle(t);
+        expect(find.byKey(const Key('week-sent-dialog')), findsOneWidget);
+        await t.tap(find.byKey(const Key('week-sent-ok')));
+        await _settle(t, 4);
+        expect([for (final x in b.sends) x.dateKey], ['2026-12-07', '2026-12-08', '2026-12-09']);
+        expect([for (final x in b.sends) x.payload.people.length], [1, 2, 1]);
+        expect(b.sends[1].payload.people.map((p) => p.name), [kMainTechnician, 'Suresh Patel']);
+        expect(b.sends.every((x) => x.projectName == 'Tata Harrier EV PoC'), isTrue);
+        expect(b.sends.every((x) => x.submittedName == 'Ravi Kumar'), isTrue);
+        expect(b.sends.every((x) => !x.payload.trial), isTrue);
+        // Now waiting, and nothing new to send.
+        final tag = await _seek(t, find.byKey(const Key('week-tag-2026-12-07')));
+        expect(t.widget<Text>(tag).data, s.dayWaiting);
+        final send = await _seek(t, find.byKey(const Key('week-send')));
+        expect(t.widget<ButtonStyleButton>(send).onPressed, isNull);
+        expect(find.text(s.weekNothing), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('week: a waiting day is corrected (same id, Bisleri kept); an approved day is left alone',
+      (t) async {
+    final b = FakeBackend()
+      ..server.add(_row('mon', DateTime(2026, 12, 7), FieldStatus.approved))
+      ..server.add(_row('tue', DateTime(2026, 12, 8), FieldStatus.pending));
+    await _pump(t, b, const Size(360, 780), FieldLang.en);
+    const s = FieldStrings(FieldLang.en);
+    await _tap(t, 'tab-week');
+    final monTag = await _seek(t, find.byKey(const Key('week-tag-2026-12-07')));
+    expect(t.widget<Text>(monTag).data, s.dayApproved);
+    expect(find.byKey(const Key('week-2026-12-07-$kMainTechnician')), findsNothing);
+    await _tap(t, 'week-2026-12-08-$kMainTechnician');
+    await _tap(t, 'week-send');
+    await t.tap(find.byKey(const Key('week-ask-send')));
+    await _settle(t);
+    await t.tap(find.byKey(const Key('week-sent-ok')));
+    await _settle(t, 4);
+    expect([for (final x in b.sends) x.dateKey], ['2026-12-08', '2026-12-09']);
+    final tue = b.sends.first;
+    expect(tue.id, 'tue');
+    expect(tue.clientId, 'c-tue');
+    expect([for (final p in tue.payload.people) p.name], ['Ravi Kumar', kMainTechnician]);
+    expect(tue.payload.services.single.code, 'S16');
+    expect(b.server.where((r) => r.id == 'tue').length, 1, reason: 'corrected, not doubled');
+  });
+
+  testWidgets('week: "Open day" opens that day on Today; the week calendar jumps to any week', (t) async {
+    final b = FakeBackend();
+    await _pump(t, b, const Size(360, 780), FieldLang.en);
+    const s = FieldStrings(FieldLang.en);
+    await _tap(t, 'tab-week');
+    await t.tap(find.byKey(const Key('week-calendar')));
+    await _settle(t, 4);
+    await t.tap(find.descendant(of: find.byType(DatePickerDialog), matching: find.text('1')));
+    await t.tap(find.text(s.ok));
+    await _settle(t, 4);
+    expect(find.text(s.weekRange(DateTime(2026, 11, 30), DateTime(2026, 12, 6))), findsOneWidget);
+    // Sunday 6 Dec starts empty.
+    final sun = await _seek(t, find.byKey(const Key('week-count-2026-12-06')));
+    expect(find.descendant(of: sun, matching: find.text('0')), findsOneWidget);
+    await _tap(t, 'week-2026-12-02-open');
+    expect(t.widget<Text>(find.byKey(const Key('day-title'))).data, s.dayLabel(DateTime(2026, 12, 2), _now));
+    expect(find.text(s.headCount(1)), findsOneWidget);
+  });
+
+  testWidgets('today: the date opens a calendar; any of the last 60 days can be picked', (t) async {
+    final b = FakeBackend();
+    await _pump(t, b, const Size(360, 780), FieldLang.en);
+    const s = FieldStrings(FieldLang.en);
+    await t.tap(find.byKey(const Key('day-calendar')));
+    await _settle(t, 4);
+    expect(find.text(s.pickDate), findsOneWidget);
+    await t.tap(find.descendant(of: find.byType(DatePickerDialog), matching: find.text('3')));
+    await t.tap(find.text(s.ok));
+    await _settle(t, 4);
+    expect(t.widget<Text>(find.byKey(const Key('day-title'))).data, s.dayLabel(DateTime(2026, 12, 3), _now));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('text is drawn at 0.85×; the phone\'s own text size still counts, up to 1.2×', (t) async {
+    final b = FakeBackend();
+    await _pump(t, b, const Size(360, 780), FieldLang.en);
+    double scaled() => MediaQuery.textScalerOf(t.element(find.byKey(const Key('day-title')))).scale(20);
+    expect(scaled(), closeTo(17, 0.001));
+    t.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pump();
+    expect(scaled(), closeTo(20 * 1.2 * 0.85, 0.001));
   });
 }

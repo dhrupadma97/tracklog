@@ -95,7 +95,7 @@ Future<void> main(List<String> argv) async {
 /// One line in plain words, e.g. "2 people (Ramesh, Suresh) · workshop ·
 /// Bisleri water bottle × 24 · Rims rental × 4". Never a price.
 String summarise(Map<String, dynamic> p) {
-  final parts = <String>[];
+  final parts = <String>[if (p['trial'] == true) 'TRIAL (not added to the records)'];
   final people = [
     for (final x in (p['people'] as List? ?? const []))
       if (x is Map && '${x['name'] ?? ''}'.trim().isNotEmpty) '${x['name']}'.trim()

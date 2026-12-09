@@ -301,6 +301,16 @@ technician's app; **admin** = `lib/main.dart`, the full app with Approvals.
   transaction (dry run available) and marks it approved. Muster rows upsert
   on (muster_date, po_number, kind) and the plan says "replaces N".
 - New accounts ask for access (`field_users`); the owner approves them.
+- Owner's rework (9 Dec 2026):
+  - Text is drawn at 0.85× (`kFieldTextScale`), and the phone's own text size counts up to 1.2×.
+  - Every date bar opens a calendar.
+  - **Kuldeep** is the main technician (`kMainTechnician`, or the roster's spelling via `mainTechnicianIn`). He is filled in at sign-in, listed first, and ticked on a new day, so head count 1 is the default. He is not ticked if the day is already sent.
+  - A **Week** tab (`field_week.dart`, pure logic in `field_week_plan.dart`) sends Mon–Sun at once: head count 1 a day, Sunday off. Tap a name to add a 2nd or 3rd person. Send asks "Was anyone else there?" first.
+    - A waiting day on the same programme is corrected, keeping its id, other lines and times.
+    - Approved days, and days sent under another programme, are shown but never changed.
+- **Trial vs production:** `FIELD_TRIAL` in `.github/workflows/android.yml`.
+  - `'true'` (the owner's trial): every field entry carries `payload.trial`. Approving it runs the dry run, then only marks the entry approved, so nothing reaches the muster, sessions or attendance (`FieldSubmissionService._approveTrial`). The APK is `TrackLog-Field-TRIAL.apk` and is never published.
+  - For production, set `'false'` and delete the trial rows: `DELETE FROM field_submissions WHERE payload->>'trial' = 'true';`
 - The rate card is `lib/services/natrax_service_catalog.dart`;
   `test/field_submission_test.dart` fails if it drifts from Manual Entry's.
 - APKs are built by `.github/workflows/android.yml` (no Android SDK on the

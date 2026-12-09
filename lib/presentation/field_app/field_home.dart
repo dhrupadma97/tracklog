@@ -8,6 +8,7 @@ import 'field_backend.dart';
 import 'field_entry_form.dart';
 import 'field_my_entries.dart';
 import 'field_scope.dart';
+import 'field_week.dart';
 import 'field_widgets.dart';
 
 /// Two tabs: Today (the day's entry) and My entries. Holds what both read,
@@ -124,6 +125,12 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
     _formKey.currentState?.open(sub);
   }
 
+  /// The Week tab's "Open day": that day on Today.
+  void _openDay(DateTime day) {
+    setState(() => _tab = 0);
+    _formKey.currentState?.openDay(day);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.fs;
@@ -165,6 +172,7 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
       ),
       body: SafeArea(
         child: Column(children: [
+          if (kFieldTrialBuild) const TrialStrip(),
           ValueListenableBuilder<int>(
             valueListenable: _backend.outboxCount,
             builder: (context, n, _) => n <= 0
@@ -213,6 +221,15 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
                 onRefresh: _sync,
                 onSent: _reload,
               ),
+              FieldWeekForm(
+                roster: _roster,
+                programmes: _programmes,
+                lastProgramme: _lastProgramme,
+                entries: entries,
+                onRefresh: _sync,
+                onSent: _reload,
+                onOpenDay: _openDay,
+              ),
               FieldMyEntries(
                 entries: entries,
                 onPhone: _outboxIds,
@@ -235,6 +252,11 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
               icon: const Icon(Icons.edit_calendar_outlined, size: 30),
               selectedIcon: const Icon(Icons.edit_calendar, size: 30),
               label: s.tabToday),
+          NavigationDestination(
+              key: const Key('tab-week'),
+              icon: const Icon(Icons.date_range_outlined, size: 30),
+              selectedIcon: const Icon(Icons.date_range, size: 30),
+              label: s.tabWeek),
           NavigationDestination(
               key: const Key('tab-mine'),
               icon: const Icon(Icons.list_alt_outlined, size: 30),

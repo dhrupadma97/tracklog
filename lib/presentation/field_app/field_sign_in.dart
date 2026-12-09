@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/field_submission.dart' show kFieldTrialBuild;
+import 'field_draft.dart' show kMainTechnician;
 import 'field_scope.dart';
+import 'field_strings.dart';
 import 'field_widgets.dart';
 
 /// The technician's sign-in: a name, nothing else (the owner, 9 Dec 2026).
@@ -19,7 +22,10 @@ class FieldSignInScreen extends StatefulWidget {
 
 class _FieldSignInScreenState extends State<FieldSignInScreen> {
   final _form = GlobalKey<FormState>();
-  final _name = TextEditingController();
+
+  /// Filled in with the main technician (the owner, 9 Dec 2026: "Main
+  /// technical name will be Kuldeep. So make it as a default").
+  final _name = TextEditingController(text: kMainTechnician);
   bool _busy = false;
 
   /// Kept as the error itself, so its words follow a change of language.
@@ -62,7 +68,16 @@ class _FieldSignInScreenState extends State<FieldSignInScreen> {
         actions: const [LangSwitch(), SizedBox(width: 6)],
       ),
       body: SafeArea(
-        child: Center(
+        child: Column(children: [
+          if (kFieldTrialBuild) const TrialStrip(),
+          Expanded(child: _body(s)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _body(FieldStrings s) {
+    return Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
             child: ConstrainedBox(
@@ -136,8 +151,6 @@ class _FieldSignInScreenState extends State<FieldSignInScreen> {
               ),
             ),
           ),
-        ),
-      ),
-    );
+        );
   }
 }
