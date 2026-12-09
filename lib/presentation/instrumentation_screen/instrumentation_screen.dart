@@ -1178,7 +1178,8 @@ class _SchematicTabState extends State<_SchematicTab>
   static const double _kMinCanvasH = 470;
 
   Map<String, Offset> _layeredCenters(double w, double h) {
-    return layoutSchematic(_profile.schematicNodes, w, h, rows: _templateRows);
+    return layoutSchematic(_profile.schematicNodes, w, h,
+        rows: _templateRows, connections: _profile.schematicConnections);
   }
 
   /// Column heading chips across the top of the canvas.
@@ -1392,6 +1393,13 @@ class _SchematicTabState extends State<_SchematicTab>
     ];
     c.connections = [...template.schematicConnections];
     c.buses.removeWhere(_retiredBus);
+    // Bus names follow the template ("PT CAN", 9 Dec 2026); a DBC attached
+    // to a bus stays with it.
+    final names = {for (final b in template.buses) b.id: b.name};
+    c.buses = [
+      for (final b in c.buses)
+        names[b.id] == null || names[b.id] == b.name ? b : b.copyWith(name: names[b.id]),
+    ];
   }
 
   /// Buses taken out of the standard setup. A saved config still listing one
@@ -1509,9 +1517,11 @@ class _SchematicTabState extends State<_SchematicTab>
             child: Text(
               'How to read: signals flow left → right. Each colour is one '
               'wire; a ● is where it splits to two devices, and a break in a '
-              'line means it only crosses. A solid tag (CAN 1) is the channel '
-              'that wire uses on the Raptor. ⚡ = powered from the Power '
-              'Breakout. Tap a box to light up its wires and see its details.',
+              'line means it only crosses. The Raptor and the GL2000 list '
+              'their channels inside the box; each wire ends at its channel. '
+              'Red = 12 V power. 120 Ω = a terminating resistor at that end '
+              'of a CAN line; PT CAN and Body CAN are terminated inside the '
+              'vehicle, so add none there. Tap a box to light up its wires.',
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 10,
                 height: 1.35,
@@ -1585,13 +1595,14 @@ class _SchematicTabState extends State<_SchematicTab>
           columnOf: {for (final n in nodes) n.id: schematicColumn(n)},
           colW: w / schematicColumnCount,
         );
+        // The flashing notes, wherever there is a Raptor to flash.
+        final notes = nodes.any((n) => n.id == 'raptor' || n.instrumentId == 'raptor_cal')
+            ? schematicNotesRect(w, h)
+            : null;
         final cards = [
           for (final n in nodes)
-            if (centers[n.id] != null)
-              Rect.fromCenter(
-                  center: centers[n.id]!,
-                  width: kSchematicNodeW,
-                  height: kSchematicNodeH),
+            if (centers[n.id] != null) schematicCardRect(centers[n.id]!, routes.blocks[n.id]),
+          if (notes != null) notes,
         ];
         final canvas = SizedBox(
           width: w,
@@ -1621,6 +1632,17 @@ class _SchematicTabState extends State<_SchematicTab>
                     ),
                   ),
                   ..._columnHeaders(w),
+                  if (notes != null)
+                    Positioned(
+                      left: notes.left,
+                      top: notes.top,
+                      width: notes.width,
+                      // As tall as its text, within the space kept for it.
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: notes.height),
+                        child: const _FlashingNotes(),
+                      ),
+                    ),
                   for (final node in nodes)
                     if (centers[node.id] != null)
                       _schematicCard(node, centers[node.id]!, routes),
@@ -1638,11 +1660,14 @@ class _SchematicTabState extends State<_SchematicTab>
   }
 
   /// One card on the canvas. A bus card takes its bus colour, so the card and
-  /// its wires read as one thing; a powered card carries a ⚡ badge; while a
-  /// card is selected, cards it is not wired to fade back.
+  /// its wires read as one thing; the Raptor and the GL2000 list their
+  /// channels inside ([PortBlock]); a "120 Ω" chip marks the end of a CAN line
+  /// that needs its terminator there; while a card is selected, cards it is
+  /// not wired to fade back.
   Widget _schematicCard(SchematicNode node, Offset c, SchematicRoutes routes) {
-    const nw = kSchematicNodeW;
-    const nh = kSchematicNodeH;
+    final block = routes.blocks[node.id];
+    final size = schematicCardSize(block);
+    final nw = size.width, nh = size.height;
     final sel = _selectedNodeId;
     final isSel = sel == node.id || _linkFromId == node.id;
     final outColors = {
@@ -1653,23 +1678,92 @@ class _SchematicTabState extends State<_SchematicTab>
             outColors.length == 1
         ? Color(outColors.first)
         : _sectionAccent(node);
-    final feeds = routes.powerFeeds[node.id];
-    final poweredBy = [
-      for (final e in routes.powerFeeds.entries)
-        if (e.value.contains(node.id)) e.key,
-    ];
     final related = sel == null ||
         sel == node.id ||
-        routes.trunks.any((t) => t.touches(sel) && t.touches(node.id)) ||
-        (feeds?.contains(sel) ?? false) ||
-        poweredBy.contains(sel);
-    String labelOf(String id) =>
-        _profile.schematicNodes.where((n) => n.id == id).firstOrNull?.label ?? id;
-    // First word only ("Raptor CAL" → "Raptor") so the line fits the card.
-    String shortOf(String id) => labelOf(id).split(' ').first;
-    final sublabel = (feeds != null && feeds.isNotEmpty)
-        ? 'Feeds ${feeds.map(shortOf).join(' · ')}'
-        : node.sublabel;
+        routes.trunks.any((t) => t.touches(sel) && t.touches(node.id));
+    final term = routes.terminationAt(node.id);
+
+    final title = Text(
+      node.label,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: GoogleFonts.spaceGrotesk(
+        fontSize: 9.5,
+        fontWeight: FontWeight.w700,
+        color: Colors.white,
+      ),
+    );
+    final sub = node.sublabel == null
+        ? null
+        : Text(
+            node.sublabel!,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.spaceGrotesk(fontSize: 7.5, color: Colors.white54),
+          );
+
+    final List<Widget> body;
+    if (block == null) {
+      body = [
+        Positioned.fill(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(_mapIcon(node.nodeType.icon), size: 14, color: accent),
+              const SizedBox(height: 2),
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: title),
+              if (sub != null)
+                Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: sub),
+            ],
+          ),
+        ),
+        if (term != null)
+          Positioned(top: 4, right: 4, child: _TerminatorChip(term.network)),
+      ];
+    } else {
+      // Title band, then a row per channel at exactly the height the router
+      // ends its wire on the border.
+      body = [
+        Positioned(
+          left: 6,
+          right: 6,
+          top: 0,
+          height: kPortHeadH,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(_mapIcon(node.nodeType.icon), size: 11, color: accent),
+                const SizedBox(width: 4),
+                Flexible(child: title),
+              ]),
+              if (sub != null) sub,
+            ],
+          ),
+        ),
+        Positioned(
+          left: 6,
+          right: 6,
+          top: kPortHeadH - 1,
+          height: 1,
+          child: ColoredBox(color: accent.withAlpha(50)),
+        ),
+        for (final r in block.rows)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: nh / 2 + r.dy - kPortRowH / 2,
+            height: kPortRowH,
+            child: _PortRowView(
+              row: r,
+              accent: accent,
+              terminator: routes.terminationAt(node.id, r.channel)?.network,
+            ),
+          ),
+      ];
+    }
 
     return Positioned(
       left: c.dx - nw / 2,
@@ -1684,7 +1778,7 @@ class _SchematicTabState extends State<_SchematicTab>
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(block == null ? 12 : 9),
               color: isSel ? accent.withAlpha(24) : const Color(0xFF0A1025),
               border: Border.all(
                 color: isSel ? accent : accent.withAlpha(110),
@@ -1694,57 +1788,7 @@ class _SchematicTabState extends State<_SchematicTab>
                   ? [BoxShadow(color: accent.withAlpha(50), blurRadius: 16)]
                   : null,
             ),
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(_mapIcon(node.nodeType.icon), size: 14, color: accent),
-                      const SizedBox(height: 2),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          node.label,
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.spaceGrotesk(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                      if (sublabel != null)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Text(
-                            sublabel,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.spaceGrotesk(
-                              fontSize: 7.5,
-                              color: Colors.white54,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                if (poweredBy.isNotEmpty)
-                  Positioned(
-                    top: 4,
-                    right: 5,
-                    child: Tooltip(
-                      message: 'Powered from ${poweredBy.map(labelOf).join(', ')}',
-                      child: const Icon(Icons.bolt,
-                          size: 13, color: Color(kWirePowerColor)),
-                    ),
-                  ),
-              ],
-            ),
+            child: Stack(children: body),
           ),
         ),
       ),
@@ -3204,41 +3248,51 @@ class _SchematicTabState extends State<_SchematicTab>
     );
   }
 
-  /// Legend rows — one per wire GROUP (CAN 1, CAN 2, Power, GPS …), not per
+  /// Legend rows — one per wire GROUP (PT CAN, Body CAN, Power …), not per
   /// protocol. Protocol legends were useless here: every vehicle bus is classic
-  /// CAN, so the old legend read "CAN 2.0A" for three different buses.
+  /// CAN, so the old legend read "CAN 2.0A" for three different buses. A
+  /// numbered group is named for its line ("PT CAN", not "CAN 1": a reviewer,
+  /// 9 Dec 2026, found the vehicle-side numbers confusing beside the
+  /// Raptor's and the GL2000's own channel numbers).
   List<Widget> _legendItems() {
     // Insertion-ordered so the legend follows the wiring order in the profile.
-    // Power feeds are badges on the canvas, not wires, so they get a ⚡ entry.
     final byId = {for (final n in _profile.schematicNodes) n.id: n};
     final groups = <String, Color>{};
-    var power = false;
     for (final c in _profile.schematicConnections) {
-      if (isPowerFeed(c, byId)) {
-        power = true;
-        continue;
-      }
-      groups.putIfAbsent(wireLegendKey(c), () => Color(wireColorValue(c)));
+      groups.putIfAbsent(_legendName(c, byId), () => Color(wireColorValue(c)));
     }
-    final powerItem = Row(
+    const amber = Color(0xFFFFD54F);
+    final terminator = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.bolt, size: 13, color: Color(kWirePowerColor)),
-        const SizedBox(width: 3),
+        const _TerminatorChip('CAN'),
+        const SizedBox(width: 4),
         Text(
-          'Power feed',
+          'terminator',
           style: GoogleFonts.spaceGrotesk(
             fontSize: 9.5,
             fontWeight: FontWeight.w700,
-            color: const Color(kWirePowerColor),
+            color: amber.withAlpha(230),
           ),
         ),
       ],
     );
-    return [
-      ..._wireLegend(groups),
-      if (power) powerItem,
-    ];
+    return [..._wireLegend(groups), terminator];
+  }
+
+  /// A wire group's name: a numbered bus by the card it feeds from the
+  /// vehicle ("PT CAN"), else by its own label ("VBOX CAN").
+  String _legendName(SchematicConnection c, Map<String, SchematicNode> byId) {
+    final key = wireLegendKey(c);
+    final idx = c.busIndex;
+    if (idx == null || key != 'CAN $idx') return key;
+    final same = _profile.schematicConnections.where((d) => d.busIndex == idx);
+    for (final d in same) {
+      final to = byId[d.toNodeId];
+      if (to?.nodeType == InstrumentCategory.connector) return to!.label;
+    }
+    final label = same.first.label.trim();
+    return label.isEmpty ? key : label;
   }
 
   List<Widget> _wireLegend(Map<String, Color> groups) {
@@ -3671,6 +3725,140 @@ class _WireLabel {
 /// wire only crosses another, and a small dot travelling each wire in the
 /// direction of flow. With a card selected, its wires are lit and the rest
 /// fade back.
+/// One channel inside a [PortBlock] card ('CAN 3 · Display'), against the
+/// edge its wire meets, with a "120 Ω" chip if that line ends here.
+class _PortRowView extends StatelessWidget {
+  final PortRow row;
+  final Color accent;
+  final String? terminator;
+  const _PortRowView({required this.row, required this.accent, this.terminator});
+
+  @override
+  Widget build(BuildContext context) {
+    final onRight = row.right && !row.left;
+    final rest = row.caption.startsWith(row.channel)
+        ? row.caption.substring(row.channel.length)
+        : ' · ${row.caption}';
+    final text = Text.rich(
+      TextSpan(children: [
+        TextSpan(
+          text: row.channel,
+          style: GoogleFonts.spaceGrotesk(
+            fontSize: 7.5,
+            fontWeight: FontWeight.w800,
+            color: row.power ? const Color(kWirePowerColor) : Colors.white,
+          ),
+        ),
+        TextSpan(
+          text: rest,
+          style: GoogleFonts.spaceGrotesk(fontSize: 7.5, color: Colors.white60),
+        ),
+      ]),
+      key: ValueKey('port-row-${row.channel}'),
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.ellipsis,
+      textAlign: onRight ? TextAlign.right : TextAlign.left,
+    );
+    final chip = terminator == null ? null : _TerminatorChip(terminator!);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 5),
+      child: Row(
+        mainAxisAlignment: onRight ? MainAxisAlignment.end : MainAxisAlignment.start,
+        children: onRight
+            ? [if (chip != null) ...[chip, const SizedBox(width: 3)], Flexible(child: text)]
+            : [Flexible(child: text), if (chip != null) ...[const SizedBox(width: 3), chip]],
+      ),
+    );
+  }
+}
+
+/// A 120 Ω terminating resistor at this end of a CAN line.
+class _TerminatorChip extends StatelessWidget {
+  final String network;
+  const _TerminatorChip(this.network);
+
+  static const Color _c = Color(0xFFFFD54F);
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: '120 Ω terminating resistor: one end of the $network line',
+        child: Container(
+          key: const ValueKey('terminator-120'),
+          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
+          decoration: BoxDecoration(
+            color: _c.withAlpha(28),
+            borderRadius: BorderRadius.circular(3),
+            border: Border.all(color: _c.withAlpha(200), width: 0.8),
+          ),
+          child: Text('120 Ω',
+              style: GoogleFonts.spaceGrotesk(
+                  fontSize: 7, fontWeight: FontWeight.w800, color: _c, height: 1.1)),
+        ),
+      );
+}
+
+/// What to do before flashing the Raptor, on the canvas beside the wiring.
+/// The flashing interface itself is not drawn: it is not always connected
+/// (a reviewer, 9 Dec 2026).
+class _FlashingNotes extends StatelessWidget {
+  const _FlashingNotes();
+
+  static const List<String> points = [
+    'Remove all Raptor CAN connections (CAN 1–4) before flashing.',
+    'Connect the flashing interface (Kvaser) to the Raptor alone, and check '
+        'that line has 120 Ω termination: about 60 Ω across CAN H and CAN L, '
+        'power off.',
+    'Keep the Raptor on a steady 12 V from the PDB during the flash; then '
+        'reconnect CAN 1–4 and check each channel.',
+  ];
+
+  static const Color _c = Color(0xFFFFB547);
+
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const ValueKey('flashing-notes'),
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0A1025).withAlpha(235),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _c.withAlpha(90)),
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                const Icon(Icons.flash_on, size: 12, color: _c),
+                const SizedBox(width: 4),
+                Text('BEFORE FLASHING THE RAPTOR',
+                    style: GoogleFonts.spaceGrotesk(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                        color: _c)),
+              ]),
+              const SizedBox(height: 5),
+              for (final p in points)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('•  ',
+                        style: GoogleFonts.spaceGrotesk(
+                            fontSize: 9.5, color: _c, height: 1.35)),
+                    Expanded(
+                      child: Text(p,
+                          style: GoogleFonts.spaceGrotesk(
+                              fontSize: 9.5, color: Colors.white70, height: 1.35)),
+                    ),
+                  ]),
+                ),
+            ],
+          ),
+        ),
+      );
+}
+
 class _SchematicPainter extends CustomPainter {
   final SchematicRoutes routes;
   final List<Rect> cards;
@@ -3704,17 +3892,10 @@ class _SchematicPainter extends CustomPainter {
       }
     }
 
-    // Channel tags ('CAN 3') at the device they number, then wire labels,
-    // nudged clear of the cards, the tags and each other.
+    // Wire labels, nudged clear of the cards (and the notes) and each other.
+    // Channels are listed inside the cards themselves.
     final blocked = [for (final r in cards) r.inflate(6)];
     final placed = <Rect>[];
-    for (final t in routes.trunks) {
-      if (!_lit(t)) continue;
-      for (final tag in t.portTags) {
-        _drawPortTag(canvas, tag, t.color);
-        placed.add(tag.rect.inflate(2));
-      }
-    }
     for (final t in routes.trunks) {
       if (!_lit(t) || t.label == null || t.labelAnchor == null) continue;
       final l = _WireLabel(t.label!, t.labelAnchor!, t.color);
@@ -3859,28 +4040,6 @@ class _SchematicPainter extends CustomPainter {
       return r;
     }
     return null;
-  }
-
-  /// A solid chip in the wire's colour, like a sleeve on a cable, so a
-  /// channel number never reads as a wire label.
-  void _drawPortTag(Canvas canvas, PortTag tag, Color color) {
-    final r = RRect.fromRectAndRadius(tag.rect, const Radius.circular(3));
-    canvas.drawRRect(r, Paint()..color = color.withAlpha(240));
-    final tp = TextPainter(
-      text: TextSpan(
-        text: tag.text,
-        style: const TextStyle(
-          fontSize: 8,
-          fontWeight: FontWeight.w800,
-          color: _ink,
-          fontFamily: 'Space Grotesk',
-          height: 1.0,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout(maxWidth: PortTag.width - 2);
-    tp.paint(canvas, tag.rect.center - Offset(tp.width / 2, tp.height / 2));
   }
 
   void _drawLabel(Canvas canvas, String text, Offset pos, Color color) {
