@@ -1,0 +1,147 @@
+name: Build the Android apps (TrackLog Field + TrackLog Admin)
+
+# Builds both APKs on GitHub, since the owner's PC has no Android SDK
+# (9 Dec 2026). Runs when app code changes on main or on an android-* branch,
+# or by hand (Actions → this workflow → Run workflow).
+#
+# Every build is kept as a workflow artifact. A build on main that is signed
+# with the release key is also published to the "android-latest" release,
+# whose download links never change:
+#   https://github.com/<owner>/tracklog/releases/download/android-latest/TrackLog-Field.apk
+#   https://github.com/<owner>/tracklog/releases/download/android-latest/TrackLog-Admin.apk
+# A build without the key (debug-signed) is never published: an update
+# signed with a different key will not install over the app on the phone.
+#
+# Secrets used (Settings → Secrets and variables → Actions):
+#   SUPABASE_URL, SUPABASE_ANON_KEY   — already there, as for the website
+#   ANDROID_KEYSTORE_BASE64           — the release key (PKCS12), base64
+#   ANDROID_KEYSTORE_PASSWORD         — its password
+
+on:
+  push:
+    branches:
+      - main
+      - 'android-*'
+    paths:
+      - 'lib/**'
+      - 'android/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.8'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check Supabase configuration
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -u
+          case "${SUPABASE_URL}" in
+            https://*.supabase.co|https://*.supabase.co/) ;;
+            *) echo "::error::SUPABASE_URL must be https://<project-ref>.supabase.co"; exit 1 ;;
+          esac
+          if [ -z "${SUPABASE_ANON_KEY}" ]; then
+            echo "::error::SUPABASE_ANON_KEY secret is empty."; exit 1
+          fi
+
+      - name: Release signing key
+        id: key
+        env:
+          KEY_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "${KEY_B64}" ] || [ -z "${KEY_PASSWORD}" ]; then
+            echo "::warning::No release key secrets: the APKs are debug-signed and will not be published."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          KS="$RUNNER_TEMP/tracklog-release.p12"
+          echo "${KEY_B64}" | base64 -d > "$KS"
+          # The alias is read from the key file itself, so only two secrets
+          # are needed. keytool prints "<alias>, <date>, PrivateKeyEntry,".
+          ALIAS=$(keytool -list -keystore "$KS" -storetype PKCS12 -storepass "${KEY_PASSWORD}" \
+                  | grep -i "PrivateKeyEntry" | head -1 | cut -d, -f1)
+          if [ -z "${ALIAS}" ]; then
+            echo "::error::The release key could not be read (wrong password, or not a PKCS12 file)."
+            exit 1
+          fi
+          {
+            echo "TRACKLOG_KEYSTORE=$KS"
+            echo "TRACKLOG_KEYSTORE_PASSWORD=${KEY_PASSWORD}"
+            echo "TRACKLOG_KEY_ALIAS=${ALIAS}"
+          } >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build TrackLog Admin (owner)
+        run: |
+          flutter build apk --release --flavor admin -t lib/main.dart \
+            --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
+            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }} \
+            --dart-define=GOOGLE_WEB_CLIENT_ID=${{ secrets.GOOGLE_WEB_CLIENT_ID }} \
+            --dart-define=GOOGLE_MAPS_API_KEY=${{ secrets.GOOGLE_MAPS_API_KEY }}
+
+      - name: Build TrackLog Field (technician)
+        run: |
+          flutter build apk --release --flavor field -t lib/main_field.dart \
+            --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
+            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+
+      - name: Name the APKs
+        run: |
+          mkdir -p out
+          cp build/app/outputs/flutter-apk/app-field-release.apk out/TrackLog-Field.apk
+          cp build/app/outputs/flutter-apk/app-admin-release.apk out/TrackLog-Admin.apk
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          ls -l out
+
+      - name: Keep the APKs with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: tracklog-apks-${{ env.APP_VERSION }}
+          path: out/*.apk
+          retention-days: 30
+
+      - name: Publish to the android-latest release
+        if: github.ref == 'refs/heads/main' && steps.key.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="TrackLog ${APP_VERSION}. TrackLog-Field.apk is the technician's app; TrackLog-Admin.apk is the owner's. Built from ${GITHUB_SHA::7}."
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release edit android-latest --title "Android apps ${APP_VERSION}" --notes "$NOTES"
+          else
+            gh release create android-latest --title "Android apps ${APP_VERSION}" --notes "$NOTES" --latest=false
+          fi
+          gh release upload android-latest out/TrackLog-Field.apk out/TrackLog-Admin.apk --clobber

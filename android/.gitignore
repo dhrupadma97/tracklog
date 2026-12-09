@@ -12,3 +12,7 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# Release signing key (PKCS12) — never commit; it lives in a GitHub secret.
+**/*.p12
+**/*.pfx

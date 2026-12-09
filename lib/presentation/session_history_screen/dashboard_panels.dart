@@ -265,8 +265,18 @@ class Sparkline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Stack(children: [
+      // The line draws itself left to right once, then its latest point
+      // pops in: the eye lands on "where it is now" last.
       Positioned.fill(
-        child: CustomPaint(painter: _SparkPainter(trend.values, accent, trend.live)),
+        child: RepaintBoundary(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: motionOf(context, const Duration(milliseconds: 1000)),
+            curve: Curves.easeOutCubic,
+            builder: (_, p, __) => CustomPaint(
+                painter: _SparkPainter(trend.values, accent, trend.live, progress: p)),
+          ),
+        ),
       ),
       // One hover target per month, the full height: far bigger than the
       // point it describes.
@@ -295,7 +305,10 @@ class _SparkPainter extends CustomPainter {
   /// The last point is a month still running: drawn as a ring, not a dot.
   final bool lastIsPartial;
 
-  _SparkPainter(this.values, this.accent, this.lastIsPartial);
+  /// How much of the line is drawn, 0..1 (the draw-in on first show).
+  final double progress;
+
+  _SparkPainter(this.values, this.accent, this.lastIsPartial, {this.progress = 1});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -328,6 +341,10 @@ class _SparkPainter extends CustomPainter {
       ..lineTo(at(values.length - 1).dx, size.height - pad)
       ..lineTo(at(0).dx, size.height - pad)
       ..close();
+    canvas.save();
+    if (progress < 1) {
+      canvas.clipRect(Rect.fromLTWH(-4, -4, size.width * progress + 4, size.height + 8));
+    }
     canvas.drawPath(
       area,
       Paint()
@@ -346,26 +363,33 @@ class _SparkPainter extends CustomPainter {
         ..strokeJoin = StrokeJoin.round
         ..strokeCap = StrokeCap.round,
     );
+    canvas.restore();
 
+    // The latest point grows in over the last tenth of the draw.
+    final pop = ((progress - 0.9) / 0.1).clamp(0.0, 1.0);
+    if (pop <= 0) return;
     final last = at(values.length - 1);
     // A 2px ring in the card's surface keeps the marker off the line.
-    canvas.drawCircle(last, 5.5, Paint()..color = const Color(0xFF0D1520));
+    canvas.drawCircle(last, 5.5 * pop, Paint()..color = const Color(0xFF0D1520));
     if (lastIsPartial) {
       canvas.drawCircle(
           last,
-          3.5,
+          3.5 * pop,
           Paint()
             ..color = accent
             ..style = PaintingStyle.stroke
             ..strokeWidth = 2);
     } else {
-      canvas.drawCircle(last, 4, Paint()..color = accent);
+      canvas.drawCircle(last, 4 * pop, Paint()..color = accent);
     }
   }
 
   @override
   bool shouldRepaint(_SparkPainter old) =>
-      old.values != values || old.accent != accent || old.lastIsPartial != lastIsPartial;
+      old.values != values ||
+      old.accent != accent ||
+      old.lastIsPartial != lastIsPartial ||
+      old.progress != progress;
 }
 
 // ─── Programme timeline ──────────────────────────────────────────────────────
@@ -451,21 +475,31 @@ class ProgrammeTimelinePanel extends StatelessWidget {
               ]),
             ),
             const SizedBox(height: 6),
-            Stack(children: [
-              // Month gridlines and the today line, behind every row.
-              Positioned.fill(
-                left: _gutter,
-                child: CustomPaint(
-                  painter: _GridPainter(
-                    [for (final m in months) x(monthStartOf(m))],
-                    todayX,
+            // The chart sweeps in from the left once, the names already in
+            // place. Built once and only clipped while it plays.
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: motionOf(ctx, const Duration(milliseconds: 1100)),
+              curve: Curves.easeInOutCubic,
+              child: Stack(children: [
+                // Month gridlines and the today line, behind every row.
+                Positioned.fill(
+                  left: _gutter,
+                  child: CustomPaint(
+                    painter: _GridPainter(
+                      [for (final m in months) x(monthStartOf(m))],
+                      todayX,
+                    ),
                   ),
                 ),
-              ),
-              Column(children: [
-                for (final r in t.rows) _row(r, w, x, todayX, t.from),
+                Column(children: [
+                  for (final r in t.rows) _row(r, w, x, todayX, t.from),
+                ]),
               ]),
-            ]),
+              builder: (_, v, chart) => v >= 1
+                  ? chart!
+                  : ClipRect(clipper: _RevealClipper(v, from: _gutter), child: chart),
+            ),
           ]);
         }),
       ]),
@@ -476,6 +510,8 @@ class ProgrammeTimelinePanel extends StatelessWidget {
       DateTime from) {
     final accent = accentFor(r.key);
     final status = switch (r.status) {
+      ProgrammeStatus.active when r.idle =>
+        'Idle ${daysSince(r.lastSession!, timeline.today)}d',
       ProgrammeStatus.active => 'Active',
       ProgrammeStatus.paused => 'Paused',
       ProgrammeStatus.upcoming => 'Upcoming',
@@ -501,8 +537,9 @@ class ProgrammeTimelinePanel extends StatelessWidget {
           '${fmt.format(first)} to ${fmt.format(r.lastSession!)}';
       // A running or paused programme's line runs on to today; anything
       // else stops at its end (last session, or for a closed one the
-      // completion date if later).
-      final live = r.status == ProgrammeStatus.active ||
+      // completion date if later). Idle is Active but stopped: it ends at
+      // its last session, so the chart shows the gap since.
+      final live = (r.status == ProgrammeStatus.active && !r.idle) ||
           r.status == ProgrammeStatus.paused;
       final endDay = r.barEnd!.add(const Duration(days: 1));
       final lineEndX = live ? todayX : x(endDay);
@@ -526,13 +563,13 @@ class ProgrammeTimelinePanel extends StatelessWidget {
         ));
       }
       if (live) {
+        // Running now pulses; paused holds still.
         marks.add(Positioned(
-          left: todayX - 3,
-          top: _rowHeight / 2 - 3,
-          child: Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+          left: todayX - 9,
+          top: _rowHeight / 2 - 9,
+          child: PulseDot(
+            color: accent,
+            pulsing: r.status == ProgrammeStatus.active,
           ),
         ));
       }
@@ -791,7 +828,7 @@ class PoBudgetPanel extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(inrShort(b.free.abs()),
+          CountUp(value: b.free.abs(), format: inrShort,
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 30,
                   fontWeight: FontWeight.w800,
@@ -834,6 +871,33 @@ class PoBudgetPanel extends StatelessWidget {
         // The PO Tracker's own "left" figure, so the two screens can be
         // checked against each other at a glance.
         _line(null, 'Left on open POs', inrFull(b.left), note: 'as PO Tracker'),
+        // Each PO's own balance under it, oldest first: asked for on 9 Dec
+        // 2026 ("let me know all the track PO balance").
+        for (final p in b.openPoBalances)
+          Padding(
+            padding: const EdgeInsets.only(left: 18, top: 1, bottom: 1),
+            child: Row(children: [
+              Expanded(
+                child: Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: 'PO ${p.po}'),
+                    TextSpan(
+                        text: '  of ${inrFull(p.value)}',
+                        style: GoogleFonts.spaceGrotesk(fontSize: 10, color: kInkMuted)),
+                  ]),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: kInkSecondary),
+                ),
+              ),
+              Text(inrFull(p.value - p.invoiced),
+                  style: GoogleFonts.spaceGrotesk(
+                      fontSize: 11,
+                      color: kInkSecondary,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()])),
+            ]),
+          ),
         _line(null, 'PO value (open POs)', inrFull(value), strong: true),
         const SizedBox(height: 12),
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -909,7 +973,33 @@ class PoBudgetPanel extends StatelessWidget {
         ),
       ));
     }
-    return SizedBox(height: 8, child: Row(children: children));
+    final bar = SizedBox(height: 8, child: Row(children: children));
+    // Fills from the left once, over an empty rail, when the panel appears.
+    return Builder(
+      builder: (context) => TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: motionOf(context, const Duration(milliseconds: 1000)),
+        curve: Curves.easeOutCubic,
+        child: bar,
+        builder: (_, v, child) => SizedBox(
+          height: 8,
+          width: double.infinity,
+          child: Stack(children: [
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.04),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            ClipRect(
+              child: Align(alignment: Alignment.centerLeft, widthFactor: v, child: child),
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 
   /// One figure under the meter. [swatch] names its part of the bar; the
@@ -1006,6 +1096,16 @@ String nextPoRequestText(PoForecast f, PoBudget b, {DateTime? today}) {
   } else {
     lines.add('No new PO needed within ${f.planningMonths} months on these figures.');
   }
+  if (b.openPoBalances.isNotEmpty) {
+    lines.add('');
+    lines.add('Open track & workshop POs today (value, invoiced, left):');
+    for (final p in b.openPoBalances) {
+      lines.add('PO ${p.po}: ${inrFull(p.value)}, invoiced ${inrFull(p.invoiced)}, '
+          'left ${inrFull(p.value - p.invoiced)}');
+    }
+    lines.add('Total left ${inrFull(b.left)}, of which ${inrFull(b.unbilled)} is work logged '
+        'but not yet billed${b.unbilledMonths.isEmpty ? '' : ' (${monthRunsText(b.unbilledMonths)})'}');
+  }
   return lines.join('\n');
 }
 
@@ -1077,9 +1177,11 @@ class _NextPoSection extends StatelessWidget {
           child: InkWell(
             borderRadius: BorderRadius.circular(6),
             onTap: () async {
+              // Looked up before the wait: the panel may rebuild meanwhile.
+              final messenger = ScaffoldMessenger.maybeOf(context);
               await Clipboard.setData(
                   ClipboardData(text: nextPoRequestText(f, b)));
-              ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+              messenger?.showSnackBar(const SnackBar(
                 content: Text('Copied. Paste it into your PO request.'),
                 duration: Duration(seconds: 3),
               ));
@@ -1100,7 +1202,7 @@ class _NextPoSection extends StatelessWidget {
       const SizedBox(height: 6),
       if (f.isNeeded)
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(inrFull(f.ask),
+          CountUp(value: f.ask, format: inrFull,
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 20, fontWeight: FontWeight.w800, color: _warn, height: 1)),
           const SizedBox(width: 8),
@@ -1127,4 +1229,204 @@ class _NextPoSection extends StatelessWidget {
           style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: kInkSecondary, height: 1.35)),
     ]);
   }
+}
+
+// ─── Motion ──────────────────────────────────────────────────────────────────
+//
+// Added 9 Dec 2026 ("more animated styling on this front page not disturbing
+// the current information"). Everything here either plays once when the page
+// loads or answers the pointer; the only thing that repeats is the small
+// "running now" pulse, which repaints an 18px box and nothing else. When the
+// system asks for reduced motion, every one of them is instant or still.
+
+/// [d], or nothing when the system asks for reduced motion.
+Duration motionOf(BuildContext context, Duration d) =>
+    MediaQuery.maybeDisableAnimationsOf(context) == true ? Duration.zero : d;
+
+/// Fades [child] in and lifts it 12px into place, [delay] after it first
+/// appears: cards and panels arrive one after another instead of all at once.
+/// One controller per widget, timed with an Interval rather than a Timer, so
+/// nothing is left pending if the page is closed mid-way.
+class EntranceReveal extends StatefulWidget {
+  final Duration delay;
+  final Widget child;
+  const EntranceReveal({super.key, this.delay = Duration.zero, required this.child});
+
+  @override
+  State<EntranceReveal> createState() => _EntranceRevealState();
+}
+
+class _EntranceRevealState extends State<EntranceReveal>
+    with SingleTickerProviderStateMixin {
+  static const _run = Duration(milliseconds: 520);
+  AnimationController? _ctrl;
+  Animation<double>? _t;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_ctrl != null) return;
+    final still = MediaQuery.maybeDisableAnimationsOf(context) == true;
+    final total = widget.delay + _run;
+    _ctrl = AnimationController(vsync: this, duration: still ? Duration.zero : total);
+    final start = total.inMicroseconds == 0
+        ? 0.0
+        : widget.delay.inMicroseconds / total.inMicroseconds;
+    _t = CurvedAnimation(
+        parent: _ctrl!, curve: Interval(start, 1, curve: Curves.easeOutCubic));
+    _ctrl!.forward();
+  }
+
+  @override
+  void dispose() {
+    _ctrl?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = _t!;
+    return AnimatedBuilder(
+      animation: t,
+      child: widget.child,
+      builder: (_, child) => Opacity(
+        opacity: t.value,
+        child: Transform.translate(offset: Offset(0, 12 * (1 - t.value)), child: child),
+      ),
+    );
+  }
+}
+
+/// A figure that counts up to [value] when it first shows, and glides to a
+/// new value when it changes. [format] is the figure's own formatter, so the
+/// final frame is exactly the text it replaces.
+class CountUp extends StatelessWidget {
+  final double value;
+  final String Function(double v) format;
+  final TextStyle? style;
+  final int? maxLines;
+  final TextOverflow? overflow;
+  const CountUp({
+    super.key,
+    required this.value,
+    required this.format,
+    this.style,
+    this.maxLines,
+    this.overflow,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: value),
+      duration: motionOf(context, const Duration(milliseconds: 900)),
+      curve: Curves.easeOutCubic,
+      builder: (_, v, __) =>
+          Text(format(v), style: style, maxLines: maxLines, overflow: overflow),
+    );
+  }
+}
+
+/// A dot for "running now", with a ring that widens and fades every 1.8s.
+/// [pulsing] false (or reduced motion) is the plain dot. Lays out as a
+/// [box]×[box] square (18 by default) with the dot at its centre.
+class PulseDot extends StatefulWidget {
+  final Color color;
+  final bool pulsing;
+  final double size;
+  final double box;
+  const PulseDot(
+      {super.key, required this.color, this.pulsing = true, this.size = 6, this.box = 18});
+
+  @override
+  State<PulseDot> createState() => _PulseDotState();
+}
+
+class _PulseDotState extends State<PulseDot> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(PulseDot old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  void _sync() {
+    final on = widget.pulsing && MediaQuery.maybeDisableAnimationsOf(context) != true;
+    if (on && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    } else if (!on && _ctrl.isAnimating) {
+      _ctrl.stop();
+      _ctrl.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: SizedBox(
+        width: widget.box,
+        height: widget.box,
+        child: CustomPaint(
+          painter: _PulsePainter(_ctrl, widget.color, widget.size, widget.pulsing),
+        ),
+      ),
+    );
+  }
+}
+
+class _PulsePainter extends CustomPainter {
+  final Animation<double> t;
+  final Color color;
+  final double size;
+  final bool pulsing;
+  _PulsePainter(this.t, this.color, this.size, this.pulsing) : super(repaint: t);
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    final c = s.center(Offset.zero);
+    if (pulsing && t.value > 0) {
+      final r = size / 2 + (s.width / 2 - size / 2) * t.value;
+      canvas.drawCircle(
+          c,
+          r,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5
+            ..color = color.withOpacity(0.55 * (1 - t.value)));
+    }
+    canvas.drawCircle(c, size / 2, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_PulsePainter old) =>
+      old.color != color || old.size != size || old.pulsing != pulsing;
+}
+
+/// Shows [child] from its left edge up to [fraction] of its width, starting
+/// at [from] px (so a name gutter can stay visible while the chart sweeps in).
+class _RevealClipper extends CustomClipper<Rect> {
+  final double fraction;
+  final double from;
+  _RevealClipper(this.fraction, {this.from = 0});
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(
+      -20, -20, from + (size.width - from) * fraction + (fraction >= 1 ? 40 : 0), size.height + 20);
+
+  @override
+  bool shouldReclip(_RevealClipper old) => old.fraction != fraction || old.from != from;
 }

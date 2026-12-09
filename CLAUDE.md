@@ -50,7 +50,7 @@
 | `mahindra ice poc` | Mahindra ICE PoC | XUV 7XO | Active |
 | `hyundai bayon poc` | Hyundai Bayon PoC | Hyundai Bayon | Upcoming |
 | `tata harrier ev poc` | Tata Harrier EV PoC | Harrier.ev QWD | Active |
-| `tata sierra ev poc` | Tata Sierra EV PoC | Tata Sierra.ev | Upcoming |
+| `tata sierra ev poc` | Tata Sierra EV PoC | Tata Sierra.ev QWD | Upcoming |
 
 The Kia Sonet slot became the **Hyundai Bayon** on 8 Dec 2026, and the
 **Tata Sierra.ev** (electric) was added the same day. Nothing had been logged
@@ -79,9 +79,23 @@ point the user edits, not a source of record.
 Empty/General `project_name` in DB → treated as Mahindra EV PoC.
 
 The selection screen partitions this list by status rather than showing it
-verbatim: active programmes lead the rail, upcoming ones bring up the rear,
-and completed programmes sit behind their own COMPLETED tab. Their spend and
-sessions still count towards the headline totals — Mahindra EV is most of both.
+verbatim (`_partition`, re-run when a status is edited): running programmes
+lead the rail, then **idle** ones, then paused, then upcoming, and completed
+programmes sit behind their own COMPLETED tab. Their spend and sessions still
+count towards the headline totals — Mahindra EV is most of both.
+
+**Idle** (the owner, 9 Dec 2026: "not run more than 3 weeks consider that is
+idle"): status Active, has run, and no session for more than 21 days
+(`kIdleAfterDays`, `isIdleProgramme` in `dashboard_insights.dart` — one rule
+for the cards and the timeline). It is not a stored status: nothing to edit,
+and it clears itself once a session is logged. The card shows an
+"IDLE · N DAYS" badge and LAST ACTIVE in amber; the timeline row reads
+"Idle Nd" and its line stops at the last session instead of running to today;
+the ACTIVE PoCs tile says "1 idle". Mahindra ICE (last run 15 Oct 2026) was
+the first.
+
+The Sierra.ev is **QWD** (dual motor; the owner, 9 Dec 2026). Battery and tyre
+size are still placeholders.
 
 The Kia Sonet's confirmed 215/60 R16 does NOT carry over to the Bayon: the
 Bayon's tyre size, engine and output are unconfirmed placeholders. Photos that
@@ -121,7 +135,9 @@ and drawn by `dashboard_panels.dart`:
   campaign (`kVehicleCampaign` = ₹24,91,800, the owner's own PO sizing basis:
   PO 8242390552 line for line) per programme still Upcoming, less what is
   free; asked rounded up to the next ₹5 lakh. Raise-by = run-out at today's
-  rate less 6 weeks for approval (an assumption), now if already short.
+  rate less 3 weeks (the owner, 9 Dec 2026: a PO "will take minimum 2-3
+  weeks"), now if already short. Each open PO's balance is listed under
+  "Left on open POs" (`PoBudget.openPoBalances`) and in the copied working.
   `po_trackers` has no end-of-validity column, so expiry is not forecast.
   "Copy" puts the working on the clipboard for a PO request email
   (`nextPoRequestText`); the PO tile names the next PO once one is needed.
@@ -129,6 +145,18 @@ and drawn by `dashboard_panels.dart`:
   type argument. Untyped it returns `Future<dynamic>`, which a typed list
   rejects at run time — hidden by release dart2js (-O4 drops the check), fatal
   in debug and the VM. Build with `-O1` to see such checks in a release build.
+- **Cards and motion** (9 Dec 2026, the owner found the cards too big and
+  asked for "more animated styling … not disturbing the current information"):
+  cards 384 → 320 px (photo 170 → 120), four to a row from 1180 px. Motion
+  only adds, never hides or moves a figure for good: sections and cards rise
+  in one after another (`EntranceReveal`), figures count up to the exact text
+  they showed before (`CountUp`), the timeline sweeps in, sparklines draw,
+  the PO meter fills, cards lift on hover, and only a running programme's
+  dot pulses (`PulseDot`, the one repeating animation, in a RepaintBoundary).
+  All of it is instant under the system's reduced-motion setting. Widget
+  tests must not `pumpAndSettle` while a `PulseDot` is pulsing — it never
+  settles. Headless screenshots catch counters mid-count at random; that is
+  the capture, not the app.
 Performance: the page's reads run in parallel (and `SpendBreakdownService.load`'s
 muster reads), the background is static (it was three blurred circles redrawn
 every frame), cards have no BackdropFilter, and rail scrolling rebuilds only the
@@ -199,6 +227,33 @@ Unattended, on the owner's PC, hourly via Task Scheduler. Nothing to click.
   but not yet auto-recorded: `natrax_invoices.project_name` is NOT NULL and a
   NATRAX invoice spans programmes, so which project to file it under is
   still the owner's call.
+
+## Field apps: TrackLog Field + TrackLog Admin (9 Dec 2026)
+Two Android apps from this codebase (`android/app/build.gradle.kts` flavors,
+installable side by side): **field** = `lib/main_field.dart`, the main
+technician's app; **admin** = `lib/main.dart`, the full app with Approvals.
+- The technician logs a day: attendance (names, in/out; usually 1–2 people,
+  head count = people ticked), Bisleri jars (S16), EV charging kWh (S10),
+  dead weight (MOICARS block = muster kind `deadweight` ₹450/day, or NATRAX
+  S11 per ton — two different things, flagged if both on one day), rims
+  rental (a record, never a cost), workshop bay, other NATRAX services,
+  other records. **No money is shown in the field app**; English and Hindi.
+  Entries wait on the phone (outbox) until there is signal.
+- Nothing he sends touches the records. It waits in `field_submissions`
+  until a writer approves it (Approvals tab, web + admin app).
+  `FieldMergePlan` (`lib/services/field_submission.dart`, tested) turns it
+  into exactly the rows the web app writes; `approve_field_submission()`
+  (migration `20261209120000_field_apps.sql`) writes them in ONE
+  transaction (dry run available) and marks it approved. Muster rows upsert
+  on (muster_date, po_number, kind) and the plan says "replaces N".
+- New accounts ask for access (`field_users`); the owner approves them.
+- The rate card is `lib/services/natrax_service_catalog.dart`;
+  `test/field_submission_test.dart` fails if it drifts from Manual Entry's.
+- APKs are built by `.github/workflows/android.yml` (no Android SDK on the
+  owner's PC) and published to the `android-latest` release only when
+  signed with the release key (secrets `ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`; the key lives in
+  `%LOCALAPPDATA%\TrackLog\android-signing`, never in the repo).
 
 ## Instruments → Schematic (8 Dec 2026)
 Redrawn to read left → right: Vehicle & Power → Vehicle Buses → Sensors →

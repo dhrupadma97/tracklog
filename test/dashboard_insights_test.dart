@@ -34,7 +34,7 @@ void main() {
     test('Tata Sierra EV PoC is an upcoming BEV in every picker', () {
       final sierra = ProjectCatalog.byKey('tata sierra ev poc')!;
       expect(sierra.displayName, 'Tata Sierra EV PoC');
-      expect(sierra.vehicle, 'Tata Sierra.ev');
+      expect(sierra.vehicle, 'Tata Sierra.ev QWD');
       expect(sierra.powertrain, Powertrain.bev);
       expect(sierra.status, ProgrammeStatus.upcoming);
       expect(ProjectCatalog.displayNames, contains('Tata Sierra EV PoC'));
@@ -236,10 +236,14 @@ void main() {
       expect(row('mahindra ev poc').barEnd, DateTime(2026, 6, 30));
     });
 
-    test('active runs to today; MISC counts as on the cards, unfinished does not', () {
+    // Active ran to today until 9 Dec 2026. This one last ran on 1 Sep, so it
+    // is idle now and stops there; a running row's reach to today is in the
+    // idle group below.
+    test('idle active stops at its last run; MISC counts as on the cards, unfinished does not', () {
       final ice = row('mahindra ice poc');
       expect(ice.firstSession, DateTime(2026, 8, 1));
-      expect(ice.barEnd, DateTime(2026, 12, 8));
+      expect(ice.idle, isTrue);
+      expect(ice.barEnd, DateTime(2026, 9, 1));
       expect(ice.sessions, 2);
       expect(ice.sessionsByMonth, {'2026-08': 1, '2026-09': 1});
     });
@@ -401,8 +405,8 @@ void main() {
       // The next PO, worked by hand: 6 × 9,18,783.33 = 55,12,700 of running
       // work, 2 × 24,91,800 = 49,83,600 for the Bayon and Sierra, less
       // 50,81,441 free = 54,14,859 short; asked as 55,00,000. The free money
-      // lasts 5.53 months = 168 days, to 25 May 2027; six weeks before is
-      // 13 Apr 2027.
+      // lasts 5.53 months = 168 days, to 25 May 2027; three weeks before (the
+      // owner's lead time for a PO) is 4 May 2027.
       final f = PoForecast.build(budget: r, upcoming: const ['Hyundai Bayon', 'Tata Sierra EV']);
       expect(f.runningNeed, closeTo(5512700, 0.01));
       expect(f.upcomingNeed, 4983600);
@@ -410,7 +414,13 @@ void main() {
       expect(f.isNeeded, isTrue);
       expect(f.ask, 5500000);
       expect(r.runsOutAround, DateTime(2027, 5, 25));
-      expect(f.raiseBy, DateTime(2027, 4, 13));
+      expect(f.raiseBy, DateTime(2027, 5, 4));
+      // Per PO, oldest first, adding up to the total left.
+      expect(r.openPoBalances.map((p) => (p.po, p.value - p.invoiced)).toList(), [
+        ('8242348442', 323166.0),
+        ('8242390552', 533400.0),
+        ('8242440093', 5000000.0),
+      ]);
       expect(f.freeAfterUpcoming, 5081441 - 4983600);
     });
 
@@ -480,6 +490,49 @@ void main() {
       expect(PoBudget.groupOf('track_booking'), 'track');
       expect(PoBudget.groupOf('manpower'), 'manpower');
       expect(PoBudget.groupOf(null), 'other');
+    });
+  });
+
+  // The owner, 9 Dec 2026: "if any of the vehicle is not run more than 3
+  // weeks consider that is idle".
+  group('idle: active, no session for more than three weeks', () {
+    final now = DateTime(2026, 12, 9, 18);
+
+    test('day 21 is still running, day 22 is idle', () {
+      expect(kIdleAfterDays, 21);
+      expect(isIdleProgramme(ProgrammeStatus.active, DateTime(2026, 11, 18, 9), now), isFalse);
+      expect(isIdleProgramme(ProgrammeStatus.active, DateTime(2026, 11, 17, 23), now), isTrue);
+      expect(daysSince(DateTime(2026, 11, 17, 23), now), 22);
+      // Mahindra ICE on the day this was asked: last session 15 Oct.
+      expect(daysSince(DateTime(2026, 10, 15, 9), now), 55);
+    });
+
+    test('only an Active programme that has run can be idle', () {
+      final old = DateTime(2026, 8, 1);
+      expect(isIdleProgramme(ProgrammeStatus.paused, old, now), isFalse);
+      expect(isIdleProgramme(ProgrammeStatus.upcoming, old, now), isFalse);
+      expect(isIdleProgramme(ProgrammeStatus.completed, old, now), isFalse);
+      expect(isIdleProgramme(ProgrammeStatus.active, null, now), isFalse);
+    });
+
+    test('on the timeline an idle row stops at its last session', () {
+      final t = ProgrammeTimeline.build(
+        programmes: const [
+          TimelineProgramme(key: 'mahindra ice poc', name: 'Mahindra ICE PoC', status: ProgrammeStatus.active),
+          TimelineProgramme(key: 'tata harrier ev poc', name: 'Tata Harrier EV PoC', status: ProgrammeStatus.active),
+        ],
+        sessions: [
+          _s('a', 'Mahindra ICE PoC', 'T1', 1, '2026-10-15T09:00:00'),
+          _s('b', 'Tata Harrier EV PoC', 'T1', 1, '2026-12-02T09:00:00'),
+        ],
+        now: now,
+      );
+      final ice = t.rows.firstWhere((r) => r.key == 'mahindra ice poc');
+      final harrier = t.rows.firstWhere((r) => r.key == 'tata harrier ev poc');
+      expect(ice.idle, isTrue);
+      expect(ice.barEnd, DateTime(2026, 10, 15));
+      expect(harrier.idle, isFalse);
+      expect(harrier.barEnd, DateTime(2026, 12, 9));
     });
   });
 }

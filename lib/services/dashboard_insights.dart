@@ -131,6 +131,27 @@ class SpendTrend {
 
 // ─── Programme timeline ──────────────────────────────────────────────────────
 
+// ─── Idle ────────────────────────────────────────────────────────────────────
+
+/// An Active programme with no session for longer than this is idle (the
+/// owner, 9 Dec 2026: "if any of the vehicle is not run more than 3 weeks
+/// consider that is idle and change the priority sequence").
+const int kIdleAfterDays = 21;
+
+/// Whole days from [last]'s date to [now]'s date.
+int daysSince(DateTime last, DateTime now) =>
+    DateTime(now.year, now.month, now.day)
+        .difference(DateTime(last.year, last.month, last.day))
+        .inDays;
+
+/// Idle: marked Active, has run, and not for more than [kIdleAfterDays]. A
+/// programme with no session yet is not idle, it has not started; paused,
+/// upcoming and closed ones already say what they are.
+bool isIdleProgramme(ProgrammeStatus status, DateTime? lastSession, DateTime now) =>
+    status == ProgrammeStatus.active &&
+    lastSession != null &&
+    daysSince(lastSession, now) > kIdleAfterDays;
+
 /// One programme as the timeline needs it.
 class TimelineProgramme {
   final String key;
@@ -171,6 +192,10 @@ class TimelineRow {
   /// single entry on the 30th is a sliver, not thirty days of activity.
   final Map<String, ({DateTime first, DateTime last})> daysByMonth;
 
+  /// Active but not run for more than [kIdleAfterDays]: drawn as stopped at
+  /// its last session, not running on to today.
+  final bool idle;
+
   const TimelineRow({
     required this.key,
     required this.name,
@@ -180,6 +205,7 @@ class TimelineRow {
     required this.barEnd,
     required this.sessionsByMonth,
     this.daysByMonth = const {},
+    this.idle = false,
   });
 
   bool get hasStarted => firstSession != null;
@@ -259,11 +285,13 @@ class ProgrammeTimeline {
       }
       final first = days.isEmpty ? null : days.first;
       final last = days.isEmpty ? null : days.last;
+      final idle = isIdleProgramme(p.status, last, today);
       DateTime? end;
       if (first != null) {
         switch (p.status) {
           case ProgrammeStatus.active:
-            end = today;
+            // Idle: stopped at its last session, not running on to today.
+            end = idle ? last : today;
           case ProgrammeStatus.completed:
             final done = p.completedOn;
             end = done != null && done.isAfter(last!) ? done : last;
@@ -281,6 +309,7 @@ class ProgrammeTimeline {
         barEnd: end,
         sessionsByMonth: counts,
         daysByMonth: spans,
+        idle: idle,
       ));
     }
 
@@ -371,6 +400,11 @@ class PoBudget {
   final List<String> burnMonths;
   final List<String> openPos;
 
+  /// Each open PO's value (tax included) and what has been invoiced on it,
+  /// oldest PO first (PO numbers rise with time). Their lefts add up to
+  /// [left]: the PO Tracker's per-PO balances, in one place.
+  final List<({String po, double value, double invoiced})> openPoBalances;
+
   /// The latest month any invoice on a track/workshop PO covers.
   final String? lastBilledMonth;
 
@@ -395,6 +429,7 @@ class PoBudget {
     required this.asOf,
     this.unbilledWorkshop = 0,
     this.unbilledMonths = const [],
+    this.openPoBalances = const [],
     this.manpowerDaysLeft,
     this.nextManpowerPo,
   });
@@ -513,6 +548,10 @@ class PoBudget {
       burnPerMonth: burn,
       burnMonths: burnMonths,
       openPos: open.map(number).toList(),
+      openPoBalances: [
+        for (final p in open)
+          (po: number(p), value: worth(p), invoiced: drawn[number(p)] ?? 0),
+      ]..sort((a, b) => a.po.compareTo(b.po)),
       lastBilledMonth: lastBilled,
       unbilledMonths: unbilledMonths,
       unbilledWorkshop: unbilledWorkshop,
@@ -598,7 +637,9 @@ class PoForecast {
     required List<String> upcoming,
     int planningMonths = 6,
     double perVehicle = kVehicleCampaign,
-    int leadDays = 42,
+    // The owner, 9 Dec 2026: getting a PO "will take minimum 2-3 weeks".
+    // The longer end, since that is the least it takes.
+    int leadDays = 21,
   }) {
     DateTime? raiseBy;
     if (budget.isShort) {

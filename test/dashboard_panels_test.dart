@@ -133,15 +133,22 @@ void main() {
       }
       // A running programme's date sits after today, never back over
       // today's own marks. The Today chip is placed 18px left of the line.
+      // Mahindra ICE has not run since 15 Oct, so on 8 Dec it is idle: its
+      // line stops at that day and the date follows it there.
       final todayX = tester.getRect(find.text('Today')).left - 5 + 18;
       for (final f in dates.evaluate()) {
         final text = (f.widget as Text).data!;
         if (!text.startsWith('last ')) continue;
+        if (text == 'last 15 Oct') {
+          expect(tester.getRect(find.byWidget(f.widget)).left, lessThan(todayX));
+          continue;
+        }
         expect(tester.getRect(find.byWidget(f.widget)).left,
             greaterThan(todayX), reason: text);
       }
       // The count is in the gutter, with the status.
-      expect(find.text('Active · 11 sessions'), findsOneWidget);
+      expect(find.text('Idle 54d · 11 sessions'), findsOneWidget);
+      expect(find.text('Paused · 2 sessions'), findsOneWidget);
       expect(find.text('Closed · 17 sessions'), findsOneWidget);
       expect(find.text('Upcoming'), findsNWidgets(2));
       expect(find.textContaining('lasts until about'), findsOneWidget);
@@ -152,10 +159,15 @@ void main() {
       // The next PO: the ask, when, and the working, in one panel only.
       expect(find.text('NEXT PO'), findsOneWidget);
       expect(find.text('₹55,00,000'), findsOneWidget);
-      expect(find.text('to raise by ~13 Apr 2027'), findsOneWidget);
+      expect(find.text('to raise by ~4 May 2027'), findsOneWidget);
       expect(find.text('Bayon + Sierra EV, ₹24.9L each'), findsOneWidget);
       expect(find.text('₹54,14,859'), findsOneWidget);
       expect(find.textContaining('Sooner if Bayon or Sierra EV arrives first'), findsOneWidget);
+      // Each open PO's balance, in both panels (the short one has the same
+      // three POs, one of them worth nothing).
+      expect(find.textContaining('PO 8242390552'), findsNWidgets(2));
+      expect(find.text('₹5,33,400'), findsNWidgets(2));
+      expect(find.textContaining('3 weeks before'), findsOneWidget);
     });
   }
 
@@ -170,8 +182,14 @@ void main() {
       'Hyundai Bayon and Tata Sierra EV: 2 × ₹24,91,800 per vehicle campaign: ₹49,83,600',
       'Less free on the open POs once the work already logged is billed: −₹50,81,441',
       'Shortfall ₹54,14,859, so PO value sought ₹55,00,000 (before GST; nil under SEZ / LUT)',
-      'Raise by about 13 Apr 2027, 6 weeks before the open POs run out at today\'s rate '
+      'Raise by about 4 May 2027, 3 weeks before the open POs run out at today\'s rate '
           '(about 25 May 2027), or before Hyundai Bayon or Tata Sierra EV arrives if that is sooner.',
+      '',
+      'Open track & workshop POs today (value, invoiced, left):',
+      'PO 8242348442: ₹22,47,163, invoiced ₹19,23,997, left ₹3,23,166',
+      'PO 8242390552: ₹24,91,800, invoiced ₹19,58,400, left ₹5,33,400',
+      'PO 8242440093: ₹50,00,000, invoiced ₹0, left ₹50,00,000',
+      'Total left ₹58,56,566, of which ₹7,75,125 is work logged but not yet billed (Nov–Dec 2026)',
     ]);
   });
 
@@ -274,4 +292,58 @@ void main() {
       }
     });
   }
+
+  // The front page's motion (9 Dec 2026). Each piece must end on exactly
+  // what it showed before it moved, and show it at once when the system
+  // asks for reduced motion.
+  group('motion', () {
+    Widget host(Widget child, {bool still = false}) => MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: still),
+            child: Scaffold(body: Center(child: child)),
+          ),
+        );
+
+    testWidgets('a figure counts up and lands on its own text', (tester) async {
+      await tester.pumpWidget(host(CountUp(value: 5081441, format: inrFull)));
+      expect(find.text(inrFull(5081441)), findsNothing);
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text(inrFull(5081441)), findsNothing);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('₹50,81,441'), findsOneWidget);
+      // A new value glides on from the old one and lands exactly.
+      await tester.pumpWidget(host(CountUp(value: 5500000, format: inrFull)));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('₹55,00,000'), findsOneWidget);
+    });
+
+    testWidgets('reduced motion: the final figure at once', (tester) async {
+      await tester.pumpWidget(host(CountUp(value: 5081441, format: inrFull), still: true));
+      await tester.pump();
+      expect(find.text('₹50,81,441'), findsOneWidget);
+    });
+
+    testWidgets('an entrance ends fully shown and in place', (tester) async {
+      await tester.pumpWidget(host(const EntranceReveal(
+          delay: Duration(milliseconds: 300), child: Text('card'))));
+      Opacity op() => tester.widget<Opacity>(
+          find.ancestor(of: find.text('card'), matching: find.byType(Opacity)));
+      expect(op().opacity, 0);
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(op().opacity, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the running dot pulses, and stops when told to', (tester) async {
+      await tester.pumpWidget(host(const PulseDot(color: Colors.green, box: 11, size: 5)));
+      expect(tester.getSize(find.byType(PulseDot)), const Size(11, 11));
+      expect(tester.hasRunningAnimations, isTrue);
+      await tester.pumpWidget(host(const PulseDot(color: Colors.green, pulsing: false)));
+      await tester.pump();
+      expect(tester.hasRunningAnimations, isFalse);
+      await tester.pumpWidget(host(const PulseDot(color: Colors.green), still: true));
+      await tester.pump();
+      expect(tester.hasRunningAnimations, isFalse);
+    });
+  });
 }

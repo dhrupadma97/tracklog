@@ -2,12 +2,23 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/app_export.dart';
+import '../../services/day_note_service.dart';
 import '../../services/engineer_auth_service.dart';
 import '../../services/invoice_service.dart';
 import '../../services/muster_service.dart';
 import '../../services/project_catalog.dart';
 import '../../services/project_manager.dart';
+import '../../services/session_status.dart';
+import '../../services/supabase_service.dart';
 import '../../routes/app_routes.dart';
+import '../session_history_screen/dashboard_panels.dart' show EntranceReveal;
+import 'muster_calendar.dart';
+import 'muster_fill.dart';
+import 'muster_fill_dialog.dart';
+import 'muster_month.dart';
+import 'muster_month_strip.dart';
+import 'muster_palette.dart';
+import 'muster_prefs.dart';
 
 /// Daily manpower muster — headcount per day against a manpower PO.
 ///
@@ -22,9 +33,38 @@ class MusterScreen extends StatefulWidget {
 }
 
 class _MusterScreenState extends State<MusterScreen> {
+  /// Only the first read swaps the page for a spinner. Every later one —
+  /// after a save, or a day marked on another screen — refreshes in place
+  /// behind a thin bar, so the page keeps its scroll position. A save used to
+  /// blank the whole register and jump back to the top.
   bool _loading = true;
+  bool _loaded = false;
+  bool _refreshing = false;
   bool _readOnly = true;
   String? _error;
+  final _scroll = ScrollController();
+
+  /// A reload asked for while one is running is run once, afterwards:
+  /// a fill writes manpower and workshop in two saves, each of which
+  /// announces itself.
+  Future<void>? _inFlight;
+  bool _reloadQueued = false;
+  bool _sessionsQueued = false;
+
+  /// Billable track sessions since 1 Aug 2026, for "Fill from sessions".
+  /// Null until read; [_sessionsError] says why when the read failed.
+  List<SessionDay>? _sessionDays;
+  String? _sessionsError;
+  List<DayNote> _dayNotes = const [];
+  bool _fillOpening = false;
+
+  /// Months the user has opened or closed. Null until the first toggle; the
+  /// default is the current month and the newest one open, older ones shut.
+  Set<String>? _expanded;
+
+  /// Remembered on this machine between visits (SharedPreferences).
+  int? _lastHeadCount;
+  String? _lastProject;
 
   List<MusterDay> _days = [];
 
@@ -49,13 +89,14 @@ class _MusterScreenState extends State<MusterScreen> {
   /// it for a question about one of them, it does not define the default.
   MusterKind? _kindFilter;
 
-  static const _teal = AppTheme.primary;
-  static const _amber = Color(0xFFFFB547);
-  static const _red = Color(0xFFFF6B6B);
-  static const _green = Color(0xFF4CAF50);
-  static const _muted = Color(0xFF6B7490);
-  static const _deadColour = Color(0xFFB794F6);
-  static const _otherColour = Color(0xFF4D9FFF);
+  // One palette for the screen and its panels (muster_palette.dart).
+  static const _teal = kMusterTeal;
+  static const _amber = kMusterAmber;
+  static const _red = kMusterRed;
+  static const _green = kMusterGreen;
+  static const _muted = kMusterMuted;
+  static const _deadColour = kMusterDead;
+  static const _otherColour = kMusterOther;
 
   final _inr = NumberFormat.currency(
       locale: 'en_IN', symbol: '₹ ', decimalDigits: 0);
@@ -67,12 +108,14 @@ class _MusterScreenState extends State<MusterScreen> {
     // service — reloads the register and the PO positions that hang off it,
     // so what is on screen is never behind what is in the table.
     MusterService.instance.addListener(_onMusterChanged);
-    _load();
+    _load(withSessions: true);
+    _loadPrefs();
   }
 
   @override
   void dispose() {
     MusterService.instance.removeListener(_onMusterChanged);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -80,54 +123,169 @@ class _MusterScreenState extends State<MusterScreen> {
     if (mounted) _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _loadPrefs() async {
+    final heads = await MusterPrefs.headCount();
+    final project = await MusterPrefs.project();
+    if (!mounted) return;
     setState(() {
-      _loading = true;
-      _error = null;
+      _lastHeadCount = heads;
+      _lastProject = project;
+    });
+  }
+
+  /// The remembered programme, while it is still one the picker offers.
+  String? get _rememberedProject {
+    final p = _lastProject;
+    return p != null && ProjectCatalog.displayNames.contains(p) ? p : null;
+  }
+
+  void _rememberDefaults({int? headCount, String? project}) {
+    if (headCount != null && headCount >= 1) _lastHeadCount = headCount;
+    if ((project ?? '').trim().isNotEmpty) _lastProject = project!.trim();
+    MusterPrefs.remember(headCount: headCount, project: project);
+  }
+
+  /// Reloads the register. [withSessions] also re-reads the track sessions
+  /// and day notes behind "Fill from sessions"; a muster write does not
+  /// change those, so the reload a save triggers leaves them alone.
+  Future<void> _load({bool withSessions = false}) {
+    if (_inFlight != null) {
+      _reloadQueued = true;
+      _sessionsQueued |= withSessions;
+      return _inFlight!;
+    }
+    final run = _read(withSessions: withSessions);
+    _inFlight = run;
+    return run.whenComplete(() {
+      _inFlight = null;
+      if (_reloadQueued && mounted) {
+        final again = _sessionsQueued;
+        _reloadQueued = false;
+        _sessionsQueued = false;
+        _load(withSessions: again);
+      }
+    });
+  }
+
+  Future<void> _read({required bool withSessions}) async {
+    setState(() {
+      if (_loaded) {
+        _refreshing = true;
+      } else {
+        _loading = true;
+        _error = null;
+      }
     });
     try {
-      final profile = await EngineerAuthService.instance.getCurrentProfile();
-
-      // Invoiced-per-PO is read here and handed to the service, so the muster
-      // and the PO tracker cannot disagree about what has been billed.
-      final invoicedExcl = <String, double>{};
-      try {
-        for (final i in await InvoiceService.instance.list()) {
-          final po = (i.poNumber ?? '').trim();
-          if (po.isEmpty) continue;
-          invoicedExcl[po] = (invoicedExcl[po] ?? 0) + i.amountExclGst;
-        }
-      } catch (_) {
-        // An unreadable invoice list must not take the muster down with it.
-      }
-
-      final days = await MusterService.instance.list();
-      final entries = await MusterService.instance.listEntries();
-      final positions = await MusterService.instance
-          .positions(invoicedExclGstByPo: invoicedExcl);
-      final pos = await MusterService.instance.activeManpowerPos();
-      final wPos = await MusterService.instance.workshopPos();
-      final wPositions = await MusterService.instance
-          .workshopPositions(invoicedExclGstByPo: invoicedExcl);
+      // The reads do not depend on one another, so they go out together —
+      // they used to run one after another. Only the two position reads need
+      // the invoice totals, so they start as soon as those arrive.
+      final invoices = _invoicedByPo();
+      final register = Future.wait<Object?>([
+        EngineerAuthService.instance.getCurrentProfile(),
+        MusterService.instance.list(),
+        MusterService.instance.listEntries(),
+        MusterService.instance.activeManpowerPos(),
+        MusterService.instance.workshopPos(),
+      ], eagerError: true);
+      final positions = invoices.then((inv) => Future.wait<Object?>([
+            MusterService.instance.positions(invoicedExclGstByPo: inv),
+            MusterService.instance.workshopPositions(invoicedExclGstByPo: inv),
+          ], eagerError: true));
+      final fill = withSessions ? _readFillInputs() : Future<_FillInputs?>.value(null);
+      final got = await Future.wait<Object?>([register, positions, fill], eagerError: true);
+      final r = got[0] as List<Object?>;
+      final p = got[1] as List<Object?>;
+      final f = got[2] as _FillInputs?;
 
       if (!mounted) return;
       setState(() {
-        _readOnly = profile?.isReadOnly ?? true;
-        _days = days;
-        _entries = entries;
-        _positions = positions;
-        _pos = pos;
-        _workshopPos = wPos;
-        _workshopPositions = wPositions;
+        _readOnly = (r[0] as EngineerProfile?)?.isReadOnly ?? true;
+        _days = r[1] as List<MusterDay>;
+        _entries = r[2] as List<MusterDay>;
+        _pos = r[3] as List<Map<String, dynamic>>;
+        _workshopPos = r[4] as List<Map<String, dynamic>>;
+        _positions = p[0] as List<ManpowerPosition>;
+        _workshopPositions = p[1] as List<WorkshopPosition>;
+        if (f != null) {
+          _sessionDays = f.sessions ?? _sessionDays;
+          _sessionsError = f.error;
+          _dayNotes = f.notes;
+        }
         _loading = false;
+        _refreshing = false;
+        _loaded = true;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
+      final firstTime = !_loaded;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        _refreshing = false;
+        // A failed refresh keeps what is on screen rather than blanking it.
+        if (firstTime) _error = e.toString();
       });
+      if (!firstTime) _snack("Couldn't refresh the muster: $e", error: true);
     }
+  }
+
+  /// Invoiced-per-PO, read here and handed to the service, so the muster
+  /// and the PO tracker cannot disagree about what has been billed.
+  Future<Map<String, double>> _invoicedByPo() async {
+    final out = <String, double>{};
+    try {
+      for (final i in await InvoiceService.instance.list()) {
+        final po = (i.poNumber ?? '').trim();
+        if (po.isEmpty) continue;
+        out[po] = (out[po] ?? 0) + i.amountExclGst;
+      }
+    } catch (_) {
+      // An unreadable invoice list must not take the muster down with it.
+    }
+    return out;
+  }
+
+  /// The sessions and day notes "Fill from sessions" works from. Never
+  /// throws: a failed read is carried as [_FillInputs.error] so the muster
+  /// itself still loads.
+  Future<_FillInputs> _readFillInputs() async {
+    final notes = DayNoteService.instance.byDay(); // empty, not thrown, on failure
+    try {
+      final sessions = await _readSessionDays();
+      return _FillInputs(sessions: sessions, notes: (await notes).values.toList());
+    } catch (e) {
+      return _FillInputs(error: e.toString(), notes: (await notes).values.toList());
+    }
+  }
+
+  /// Billable track sessions from 1 Aug 2026, five columns only, paged.
+  ///
+  /// A read, not a write — the screen writes only through MusterService.
+  /// Status is filtered here and again in [SessionDay.isBillableTrackDay],
+  /// which also drops MISC containers and other venues.
+  Future<List<SessionDay>> _readSessionDays() async {
+    final client = SupabaseService.instance.client;
+    final from = fillDayKey(MusterService.kCurrentTrackPoFrom);
+    const page = 1000;
+    final out = <SessionDay>[];
+    for (var i = 0;; i += page) {
+      final rows = await client
+          .from('engineer_sessions')
+          .select(SessionDay.columns)
+          .gte('started_at', from)
+          .inFilter('session_status', kBillableSessionStatuses)
+          .order('started_at', ascending: false)
+          .order('id', ascending: false)
+          .range(i, i + page - 1);
+      final batch = (rows as List).cast<Map<String, dynamic>>();
+      for (final r in batch) {
+        final s = SessionDay.fromRow(r);
+        if (s != null) out.add(s);
+      }
+      if (batch.length < page) break;
+    }
+    return out;
   }
 
   void _snack(String msg, {bool error = false}) {
@@ -177,6 +335,180 @@ class _MusterScreenState extends State<MusterScreen> {
     return null;
   }
 
+  // ─── Fill from sessions ────────────────────────────────────────────────────
+
+  /// One scan per programme that ran on the track, from the muster's start.
+  /// Null while the sessions have not been read.
+  Map<String, FillScan>? get _fillScans {
+    final sessions = _sessionDays;
+    if (sessions == null) return null;
+    final from = fillWindowStart(_days);
+    return {
+      for (final p in fillProgrammes(sessions))
+        p: findUnmusteredDays(
+          programme: p,
+          sessions: sessions,
+          muster: _days,
+          notes: _dayNotes,
+          from: from,
+          today: _today,
+        ),
+    };
+  }
+
+  Future<void> _openFill() async {
+    if (_fillOpening) return;
+    setState(() => _fillOpening = true);
+    // Re-read the sessions first: this screen stays alive while another tab
+    // logs a session, and a day logged since must be on the list.
+    final fresh = await _readFillInputs();
+    if (!mounted) return;
+    setState(() {
+      _fillOpening = false;
+      _sessionDays = fresh.sessions ?? _sessionDays;
+      _sessionsError = fresh.error;
+      _dayNotes = fresh.notes;
+    });
+    final scans = _fillScans ?? const <String, FillScan>{};
+    DateTime? start(Map<String, dynamic> p) =>
+        DateTime.tryParse((p['valid_from'] ?? '').toString());
+    List<FillPoOption> options(List<Map<String, dynamic>> list) => [
+          for (final p in list)
+            if ((p['po_number'] as String? ?? '').trim().isNotEmpty)
+              FillPoOption(
+                number: (p['po_number'] as String).trim(),
+                status: p['po_status'] as String? ?? '',
+                validFrom: start(p),
+              ),
+        ];
+
+    final req = await showDialog<FillRequest>(
+      context: context,
+      builder: (_) => FillFromSessionsDialog(
+        scans: scans,
+        from: fillWindowStart(_days),
+        initialProgramme: _rememberedProject ?? ProjectManager.instance.activeProject,
+        initialHeadCount: _lastHeadCount ?? 1,
+        manpowerPos: options(_pos),
+        defaultManpowerPo: _defaultPoFor(MusterKind.manpower),
+        workshopPos: options(_workshopPos),
+        defaultWorkshopPo: _defaultPoFor(MusterKind.workshop),
+        manpowerPoStanding: (po) {
+          final p = _positionFor(po);
+          if (p == null || !p.isComplete) return 'Days not set on PO $po yet.';
+          final left = p.daysLeft;
+          return left <= 0
+              ? 'PO $po has no days left.'
+              : '${left.toStringAsFixed(0)} of ${p.daysContracted.toStringAsFixed(0)} '
+                  'days left on PO $po.';
+        },
+        manpowerDaysLeft: (po) {
+          final p = _positionFor(po);
+          return p == null || !p.isComplete ? null : p.daysLeft;
+        },
+        loadError: _sessionsError,
+      ),
+    );
+    if (req == null || !mounted) return;
+    await _bookFill(req);
+  }
+
+  /// Books a confirmed fill, through the same save the manual form uses.
+  ///
+  /// Manpower first goes through the manual booking's PO check: if the days
+  /// run past the PO's last day the user is asked, exactly as when marking a
+  /// stretch by hand, and cancelling there books nothing at all.
+  Future<void> _bookFill(FillRequest req) async {
+    // Checked again against the register as it is now, not as it was when
+    // the dialog opened: one row per day, PO and kind, so a day somebody
+    // booked in the meantime must be skipped, not overwritten.
+    final takenM = {
+      for (final d in _days)
+        if (d.kind == MusterKind.manpower) d.dateKey,
+    };
+    final takenW = {
+      for (final d in _days)
+        if (d.kind == MusterKind.workshop) d.dateKey,
+    };
+    final mDays = req.plan.manpowerDays.where((k) => !takenM.contains(k)).toList();
+    final wDays = req.plan.workshopDays.where((k) => !takenW.contains(k)).toList();
+    final skipped = req.plan.manpowerDays.length + req.plan.workshopDays.length -
+        mDays.length - wDays.length;
+    final plan = FillPlan(manpowerDays: mDays, workshopDays: wDays);
+    if (plan.isEmpty) {
+      _snack('Nothing booked — those days are already on the muster.');
+      return;
+    }
+    var manpower = const <(String, Set<String>)>[];
+    if (plan.manpowerDays.isNotEmpty) {
+      final split = await _planRollover(
+          req.manpowerPo, plan.manpowerDays.toSet(), req.headCount);
+      if (split == null) {
+        _snack('Nothing booked.');
+        return;
+      }
+      manpower = split;
+    }
+    _rememberDefaults(headCount: req.headCount, project: req.programme);
+
+    String days(int n, String what) => '$n $what${n == 1 ? '' : 's'}';
+    final done = <String>[];
+    try {
+      for (final (po, set) in manpower) {
+        if (set.isEmpty) continue;
+        final sorted = set.toList()..sort();
+        final n = await MusterService.instance.saveRange(
+          from: DateTime.parse(sorted.first),
+          to: DateTime.parse(sorted.last),
+          headCount: req.headCount,
+          poNumber: po,
+          projectName: req.programme,
+          kind: MusterKind.manpower,
+          onlyDays: set,
+        );
+        done.add('${days(n * req.headCount, 'man-day')} on PO $po');
+      }
+      if (plan.workshopDays.isNotEmpty) {
+        final set = plan.workshopDays.toSet();
+        final n = await MusterService.instance.saveRange(
+          from: DateTime.parse(plan.workshopDays.first),
+          to: DateTime.parse(plan.workshopDays.last),
+          headCount: 0,
+          poNumber: req.workshopPo,
+          projectName: req.programme,
+          kind: MusterKind.workshop,
+          onlyDays: set,
+        );
+        done.add('${days(n, 'workshop day')} on PO ${req.workshopPo}');
+      }
+      _snack(done.isEmpty
+          ? 'Nothing booked.'
+          : 'Booked for ${req.programme}: ${done.join(' and ')}'
+              '${skipped > 0 ? ' ($skipped already on the muster, left as they were)' : ''}');
+    } catch (e) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: kMusterPanel,
+          title: Text('Not saved',
+              style: GoogleFonts.spaceGrotesk(
+                  color: _red, fontSize: 16, fontWeight: FontWeight.w800)),
+          content: Text(
+              '${done.isEmpty ? 'Nothing was booked.' : 'Booked ${done.join(' and ')}, then it stopped.'}\n\n'
+              'The database said: $e',
+              style: GoogleFonts.spaceGrotesk(
+                  color: Colors.white70, fontSize: 12.5, height: 1.5)),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('OK', style: GoogleFonts.spaceGrotesk(color: _teal))),
+          ],
+        ),
+      );
+    }
+  }
+
   // ─── Build ─────────────────────────────────────────────────────────────────
 
   @override
@@ -206,35 +538,195 @@ class _MusterScreenState extends State<MusterScreen> {
         Positioned.fill(
             child: Container(color: const Color(0xFF050811).withAlpha(215))),
         SafeArea(
-          child: _loading
+          // Only the very first read shows a spinner. After that the page
+          // stays put while it refreshes, at the same scroll position.
+          child: _loading && !_loaded
               ? const Center(child: CircularProgressIndicator(color: _teal))
-              : _error != null
+              : _error != null && !_loaded
                   ? _errorView()
                   : RefreshIndicator(
-                      onRefresh: _load,
+                      onRefresh: () => _load(withSessions: true),
                       color: _teal,
                       backgroundColor: const Color(0xFF0A1025),
-                      child: ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 110),
-                        children: [
-                          _header(),
-                          const SizedBox(height: 16),
-                          // PO balances moved to the PO Tracker (13 Nov 2026):
-                          // the muster is the day record, the tracker is the
-                          // money. One line here says where they went and
-                          // which PO the next manpower day draws.
-                          _poLink(),
-                          if (MusterService.instance.entriesTableMissing)
-                            _entriesMissingNote(),
-                          const SizedBox(height: 8),
-                          _register(),
-                        ],
-                      ),
+                      child: _page(),
                     ),
         ),
+        if (_refreshing)
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              child: LinearProgressIndicator(
+                  minHeight: 2, color: _teal, backgroundColor: Colors.transparent),
+            ),
+          ),
       ]),
     );
+  }
+
+  /// The page, built lazily: the months are a sliver list, so only the ones
+  /// on screen are laid out.
+  Widget _page() {
+    final all = _all;
+    final shown = _kindFilter == null
+        ? all
+        : all.where((d) => d.kind == _kindFilter).toList();
+
+    // Grouped by month, newest first — the register is read by month. The
+    // current month is always there, so a day can be marked on its calendar
+    // before anything is recorded in it.
+    final byMonth = <String, List<MusterDay>>{};
+    for (final d in shown) {
+      byMonth.putIfAbsent(d.monthKey, () => []).add(d);
+    }
+    final current = musterMonthKey(_today);
+    if (all.isNotEmpty) byMonth.putIfAbsent(current, () => []);
+    final months = byMonth.keys.toList()..sort((a, b) => b.compareTo(a));
+    final expanded = _expanded ?? defaultExpandedMonths(months, _today);
+
+    final scans = _fillScans;
+    final sessionKeys = <String>{
+      for (final s in _sessionDays ?? const <SessionDay>[])
+        if (s.isBillableTrackDay) s.dateKey,
+    };
+    final owed = <String>{
+      for (final scan in (scans ?? const <String, FillScan>{}).values)
+        for (final d in scan.days)
+          if (d.startsTicked) d.dateKey,
+    };
+
+    final head = <Widget>[
+      _header(),
+      const SizedBox(height: 16),
+      // PO balances moved to the PO Tracker (13 Nov 2026): the muster is the
+      // day record, the tracker is the money. The strip keeps only the one
+      // PO figure the next booking needs — days left on the manpower PO it
+      // draws — with the way to the tracker beside it.
+      EntranceReveal(child: _monthStrip(scans)),
+      if (MusterService.instance.entriesTableMissing) _entriesMissingNote(),
+      const SizedBox(height: 8),
+      if (all.isEmpty) _emptyRegister() else _registerSummary(all),
+      if (all.isNotEmpty && shown.isEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 22, bottom: 6),
+          child: Center(
+            child: Text(
+                'No ${(_kindFilter?.label ?? 'manpower').toLowerCase()} '
+                'entries in the register yet.',
+                style: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 12)),
+          ),
+        ),
+    ];
+
+    return CustomScrollView(
+      controller: _scroll,
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        // One box, not a list: a box sliver keeps its child built while it is
+        // scrolled away, so the strip's entrance plays once, not again each
+        // time the page scrolls back to the top.
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          sliver: SliverToBoxAdapter(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: head),
+          ),
+        ),
+        if (all.isNotEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 2, 20, 110),
+            sliver: SliverList.builder(
+              itemCount: months.length,
+              itemBuilder: (_, i) {
+                final m = months[i];
+                return MusterMonthSection(
+                  key: ValueKey('month-$m'),
+                  monthKey: m,
+                  entries: byMonth[m]!,
+                  expanded: expanded.contains(m),
+                  onToggle: () => setState(() {
+                    final next = {...expanded};
+                    next.contains(m) ? next.remove(m) : next.add(m);
+                    _expanded = next;
+                  }),
+                  today: _today,
+                  onDayTap: _onDayTap,
+                  sessionDays: sessionKeys,
+                  owedDays: owed,
+                );
+              },
+            ),
+          )
+        else
+          const SliverPadding(padding: EdgeInsets.only(bottom: 110)),
+      ],
+    );
+  }
+
+  Widget _monthStrip(Map<String, FillScan>? scans) {
+    final next = MusterService.instance.nextManpowerPo(_positions);
+    final toCheck = scans?.values.fold<int>(0, (s, x) => s + x.toCheck);
+    return MusterMonthStrip(
+      month: MonthFigures.of(_all, musterMonthKey(_today)),
+      monthLabel: DateFormat('MMMM yyyy').format(_today),
+      nextPo: next,
+      nextPosition: next == null ? null : _positionFor(next),
+      onOpenPoTracker: () => context.go(AppRoutes.poTracker),
+      // While the sessions are re-read for the dialog the count shows "…".
+      toCheck: _fillOpening ? null : toCheck,
+      onFill: _readOnly ? null : _openFill,
+    );
+  }
+
+  /// A calendar day was tapped. One entry opens it; several list first; an
+  /// empty past day opens "Mark a day" on that date.
+  Future<void> _onDayTap(DateTime day, List<MusterDay> entries) async {
+    final canAdd = !_readOnly && !day.isAfter(_today) && !day.isBefore(DateTime(2026, 1, 1));
+    if (entries.isEmpty) {
+      if (canAdd) await _entrySheet(initialDate: day);
+      return;
+    }
+    if (entries.length == 1 && !_readOnly) {
+      await _entrySheet(existing: entries.first);
+      return;
+    }
+    final picked = await showDialog<Object>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: kMusterPanel,
+        title: Text(DateFormat('EEEE, d MMMM yyyy').format(day),
+            style: GoogleFonts.spaceGrotesk(
+                color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800)),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              for (final e in entries)
+                _dayTile(e, onTap: _readOnly ? null : () => Navigator.pop(ctx, e)),
+            ]),
+          ),
+        ),
+        actions: [
+          if (canAdd)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'add'),
+              child: Text('Add to this day',
+                  style: GoogleFonts.spaceGrotesk(color: _teal, fontWeight: FontWeight.w700)),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Close', style: GoogleFonts.spaceGrotesk(color: _muted)),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (picked is MusterDay) {
+      await _entrySheet(existing: picked);
+    } else if (picked == 'add') {
+      await _entrySheet(initialDate: day);
+    }
   }
 
   Widget _errorView() => Center(
@@ -254,7 +746,7 @@ class _MusterScreenState extends State<MusterScreen> {
                 style: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 11)),
           ),
           TextButton(
-              onPressed: _load,
+              onPressed: () => _load(withSessions: true),
               child:
                   Text('Retry', style: GoogleFonts.spaceGrotesk(color: _teal))),
         ]),
@@ -286,7 +778,7 @@ class _MusterScreenState extends State<MusterScreen> {
           ]),
         ),
         GestureDetector(
-          onTap: _load,
+          onTap: () => _load(withSessions: true),
           child: Container(
             width: 36,
             height: 36,
@@ -299,63 +791,6 @@ class _MusterScreenState extends State<MusterScreen> {
           ),
         ),
       ]);
-
-  // ─── Position ──────────────────────────────────────────────────────────────
-
-  /// Where the PO balances went, and which PO the next manpower day draws.
-  ///
-  /// The days-left and money-left cards lived here until 13 Nov 2026. They
-  /// answer a money question, so they moved to the PO Tracker, split into
-  /// manpower and track & workshop POs; the muster keeps only the day record.
-  Widget _poLink() {
-    final next = MusterService.instance.nextManpowerPo(_positions);
-    ManpowerPosition? pos;
-    for (final p in _positions) {
-      if (p.poNumber == next) pos = p;
-    }
-    final lowOnDays = pos != null && pos.isComplete && pos.daysLeft <= 10;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 4),
-      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0A1025).withAlpha(200),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-            color: (lowOnDays ? _amber : _teal).withAlpha(70)),
-      ),
-      child: Row(children: [
-        Icon(Icons.receipt_long, color: lowOnDays ? _amber : _teal, size: 18),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(
-                pos == null
-                    ? 'No manpower PO with days left'
-                    : pos.isComplete
-                        ? 'Next manpower day draws PO ${pos.poNumber} · '
-                            '${pos.daysLeft.toStringAsFixed(0)} day'
-                            '${pos.daysLeft == 1 ? '' : 's'} left'
-                        : 'Next manpower day draws PO ${pos.poNumber} · '
-                            'days not set on the PO',
-                style: GoogleFonts.spaceGrotesk(
-                    color: lowOnDays ? _amber : Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700)),
-            const SizedBox(height: 2),
-            Text(
-                'Days left and money left on every PO are in the PO Tracker.',
-                style: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 11)),
-          ]),
-        ),
-        TextButton(
-          onPressed: () => context.go(AppRoutes.poTracker),
-          child: Text('Open PO Tracker →',
-              style: GoogleFonts.spaceGrotesk(
-                  color: _teal, fontSize: 12, fontWeight: FontWeight.w700)),
-        ),
-      ]),
-    );
-  }
 
   /// The "other" entries table has not been created yet.
   Widget _entriesMissingNote() => Container(
@@ -402,10 +837,7 @@ class _MusterScreenState extends State<MusterScreen> {
 
   // ─── Register ──────────────────────────────────────────────────────────────
 
-  Widget _register() {
-    final all = _all;
-    if (all.isEmpty) {
-      return Container(
+  Widget _emptyRegister() => Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
           color: const Color(0xFF0A1025).withAlpha(160),
@@ -427,96 +859,17 @@ class _MusterScreenState extends State<MusterScreen> {
               style: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 11)),
         ]),
       );
-    }
 
-    final shown = _kindFilter == null
-        ? all
-        : all.where((d) => d.kind == _kindFilter).toList();
-
-    // Grouped by month, newest first — the register is read by month.
-    final byMonth = <String, List<MusterDay>>{};
-    for (final d in shown) {
-      byMonth.putIfAbsent(d.monthKey, () => []).add(d);
-    }
-    final months = byMonth.keys.toList()..sort((a, b) => b.compareTo(a));
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _registerSummary(),
-        if (shown.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(
-              child: Text(
-                  'No ${(_kindFilter?.label ?? 'manpower').toLowerCase()} '
-                  'entries in the register yet.',
-                  style:
-                      GoogleFonts.spaceGrotesk(color: _muted, fontSize: 12)),
-            ),
-          ),
-        ...months.map((m) {
-          final rows = byMonth[m]!;
-          // Counted apart because they ARE apart: man-days are a sum of heads
-          // and draw down a MOICARS PO contracted in days; workshop days are a
-          // count of rows accruing rupees on the NATRAX track PO. The header
-          // used to read '$manDays man-days · ${rows.length} days', where the
-          // second figure silently mixed workshop rows into what reads as a
-          // manpower total.
-          final manDays = rows
-              .where((d) => d.kind == MusterKind.manpower)
-              .fold<int>(0, (s, d) => s + d.headCount);
-          final manRows =
-              rows.where((d) => d.kind == MusterKind.manpower).length;
-          final shopDays =
-              rows.where((d) => d.kind == MusterKind.workshop).length;
-          final others = rows.where((d) => d.kind == MusterKind.other).length;
-          return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
-            child: Row(children: [
-              Text(_monthLabel(m),
-                  style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700)),
-              const Spacer(),
-              Text(_monthTally(manDays, manRows, shopDays, others),
-                  style:
-                      GoogleFonts.spaceGrotesk(color: _muted, fontSize: 11)),
-            ]),
-          ),
-          ...rows.map(_dayTile),
-        ]);
-        }),
-      ],
-    );
-  }
-
-  /// Month header tally. Only states a figure that exists — a month of pure
-  /// manpower should not read '0 workshop days', which invites the reader to
-  /// wonder what happened to the workshop that month.
-  String _monthTally(int manDays, int manRows, int shopDays, [int others = 0]) {
-    final parts = <String>[];
-    if (manRows > 0) {
-      parts.add('$manDays man-day${manDays == 1 ? '' : 's'}'
-          ' over $manRows day${manRows == 1 ? '' : 's'}');
-    }
-    if (shopDays > 0) {
-      parts.add('$shopDays workshop day${shopDays == 1 ? '' : 's'}');
-    }
-    if (others > 0) {
-      parts.add('$others other entr${others == 1 ? 'y' : 'ies'}');
-    }
-    return parts.join('  ·  ');
-  }
+  // The months themselves are MusterMonthSection (muster_calendar.dart), one
+  // calendar each, built lazily by _page(). Their header tally keeps the rule
+  // the old per-day list had: man-days and workshop days counted apart,
+  // because they ARE apart — a sum of heads on a MOICARS PO against a count
+  // of rows accruing rupees on the NATRAX track PO.
 
   /// The whole register at a glance: both kinds, every month, and the span
   /// they cover — so the totals can be read without scrolling the history,
   /// and the filter that narrows the history sits with them.
-  Widget _registerSummary() {
+  Widget _registerSummary(List<MusterDay> all) {
     final manDays = _days
         .where((d) => d.kind == MusterKind.manpower)
         .fold<int>(0, (s, d) => s + d.headCount);
@@ -525,7 +878,6 @@ class _MusterScreenState extends State<MusterScreen> {
     final deadRows =
         _days.where((d) => d.kind == MusterKind.deadweight).length;
     final otherRows = _entries.length;
-    final all = _all;
 
     // _all is ordered newest first.
     final newest = all.first.date;
@@ -580,9 +932,27 @@ class _MusterScreenState extends State<MusterScreen> {
           _kindChip('Dead wt', MusterKind.deadweight, deadRows),
           _kindChip('Other', MusterKind.other, otherRows),
         ]),
+        const SizedBox(height: 12),
+        // The calendar's key. Each mark is also named in the day's tooltip,
+        // so no kind is told apart by colour alone.
+        Wrap(spacing: 16, runSpacing: 6, children: [
+          _legend(kMusterTeal, Icons.groups, 'Manpower (number on site)'),
+          _legend(kMusterAmber, Icons.home_repair_service, 'Workshop'),
+          _legend(kMusterDead, Icons.fitness_center, 'Dead weight'),
+          _legend(kMusterOther, Icons.playlist_add_check, 'Other'),
+          _legend(kMusterMuted, Icons.flag_rounded, 'Track session'),
+          _legend(kMusterAmber, Icons.flag_rounded, 'Track session, muster not filled in'),
+        ]),
       ]),
     );
   }
+
+  Widget _legend(Color colour, IconData icon, String label) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 12, color: colour),
+        const SizedBox(width: 5),
+        Text(label, style: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 10.5)),
+      ]);
 
   Widget _kindChip(String label, MusterKind? kind, int count) {
     final on = _kindFilter == kind;
@@ -616,7 +986,8 @@ class _MusterScreenState extends State<MusterScreen> {
   String _qty(double v) =>
       v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 
-  Widget _dayTile(MusterDay d) {
+  /// One entry as a tile — now used in the list a calendar day opens.
+  Widget _dayTile(MusterDay d, {VoidCallback? onTap}) {
     final isWorkshop = d.kind == MusterKind.workshop;
     final isDead = d.kind == MusterKind.deadweight;
     final isOther = d.kind == MusterKind.other;
@@ -642,7 +1013,7 @@ class _MusterScreenState extends State<MusterScreen> {
       _ => '${d.headCount} on site · PO ${d.poNumber}',
     };
     return GestureDetector(
-      onTap: _readOnly ? null : () => _entrySheet(existing: d),
+      onTap: onTap,
       child: Container(
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -704,18 +1075,41 @@ class _MusterScreenState extends State<MusterScreen> {
     );
   }
 
-  String _monthLabel(String yyyyMm) {
-    final p = yyyyMm.split('-');
-    if (p.length != 2) return yyyyMm;
-    final m = int.tryParse(p[1]);
-    if (m == null || m < 1 || m > 12) return yyyyMm;
-    return '${DateFormat('MMMM').format(DateTime(2000, m))} ${p[0]}';
-  }
-
   // ─── Entry ─────────────────────────────────────────────────────────────────
 
-  Future<void> _entrySheet({MusterDay? existing}) async {
-    var date = existing?.date ?? DateTime.now();
+  /// Opens the entry form: a centred dialog on a desktop-width window, the
+  /// bottom sheet it always was on a narrow one. The form is the same either
+  /// way; only the frame differs.
+  Future<void> _showEntryForm(WidgetBuilder builder) {
+    if (MediaQuery.of(context).size.width >= 900) {
+      return showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          backgroundColor: kMusterPanel,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 28),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: _teal.withAlpha(60)),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 580),
+            child: builder(ctx),
+          ),
+        ),
+      );
+    }
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1025),
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: builder,
+    );
+  }
+
+  Future<void> _entrySheet({MusterDay? existing, DateTime? initialDate}) async {
+    var date = existing?.date ?? initialDate ?? DateTime.now();
     // Null means a single day. Manpower is booked in stretches, so the
     // sheet takes a range and writes one row per day in it.
     DateTime? endDate;
@@ -734,14 +1128,18 @@ class _MusterScreenState extends State<MusterScreen> {
     /// answer. After the first tap it is the user's list and is left alone.
     final chosenDays = <String>{};
     var daysTouched = false;
-    var count = existing?.headCount ?? 1;
+    // A new day starts from the last head count and programme used on this
+    // machine (SharedPreferences), so a daily booking is one click.
+    var count = existing?.headCount ?? _lastHeadCount ?? 1;
     var kind = existing?.kind ?? MusterKind.manpower;
     var po = existing?.poNumber ?? _defaultPo;
     // Which programme the day is worked against. Recorded on the row already,
     // but previously taken silently from whatever project was open elsewhere —
     // so a day could be attributed without the person marking it ever seeing
     // to what. Shown and editable, like the track entry form.
-    var project = existing?.projectName ?? ProjectManager.instance.activeProject;
+    var project = existing?.projectName ??
+        _rememberedProject ??
+        ProjectManager.instance.activeProject;
     final notes = TextEditingController(text: existing?.notes ?? '');
     // "Other" entries: what, how many, and at what rate if known.
     final item = TextEditingController(text: existing?.item ?? '');
@@ -750,13 +1148,8 @@ class _MusterScreenState extends State<MusterScreen> {
     final rate = TextEditingController(
         text: existing?.rate == null ? '' : _qty(existing!.rate!));
 
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF0A1025),
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => StatefulBuilder(
+    await _showEntryForm(
+      (ctx) => StatefulBuilder(
         // The sheet grew past the screen: on a laptop the Save button sat
         // below the fold with nothing to scroll, so a day could be filled in
         // and never recorded. A bottom sheet does not scroll on its own -
@@ -1146,6 +1539,11 @@ class _MusterScreenState extends State<MusterScreen> {
                       ? null
                       : () async {
                           Navigator.pop(ctx);
+                          if (existing == null) {
+                            _rememberDefaults(
+                                headCount: kind == MusterKind.manpower ? count : null,
+                                project: project);
+                          }
                           final note = notes.text.trim().isEmpty
                               ? null
                               : notes.text.trim();
@@ -1314,11 +1712,6 @@ class _MusterScreenState extends State<MusterScreen> {
         ),
       );
 
-  /// One chip per Saturday inside the chosen range.
-  ///
-  /// Saturday is worked some weeks and not others, so neither "always" nor
-  /// "never" is right and a single switch cannot express it. Each Saturday in
-  /// the range is listed and ticked individually. Sunday is not offered at all.
   /// What the calendar should show before anybody edits it.
   ///
   /// The rule for the kind — Mon-Fri for manpower, every day for a hire —
@@ -1514,87 +1907,8 @@ class _MusterScreenState extends State<MusterScreen> {
         ),
       );
 
-  List<Widget> _saturdayPickers({
-    required DateTime from,
-    required DateTime? to,
-    required Set<String> selected,
-    required void Function(String key) onToggle,
-    MusterKind kind = MusterKind.manpower,
-  }) {
-    if (to == null) return const [];
-    // Workshop books all seven days, so there is nothing to opt into and the
-    // "Sundays are never counted" line beneath it was simply untrue there.
-    if (kind == MusterKind.workshop) return const [];
-    final sats = <DateTime>[];
-    var d = DateTime(from.year, from.month, from.day);
-    final end = DateTime(to.year, to.month, to.day);
-    while (!d.isAfter(end)) {
-      if (d.weekday == DateTime.saturday) sats.add(d);
-      d = DateTime(d.year, d.month, d.day + 1);
-    }
-    if (sats.isEmpty) return const [];
-
-    return [
-      const SizedBox(height: 12),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: Text(
-            sats.length == 1
-                ? 'Was this Saturday worked?'
-                : 'Which Saturdays were worked?',
-            style: GoogleFonts.spaceGrotesk(
-                color: Colors.white70,
-                fontSize: 12,
-                fontWeight: FontWeight.w600)),
-      ),
-      const SizedBox(height: 2),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: Text('Sundays are never counted.',
-            style: GoogleFonts.spaceGrotesk(color: _muted, fontSize: 10)),
-      ),
-      const SizedBox(height: 8),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: sats.map((s) {
-          final key = s.toIso8601String().split('T').first;
-          final on = selected.contains(key);
-          return GestureDetector(
-            onTap: () => onToggle(key),
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                decoration: BoxDecoration(
-                  color: on
-                      ? _teal.withAlpha(30)
-                      : const Color(0xFF050811).withAlpha(160),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                      color: on
-                          ? _teal.withAlpha(140)
-                          : const Color(0xFF849495).withAlpha(90)),
-                ),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(on ? Icons.check_circle : Icons.circle_outlined,
-                      size: 13, color: on ? _teal : _muted),
-                  const SizedBox(width: 6),
-                  Text(DateFormat('d MMM').format(s),
-                      style: GoogleFonts.spaceGrotesk(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: on ? Colors.white : Colors.white60)),
-                ]),
-              ),
-            ),
-          );
-        }).toList(),
-      ),
-    ];
-  }
+  // _saturdayPickers (one chip per Saturday) was removed on 9 Dec 2026: the
+  // per-day calendar above replaced it and nothing called it any more.
 
   Widget _sheetToggle({
     required IconData icon,
@@ -2357,4 +2671,13 @@ class _MusterScreenState extends State<MusterScreen> {
       ),
     ];
   }
+}
+
+/// What "Fill from sessions" reads besides the register: the track sessions
+/// (null with [error] set when they could not be read) and the day notes.
+class _FillInputs {
+  final List<SessionDay>? sessions;
+  final String? error;
+  final List<DayNote> notes;
+  const _FillInputs({this.sessions, this.error, this.notes = const []});
 }

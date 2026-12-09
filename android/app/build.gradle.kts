@@ -107,9 +107,48 @@ android {
         buildConfig = true
     }
 
+    // Two apps from one codebase (9 Dec 2026), installable side by side:
+    //   field — TrackLog Field, the technician's app (lib/main_field.dart):
+    //           attendance and what was used, sent for approval, no money.
+    //   admin — TrackLog Admin, the full app (lib/main.dart) with Approvals.
+    // Build with `--flavor field -t lib/main_field.dart`, or `--flavor admin`.
+    flavorDimensions += "app"
+    productFlavors {
+        create("field") {
+            dimension = "app"
+            applicationId = "com.goodyear.tracklog.field"
+            resValue("string", "app_name", "TrackLog Field")
+        }
+        create("admin") {
+            dimension = "app"
+            applicationId = "com.goodyear.tracklog.admin"
+            resValue("string", "app_name", "TrackLog Admin")
+        }
+    }
+
+    // One signing key for every release, so an update installs over the app
+    // already on the phone. CI decodes it from the ANDROID_KEYSTORE_BASE64
+    // secret into the file TRACKLOG_KEYSTORE points at; it is never in the
+    // repo, which is public. Without it the build falls back to the debug
+    // key, and CI does not publish such a build (an update signed with a
+    // different key will not install over the old one).
+    val releaseKeystore = System.getenv("TRACKLOG_KEYSTORE")?.let { File(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storeType = "pkcs12"
+                storePassword = System.getenv("TRACKLOG_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("TRACKLOG_KEY_ALIAS")
+                keyPassword = System.getenv("TRACKLOG_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseKeystore != null) signingConfigs.getByName("release")
+                            else signingConfigs.getByName("debug")
         }
     }
 }

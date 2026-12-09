@@ -1,0 +1,475 @@
+// One month of the muster as a calendar (9 Dec 2026), replacing a full-width
+// tile per day: the month reads at a glance, a missing Tuesday shows as a gap
+// in the row rather than as a tile that is not there, and older months fold
+// down to their header.
+
+import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
+
+import '../../core/app_export.dart';
+import '../../services/muster_service.dart';
+import '../../services/project_catalog.dart';
+import '../session_history_screen/dashboard_panels.dart' show inrFull;
+import 'muster_fill.dart' show fillDayKey;
+import 'muster_month.dart';
+import 'muster_palette.dart';
+
+/// The month header's tally. States only figures that exist — a month of
+/// pure manpower does not read "0 workshop days".
+String musterMonthTally(MonthFigures f) {
+  final parts = <String>[];
+  if (f.manRows > 0) {
+    parts.add('${f.manDays} man-day${f.manDays == 1 ? '' : 's'}'
+        ' over ${f.manRows} day${f.manRows == 1 ? '' : 's'}');
+  }
+  if (f.workshopDays > 0) {
+    parts.add('${f.workshopDays} workshop day${f.workshopDays == 1 ? '' : 's'}');
+  }
+  if (f.deadWeightDays > 0) {
+    parts.add('${f.deadWeightDays} dead weight day${f.deadWeightDays == 1 ? '' : 's'}');
+  }
+  if (f.otherEntries > 0) {
+    parts.add('${f.otherEntries} other entr${f.otherEntries == 1 ? 'y' : 'ies'}');
+  }
+  return parts.join('  ·  ');
+}
+
+String _qty(double v) => v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+/// One line describing an entry, for tooltips and the day list.
+String musterEntryLine(MusterDay d) {
+  final what = switch (d.kind) {
+    MusterKind.workshop => 'Workshop · PO ${d.poNumber}',
+    MusterKind.deadweight => 'Dead weight 250 kg · PO ${d.poNumber}',
+    MusterKind.other => '${d.item}'
+        '${d.quantity == 1 ? '' : ' × ${_qty(d.quantity)}'}'
+        '${d.amount == null ? '' : ' · ${inrFull(d.amount!)}'}'
+        '${d.poNumber.isEmpty ? '' : ' · PO ${d.poNumber}'}',
+    _ => '${d.headCount} on site · PO ${d.poNumber}',
+  };
+  return '$what · ${ProjectCatalog.displayName(d.projectName)}'
+      '${(d.notes ?? '').isEmpty ? '' : ' · ${d.notes}'}';
+}
+
+class MusterMonthSection extends StatelessWidget {
+  /// 'YYYY-MM'.
+  final String monthKey;
+
+  /// This month's entries, already narrowed by the kind filter.
+  final List<MusterDay> entries;
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  /// A day was tapped: its entries (possibly none).
+  final void Function(DateTime day, List<MusterDay> entries)? onDayTap;
+
+  /// Days with a billable track session, and the subset still owed a muster
+  /// entry, as 'YYYY-MM-DD'.
+  final Set<String> sessionDays;
+  final Set<String> owedDays;
+  final DateTime today;
+
+  const MusterMonthSection({
+    super.key,
+    required this.monthKey,
+    required this.entries,
+    required this.expanded,
+    required this.onToggle,
+    required this.today,
+    this.onDayTap,
+    this.sessionDays = const {},
+    this.owedDays = const {},
+  });
+
+  String get _label {
+    final p = monthKey.split('-');
+    final m = p.length == 2 ? int.tryParse(p[1]) : null;
+    if (m == null || m < 1 || m > 12) return monthKey;
+    return '${DateFormat('MMMM').format(DateTime(2000, m))} ${p[0]}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final figures = MonthFigures.of(entries, monthKey);
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      decoration: BoxDecoration(
+        color: kMusterPanel.withAlpha(170),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: kMusterEdge.withAlpha(expanded ? 70 : 45)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        InkWell(
+          onTap: onToggle,
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            child: Row(children: [
+              AnimatedRotation(
+                turns: expanded ? 0.25 : 0,
+                duration: const Duration(milliseconds: 160),
+                child: const Icon(Icons.chevron_right, color: kMusterMuted, size: 18),
+              ),
+              const SizedBox(width: 6),
+              Text(_label,
+                  style: GoogleFonts.spaceGrotesk(
+                      color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w700)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                    figures.isEmpty ? 'Nothing recorded' : musterMonthTally(figures),
+                    textAlign: TextAlign.right,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.spaceGrotesk(color: kMusterMuted, fontSize: 11)),
+              ),
+            ]),
+          ),
+        ),
+        if (expanded)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+            child: LayoutBuilder(builder: (context, c) {
+              const gap = 18.0, sideMin = 260.0;
+              final cell = ((c.maxWidth - sideMin - gap) / 7).clamp(64.0, 150.0);
+              final side = c.maxWidth - cell * 7 - gap;
+              final grid = _grid(cell);
+              final details = _MonthDetails(entries: entries, figures: figures);
+              if (side >= 220) {
+                return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  grid,
+                  const SizedBox(width: gap),
+                  Expanded(child: details),
+                ]);
+              }
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                grid,
+                const SizedBox(height: 14),
+                details,
+              ]);
+            }),
+          ),
+      ]),
+    );
+  }
+
+  Widget _grid(double cell) {
+    final p = monthKey.split('-');
+    final year = int.parse(p[0]), month = int.parse(p[1]);
+    final byDay = <String, List<MusterDay>>{};
+    for (final d in entries) {
+      byDay.putIfAbsent(d.dateKey, () => []).add(d);
+    }
+    const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return SizedBox(
+      width: cell * 7,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          for (final n in names)
+            SizedBox(
+              width: cell,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6, bottom: 6),
+                child: Text(n.toUpperCase(),
+                    style: GoogleFonts.spaceGrotesk(
+                        color: kMusterMuted,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8)),
+              ),
+            ),
+        ]),
+        for (final week in calendarWeeks(year, month))
+          Row(children: [
+            for (final day in week)
+              SizedBox(
+                width: cell,
+                height: 70,
+                child: day == null
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.all(2.5),
+                        child: _DayCell(
+                          day: day,
+                          entries: byDay[fillDayKey(day)] ?? const [],
+                          today: today,
+                          session: sessionDays.contains(fillDayKey(day)),
+                          owed: owedDays.contains(fillDayKey(day)),
+                          onTap: onDayTap,
+                        ),
+                      ),
+              ),
+          ]),
+      ]),
+    );
+  }
+}
+
+class _DayCell extends StatelessWidget {
+  final DateTime day;
+  final List<MusterDay> entries;
+  final DateTime today;
+  final bool session;
+  final bool owed;
+  final void Function(DateTime day, List<MusterDay> entries)? onTap;
+
+  const _DayCell({
+    required this.day,
+    required this.entries,
+    required this.today,
+    required this.session,
+    required this.owed,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final kinds = [
+      for (final k in MusterKind.values)
+        if (entries.any((e) => e.kind == k)) k,
+    ];
+    final isToday = day.year == today.year && day.month == today.month && day.day == today.day;
+    final future = DateTime(day.year, day.month, day.day)
+        .isAfter(DateTime(today.year, today.month, today.day));
+    final lead = kinds.isEmpty ? null : musterKindColour(kinds.first);
+    // An amber manpower zero means "checked, nobody on site", as on the old
+    // tiles; it must not read like an ordinary teal day.
+    final manpower = entries.where((e) => e.kind == MusterKind.manpower).toList();
+    final heads = manpower.fold<int>(0, (s, e) => s + e.headCount);
+    final emptyManpower = manpower.isNotEmpty && heads == 0;
+    final others = entries.where((e) => e.kind == MusterKind.other).length;
+
+    final pills = <Widget>[
+      if (manpower.isNotEmpty)
+        _Pill(
+            colour: emptyManpower ? kMusterAmber : kMusterTeal,
+            icon: Icons.groups,
+            text: '$heads'),
+      for (final k in kinds)
+        if (k != MusterKind.manpower)
+          _Pill(
+            colour: musterKindColour(k),
+            icon: musterKindIcon(k),
+            text: k == MusterKind.other && others > 1 ? '$others' : null,
+          ),
+    ];
+
+    final tip = [
+      DateFormat('EEE, d MMM yyyy').format(day),
+      for (final e in entries) '${e.kind.label}: ${musterEntryLine(e)}',
+      if (owed) 'Track session ran, but manpower or workshop is not on the muster — see Fill from sessions',
+      if (session && !owed) 'Track session ran',
+    ].join('\n');
+
+    final cell = AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      padding: const EdgeInsets.fromLTRB(6, 5, 5, 4),
+      decoration: BoxDecoration(
+        color: lead == null
+            ? kMusterField.withAlpha(future ? 60 : 130)
+            : lead.withAlpha(24),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(
+          color: isToday
+              ? Colors.white.withAlpha(170)
+              : owed
+                  ? kMusterAmber.withAlpha(150)
+                  : lead == null
+                      ? kMusterEdge.withAlpha(future ? 20 : 40)
+                      : lead.withAlpha(90),
+          width: isToday || owed ? 1.3 : 1,
+        ),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Text('${day.day}',
+              style: GoogleFonts.spaceGrotesk(
+                  color: kinds.isEmpty
+                      ? (future ? kMusterMuted.withAlpha(110) : kMusterMuted)
+                      : Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800)),
+          const Spacer(),
+          if (session || owed)
+            Icon(Icons.flag_rounded,
+                size: 11, color: owed ? kMusterAmber : kMusterMuted.withAlpha(200)),
+        ]),
+        const SizedBox(height: 3),
+        Expanded(
+          child: ClipRect(
+            child: Wrap(spacing: 3, runSpacing: 3, children: pills),
+          ),
+        ),
+      ]),
+    );
+
+    return Tooltip(
+      message: tip,
+      waitDuration: const Duration(milliseconds: 350),
+      textStyle: GoogleFonts.spaceGrotesk(color: Colors.white, fontSize: 11, height: 1.45),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111A33),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: kMusterEdge.withAlpha(80)),
+      ),
+      child: onTap == null
+          ? cell
+          : MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => onTap!(day, entries),
+                child: cell,
+              ),
+            ),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  final Color colour;
+  final IconData icon;
+  final String? text;
+  const _Pill({required this.colour, required this.icon, this.text});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: colour.withAlpha(38),
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: colour.withAlpha(110)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 10, color: colour),
+          if (text != null) ...[
+            const SizedBox(width: 2),
+            Text(text!,
+                style: GoogleFonts.spaceGrotesk(
+                    color: colour, fontSize: 10, fontWeight: FontWeight.w800, height: 1.1)),
+          ],
+        ]),
+      );
+}
+
+/// The month in words beside its calendar: each kind's figure, which PO it
+/// sits on, which programme it was worked for, and the "other" items.
+class _MonthDetails extends StatelessWidget {
+  final List<MusterDay> entries;
+  final MonthFigures figures;
+  const _MonthDetails({required this.entries, required this.figures});
+
+  @override
+  Widget build(BuildContext context) {
+    Map<String, int> by(MusterKind k, String Function(MusterDay) key, int Function(MusterDay) n) {
+      final out = <String, int>{};
+      for (final e in entries.where((e) => e.kind == k)) {
+        out[key(e)] = (out[key(e)] ?? 0) + n(e);
+      }
+      return out;
+    }
+
+    String po(MusterDay e) => e.poNumber.trim().isEmpty ? 'no PO' : 'PO ${e.poNumber.trim()}';
+    String prog(MusterDay e) => ProjectCatalog.displayName(e.projectName);
+    String plural(int n, String one, [String? many]) => '$n ${n == 1 ? one : (many ?? '${one}s')}';
+
+    final blocks = <Widget>[];
+    if (figures.manRows > 0) {
+      blocks.add(_block(
+        colour: kMusterTeal,
+        title: 'Manpower',
+        figure: '${plural(figures.manDays, 'man-day')} over ${plural(figures.manRows, 'day')}',
+        lines: [
+          for (final e in by(MusterKind.manpower, po, (d) => d.headCount).entries)
+            '${e.key}: ${plural(e.value, 'man-day')}',
+          for (final e in by(MusterKind.manpower, prog, (d) => d.headCount).entries)
+            '${e.key}: ${plural(e.value, 'man-day')}',
+        ],
+      ));
+    }
+    if (figures.workshopDays > 0) {
+      blocks.add(_block(
+        colour: kMusterAmber,
+        title: 'Workshop',
+        figure: '${plural(figures.workshopDays, 'day')} · '
+            '${inrFull(figures.workshopAccrued)} accrued (worst case)',
+        lines: [
+          for (final e in by(MusterKind.workshop, po, (_) => 1).entries)
+            '${e.key}: ${plural(e.value, 'day')}',
+          for (final e in by(MusterKind.workshop, prog, (_) => 1).entries)
+            '${e.key}: ${plural(e.value, 'day')}',
+        ],
+      ));
+    }
+    if (figures.deadWeightDays > 0) {
+      blocks.add(_block(
+        colour: kMusterDead,
+        title: 'Dead weight',
+        figure: '${plural(figures.deadWeightDays, 'day')} · '
+            '${inrFull(figures.deadWeightDays * kDeadWeightRatePerDay)}',
+        lines: const [],
+      ));
+    }
+    if (figures.otherEntries > 0) {
+      final others = entries.where((e) => e.kind == MusterKind.other).toList()
+        ..sort((a, b) => a.date.compareTo(b.date));
+      blocks.add(_block(
+        colour: kMusterOther,
+        title: 'Other',
+        figure: '${plural(figures.otherEntries, 'entry', 'entries')} · a record, not a cost',
+        lines: [
+          for (final e in others.take(6))
+            '${DateFormat('d MMM').format(e.date)} · ${e.item}'
+                '${e.quantity == 1 ? '' : ' × ${_qty(e.quantity)}'}',
+          if (others.length > 6) 'and ${others.length - 6} more',
+        ],
+      ));
+    }
+    if (blocks.isEmpty) {
+      return Text('Nothing recorded this month yet.',
+          style: GoogleFonts.spaceGrotesk(color: kMusterMuted, fontSize: 11));
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (var i = 0; i < blocks.length; i++) ...[
+        if (i > 0) const SizedBox(height: 12),
+        blocks[i],
+      ],
+    ]);
+  }
+
+  Widget _block({
+    required Color colour,
+    required String title,
+    required String figure,
+    required List<String> lines,
+  }) =>
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(
+          width: 3,
+          height: 30,
+          margin: const EdgeInsets.only(top: 2, right: 10),
+          decoration: BoxDecoration(
+              color: colour.withAlpha(200), borderRadius: BorderRadius.circular(2)),
+        ),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title.toUpperCase(),
+                style: GoogleFonts.spaceGrotesk(
+                    color: kMusterMuted,
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8)),
+            const SizedBox(height: 2),
+            Text(figure,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.spaceGrotesk(
+                    color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+            for (final l in lines)
+              Text(l,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.spaceGrotesk(color: kMusterMuted, fontSize: 10.5, height: 1.45)),
+          ]),
+        ),
+      ]);
+}

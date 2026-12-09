@@ -349,6 +349,10 @@ class MusterService extends ChangeNotifier {
 
   SupabaseClient get _client => SupabaseService.instance.client;
 
+  /// Tells open muster screens to reload after rows were written elsewhere
+  /// (an approved field entry, 9 Dec 2026).
+  void changed() => notifyListeners();
+
   /// How many rows one PostgREST round trip asks for. The server caps a
   /// response well below what this register will eventually hold, so the
   /// history is paged rather than requested in one go.

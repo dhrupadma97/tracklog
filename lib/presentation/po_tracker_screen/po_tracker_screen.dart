@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:file_picker/file_picker.dart';
@@ -8,19 +7,25 @@ import 'package:open_file/open_file.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/app_export.dart';
-import '../../routes/app_routes.dart';
 import '../../services/supabase_service.dart';
 import '../../services/project_manager.dart';
 import '../../services/invoice_service.dart';
 import '../../services/invoice_opener.dart';
 import '../../services/billing_baseline.dart';
-import '../../services/dashboard_insights.dart' show PoBudget;
+import '../../services/dashboard_insights.dart' show PoBudget, PoForecast;
+import '../../services/po_budget_loader.dart';
+import '../../services/project_registry.dart';
+import '../../services/project_status_service.dart';
 import '../../services/po_document_service.dart';
 import '../../services/po_parser.dart';
 import '../../services/engineer_auth_service.dart';
 import '../../widgets/invoice_upload_flow.dart';
 import '../../services/session_status.dart';
 import '../../services/muster_service.dart';
+import '../session_history_screen/dashboard_panels.dart' show inrFull;
+import 'po_card.dart';
+import 'po_summary_tiles.dart';
+import 'po_tracker_figures.dart';
 
 class PoTrackerScreen extends StatefulWidget {
   const PoTrackerScreen({super.key});
@@ -31,7 +36,12 @@ class PoTrackerScreen extends StatefulWidget {
 
 class _PoTrackerScreenState extends State<PoTrackerScreen>
     with SingleTickerProviderStateMixin {
+  /// True only until the first load lands. A refresh keeps the page on
+  /// screen and turns the refresh button into a spinner instead
+  /// ([_refreshing]); blanking the page to reload it lost the reader's place.
   bool _loading = true;
+  bool _refreshing = false;
+  bool _loadedOnce = false;
   String? _error;
 
   /// PO numbers whose drawdown detail is open.
@@ -40,6 +50,17 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   /// answers "why". The drawdown is ~230 lines of widget per PO; with four
   /// POs open at once nothing above the fold was legible.
   final Set<String> _expandedPos = <String>{};
+
+  /// Used-up POs opened from their one line to the full card.
+  final Set<String> _openUsedUp = <String>{};
+
+  /// The NATRAX track & workshop budget, run-out date and next PO, from
+  /// PoBudgetLoader — the Projects page's own call, so the two pages agree.
+  /// Loaded beside the page's own reads and filled in when it lands; it
+  /// needs the whole spend breakdown, so the page does not wait for it.
+  PoBudget? _budget;
+  bool _budgetLoading = false;
+  int _budgetRun = 0;
 
   /// The analysis cards below the PO list, behind one disclosure.
   ///
@@ -71,18 +92,14 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   /// sessions rather than a fixed figure.
   Map<String, double> _liveCostByMonth = {};
 
-  /// The rate on the months that WERE invoiced with tax — March at IGST, April
-  /// at CGST+SGST. Used only to set a pinned ex-GST baseline against the taxed
-  /// invoice that settled it, so the variance comes out at zero.
-  ///
-  /// Not the rate for anything still to be billed. NATRAX now bill this SEZ
-  /// unit under Bond / LUT without payment of IGST, so unbilled spend is
-  /// grossed up at [BillingBaseline.currentGstRate], which is nil. That
-  /// settles the `pending` marker further down this file, raised because the
-  /// treatment on 8242390552 had been guessed twice — nil in one migration,
-  /// 18% in the next. Dhrupad settled it on 2 Nov 2026: SEZ, no GST going
-  /// forward.
-  static const double _gstRate = BillingBaseline.gstRate;
+  // GST: which rate a figure carries is decided in one place,
+  // gstRateFor() in po_tracker_figures.dart. The 18% history rate
+  // (BillingBaseline.gstRate) is only for setting an invoiced month against
+  // the taxed invoice that settled it (March at IGST, April at CGST+SGST).
+  // Everything still to be billed is nil-rated (currentGstRate): NATRAX bill
+  // this SEZ unit under Bond / LUT without IGST — Dhrupad, 2 Nov 2026. Until
+  // 9 Dec 2026 the not-yet-billed months and the carried extras here were
+  // wrongly grossed up at 18%.
 
   /// Originals for the active project — used against the monthly baseline.
   List<NatraxInvoice> _invoices = [];
@@ -90,6 +107,9 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   /// Every original on file, whichever vehicle it was raised for. POs are
   /// shared funding pools, so their drawdown must count all of them.
   List<NatraxInvoice> _allInvoices = [];
+
+  /// [_allInvoices] by the PO each names, worked out once per load.
+  Map<String, List<NatraxInvoice>> _byPo = const {};
 
   /// Days on each manpower PO and what the workshop has run up on each track
   /// PO, from the muster. These cards lived on the Muster screen until
@@ -121,32 +141,74 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
     super.dispose();
   }
 
+  /// Reads everything the page shows. The reads run at the same time (they
+  /// ran one after another, six round trips in a row), and all of it lands
+  /// in one setState, so the page never shows half of one load and half of
+  /// the last. A refresh keeps the current figures on screen until the new
+  /// ones are in.
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() {
-      _loading = true;
+      if (_loadedOnce) {
+        _refreshing = true;
+      } else {
+        _loading = true;
+      }
       _error = null;
     });
+    // The budget needs the whole spend breakdown, the slowest read in the
+    // app, so it fills in on its own rather than holding the page back.
+    _loadBudget();
     try {
       final client = SupabaseService.instance.client;
 
-      // Load PO details
-      final poData = await client
-          .from('po_trackers')
-          .select()
-          .order('created_at');
-
-      _poList = List<Map<String, dynamic>>.from(poData);
-
-      // Load cumulative track session costs
-      final sessionsData = await client
-          .from('engineer_sessions')
-          .select('id, total_cost, session_status, project_name, started_at')
-          .inFilter('session_status', kBillableSessionStatuses);
-
-      // Load additional services spend
-      final servicesData = await client
-          .from('session_additional_services')
-          .select('session_id, total_cost');
+      // Postgrest requests only start when awaited, so Future.wait is what
+      // actually sends them together.
+      final invoicesF = InvoiceService.instance
+          .list()
+          .then<List<NatraxInvoice>?>((l) => l)
+          .catchError((Object _) => null);
+      // The muster's day figures need invoiced-per-PO, so they start as
+      // soon as the invoices are in, alongside the reads below.
+      final musterF = invoicesF.then((invoices) async {
+        final invoicedExcl = <String, double>{};
+        for (final i in invoices ?? const <NatraxInvoice>[]) {
+          final po = (i.poNumber ?? '').trim();
+          if (po.isEmpty) continue;
+          invoicedExcl[po] = (invoicedExcl[po] ?? 0) + i.amountExclGst;
+        }
+        try {
+          final both = await Future.wait<Object>([
+            MusterService.instance
+                .positions(invoicedExclGstByPo: invoicedExcl),
+            MusterService.instance
+                .workshopPositions(invoicedExclGstByPo: invoicedExcl),
+          ]);
+          return (
+            manpower: both[0] as List<ManpowerPosition>,
+            workshop: both[1] as List<WorkshopPosition>,
+          );
+        } catch (_) {
+          // Costs the day figures, not the screen.
+          return (
+            manpower: const <ManpowerPosition>[],
+            workshop: const <WorkshopPosition>[],
+          );
+        }
+      });
+      final rows = await Future.wait<dynamic>([
+        client.from('po_trackers').select().order('created_at'),
+        client
+            .from('engineer_sessions')
+            .select('id, total_cost, session_status, project_name, started_at')
+            .inFilter('session_status', kBillableSessionStatuses),
+        client
+            .from('session_additional_services')
+            .select('session_id, total_cost'),
+      ]);
+      final poData = rows[0];
+      final sessionsData = rows[1];
+      final servicesData = rows[2];
 
       final Map<String, double> svcCostMap = {};
       for (final s in servicesData as List) {
@@ -200,17 +262,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
       trackTotal +=
           BillingBaseline.trackAndAccessoriesTotal(activeProjName) - accessories;
       servicesTotal += accessories;
-      _workshopSpend = BillingBaseline.workshopTotal(activeProjName);
-
       final extras = BillingBaseline.extrasForProject(activeProjName);
-      _vehicleValidationSpend = extras.isNotEmpty ? extras[0].exclGst : 0.0;
-      _instrumentationSpend = extras.length > 1 ? extras[1].exclGst : 0.0;
-
-      _trackSessionsSpend = trackTotal;
-      _additionalServicesSpend = servicesTotal;
-      _totalSessions = sessionCount;
-      _costedSessions = costedSessions;
-      _liveCostByMonth = liveByMonth;
 
       // Two views of the same invoices, and the distinction matters.
       //
@@ -218,49 +270,90 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
       // was on test — that is what makes the remaining amount bookable. The
       // month-by-month reconciliation, by contrast, compares against a
       // baseline that only exists for this project, so it uses the scoped set.
-      try {
-        _allInvoices = await InvoiceService.instance.list();
-        _invoices = _allInvoices
-            .where((i) =>
-                i.projectName.toLowerCase().trim() ==
-                pm.activeProject.toLowerCase().trim())
-            .toList();
-      } catch (_) {
-        _allInvoices = [];
-        _invoices = [];
-      }
+      // An invoice read that fails leaves both empty, as before.
+      final allInvoices = await invoicesF ?? const <NatraxInvoice>[];
+      final scoped = allInvoices
+          .where((i) =>
+              i.projectName.toLowerCase().trim() ==
+              activeProjName.toLowerCase().trim())
+          .toList();
 
       // Days used and left on manpower POs, and workshop days on track POs.
-      // Invoiced-per-PO is handed in so the muster maths and these cards
-      // count billing the same way. A failure here costs the day figures,
-      // not the screen.
-      try {
-        final invoicedExcl = <String, double>{};
-        for (final i in _allInvoices) {
-          final po = (i.poNumber ?? '').trim();
-          if (po.isEmpty) continue;
-          invoicedExcl[po] = (invoicedExcl[po] ?? 0) + i.amountExclGst;
-        }
-        _manpowerPositions = await MusterService.instance
-            .positions(invoicedExclGstByPo: invoicedExcl);
-        _workshopPositions = await MusterService.instance
-            .workshopPositions(invoicedExclGstByPo: invoicedExcl);
-        _nextManpowerPo =
-            MusterService.instance.nextManpowerPo(_manpowerPositions);
-      } catch (_) {
-        _manpowerPositions = [];
-        _workshopPositions = [];
-        _nextManpowerPo = null;
-      }
+      final muster = await musterF;
 
-      setState(() => _loading = false);
+      if (!mounted) return;
+      setState(() {
+        _poList = List<Map<String, dynamic>>.from(poData as List);
+        _workshopSpend = BillingBaseline.workshopTotal(activeProjName);
+        _vehicleValidationSpend = extras.isNotEmpty ? extras[0].exclGst : 0.0;
+        _instrumentationSpend = extras.length > 1 ? extras[1].exclGst : 0.0;
+        _trackSessionsSpend = trackTotal;
+        _additionalServicesSpend = servicesTotal;
+        _totalSessions = sessionCount;
+        _costedSessions = costedSessions;
+        _liveCostByMonth = liveByMonth;
+        _allInvoices = allInvoices;
+        _invoices = scoped;
+        _byPo = invoicesByPo(allInvoices);
+        _manpowerPositions = muster.manpower;
+        _workshopPositions = muster.workshop;
+        _nextManpowerPo = muster.manpower.isEmpty
+            ? null
+            : MusterService.instance.nextManpowerPo(muster.manpower);
+        _loading = false;
+        _refreshing = false;
+        _loadedOnce = true;
+      });
       _animController.forward();
     } catch (e) {
+      if (!mounted) return;
+      final hadData = _loadedOnce;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        _refreshing = false;
+        // A failed refresh keeps the figures already on screen.
+        if (!hadData) _error = e.toString();
       });
+      if (hadData) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text(
+              'Could not refresh. The figures shown are from the last load.'),
+          backgroundColor: AppTheme.error,
+          duration: const Duration(seconds: 5),
+        ));
+      }
     }
+  }
+
+  /// The shared NATRAX budget (see [_budget]). The programme statuses and
+  /// the app-added programmes are read first, as the Projects page does:
+  /// the next PO counts one vehicle campaign per Upcoming programme, and the
+  /// spend breakdown lists every programme. A failure leaves the last budget
+  /// on screen, or a line saying it could not be worked out.
+  Future<void> _loadBudget() async {
+    final run = ++_budgetRun;
+    if (mounted) setState(() => _budgetLoading = true);
+    try {
+      await Future.wait<void>([
+        ProjectStatusService.instance.load(),
+        ProjectRegistry.instance.load(),
+      ]);
+    } catch (_) {
+      // Both fall back to the compiled programme list by themselves.
+    }
+    final budget = await PoBudgetLoader.load();
+    if (!mounted || run != _budgetRun) return;
+    setState(() {
+      _budget = budget ?? _budget;
+      _budgetLoading = false;
+    });
+  }
+
+  /// The next PO, worked out on each build as the Projects page does, so a
+  /// programme status changed there moves it here too.
+  PoForecast? get _forecast {
+    final b = _budget;
+    return b == null ? null : PoBudgetLoader.forecast(b);
   }
 
   /// Everything the app has costed, **before tax** — session `total_cost`, the
@@ -275,10 +368,9 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   /// The fallback drawdown when nothing has been invoiced yet.
   ///
   /// Nil-rated: this is money still to be billed, and NATRAX now bill this SEZ
-  /// unit without IGST. The historical [_gstRate] above is for months that
-  /// were invoiced WITH tax, and must not be used here.
-  double get _totalSpendInclGst =>
-      _totalSpend * (1 + BillingBaseline.currentGstRate);
+  /// unit without IGST. The 18% history rate is for months that were
+  /// invoiced WITH tax, and must not be used here.
+  double get _totalSpendInclGst => withGst(_totalSpend, invoiced: false);
 
   /// Every PO is a funding pool, not a programme allocation.
   ///
@@ -311,71 +403,12 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   /// not make spent money reappear as headroom.
   ///
   /// Shared with the Projects dashboard's PO budget (PoBudget.isClosedStatus).
-  static bool _isExhausted(Map<String, dynamic> po) =>
-      PoBudget.isClosedStatus(po['po_status'] as String?);
-
-  /// Heading above each group of PO cards.
-  Widget _poSectionHeader(
-      String title, String subtitle, Color accent, IconData icon) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(children: [
-        Container(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            color: accent.withAlpha(28),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: accent.withAlpha(70)),
-          ),
-          child: Icon(icon, size: 15, color: accent),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title,
-                style: GoogleFonts.spaceGrotesk(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800)),
-            Text(subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.spaceGrotesk(
-                    color: accent, fontSize: 10, fontWeight: FontWeight.w600)),
-          ]),
-        ),
-      ]),
-    );
-  }
-
-  /// Money left on a PO, incl. tax: what it is worth less what has been
-  /// invoiced against it.
-  double _balanceOf(Map<String, dynamic> po) {
-    final number = (po['po_number'] as String? ?? '').trim();
-    final val = (po['total_po_value'] as num?)?.toDouble() ?? 0;
-    final tax = (po['tax_amount'] as num?)?.toDouble() ?? 0;
-    return (val + tax) - _invoicedAgainst(number);
-  }
-
-  /// Spent, whatever its status says.
   ///
-  /// Status alone was not enough: a PO is drawn down by invoices, and nobody
-  /// goes back to mark it 'used' the day the last one lands. 8242348442 sits
-  /// at 'active' with 80% invoiced, so it read as available funding while
-  /// having weeks left to live and only a fraction of its value free.
-  ///
-  /// One rupee of tolerance, because the tax on three invoices rarely sums to
-  /// the tax on the PO to the paisa.
-  bool _isSpent(Map<String, dynamic> po) {
-    if (_isExhausted(po)) return true;
-    final val = (po['total_po_value'] as num?)?.toDouble() ?? 0;
-    final tax = (po['tax_amount'] as num?)?.toDouble() ?? 0;
-    // A PO with no value recorded is unknown, not spent.
-    if (val + tax <= 0) return false;
-    return _balanceOf(po) <= 1;
-  }
-
+  /// "Used up" on screen is wider than this: a PO with ₹1 or less left counts
+  /// too, whatever its status says, because nobody goes back to mark it
+  /// 'used' the day the last invoice lands — poIsSpent() in
+  /// po_tracker_figures.dart.
+  static bool _isExhausted(Map<String, dynamic> po) => poIsClosed(po);
 
   /// POs that can still be booked against: not exhausted, and with a value on
   /// record. A PO whose value is unknown cannot be counted as funding.
@@ -411,21 +444,10 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   InvoiceTotals get _invoiceTotals => InvoiceTotals.from(_allInvoices);
   bool get _hasInvoices => _allInvoices.isNotEmpty;
 
-  /// Invoices grouped by the PO they name, so each PO's own drawdown is
-  /// visible. Tally prints this as "Buyer's Order No."; the parser stores it.
-  Map<String, List<NatraxInvoice>> get _invoicesByPo {
-    final map = <String, List<NatraxInvoice>>{};
-    for (final inv in _allInvoices) {
-      final po = (inv.poNumber ?? '').trim();
-      if (po.isEmpty) continue;
-      map.putIfAbsent(po, () => []).add(inv);
-    }
-    return map;
-  }
-
-  double _invoicedAgainst(String poNumber) =>
-      (_invoicesByPo[poNumber] ?? const [])
-          .fold(0.0, (s, i) => s + i.totalAmount);
+  /// What the invoices naming a PO add up to. Invoices are grouped by the PO
+  /// they name ([_byPo]) — Tally prints it as "Buyer's Order No."; the
+  /// parser stores it.
+  double _invoicedAgainst(String poNumber) => invoicedOn(_byPo, poNumber);
 
   /// Invoices naming a PO that is not loaded in the tracker — their spend is
   /// real but cannot be attributed, so it must not be silently dropped.
@@ -482,31 +504,25 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   double _monthExclGst(MonthBaseline m) =>
       m.exclGst + (m.isTrackComputed ? (_liveCostByMonth[m.month] ?? 0) : 0);
 
-  double get _notYetBilledInclGst => _uninvoicedMonths
-      .fold(0.0, (s, m) => s + _monthExclGst(m) * (1 + _gstRate));
+  /// Baseline months no invoice covers yet. Still to be billed, so no GST
+  /// (it was grossed up at the 18% history rate until 9 Dec 2026).
+  double get _notYetBilledInclGst =>
+      notYetBilledTotal(_uninvoicedMonths.map(_monthExclGst));
 
-  /// Costs carried against the project that no invoice covers.
+  /// Costs carried against the project that no invoice covers. Nil-rated
+  /// for the same reason (was 18% until 9 Dec 2026).
   double get _extrasInclGst =>
-      BillingBaseline.extrasTotal(ProjectManager.instance.activeProject) *
-          (1 + _gstRate);
+      carriedExtrasTotal(ProjectManager.instance.activeProject);
 
   /// Variance for invoiced months only — the one comparison that is like for
-  /// like. Positive means NATRAX billed more than the baseline expected.
-  double get _invoicedMonthsVariance {
-    final invoiced = _invoicedByMonth;
-    var variance = 0.0;
-    for (final m
-        in BillingBaseline.forProject(ProjectManager.instance.activeProject)) {
-      final billed = invoiced[m.month];
-      if (billed == null) continue;
-      variance += billed - _monthExclGst(m) * (1 + _gstRate);
-    }
-    return variance;
-  }
-
-  /// What the balance becomes once the uninvoiced months are billed at the
-  /// baseline rate.
-  double get _projectedBalance => _remainingBalance - _notYetBilledInclGst;
+  /// like. Positive means NATRAX billed more than the baseline expected. These
+  /// months keep the 18% history rate: their invoices charged it.
+  double get _invoicedMonthsVariance => invoicedMonthsVariance(
+        months:
+            BillingBaseline.forProject(ProjectManager.instance.activeProject),
+        invoicedByMonth: _invoicedByMonth,
+        exclGstOf: _monthExclGst,
+      );
 
   /// What the PO has actually been drawn down by, tax inclusive.
   ///
@@ -515,8 +531,6 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
   /// which is an estimate built from durations and rate cards.
   double get _drawdownInclGst =>
       _hasInvoices ? _drawdownAgainstBookable : _totalSpendInclGst;
-
-  double get _remainingBalance => _totalPoWithTax - _drawdownInclGst;
 
   double get _utilizationPercent => _totalPoWithTax > 0
       ? (_drawdownInclGst / _totalPoWithTax).clamp(0.0, 1.0)
@@ -690,7 +704,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                   child: Text(
                       perDay == null
                           ? 'Set the contracted days so the muster can count what is left.'
-                          : 'Day rate ₹${_formatAmount(perDay)} — value ÷ days.',
+                          : 'Day rate ${inrFull(perDay)} — value ÷ days.',
                       style: GoogleFonts.spaceGrotesk(color: const Color(0xFF8A94B0), fontSize: 11)),
                 ),
               ],
@@ -1213,58 +1227,65 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                               const SizedBox(height: 20),
                               if (_poList.isEmpty)
                                 Center(
-                                  child: Text('No POs found', style: GoogleFonts.spaceGrotesk(color: Colors.white54)),
+                                  child: Text(
+                                      'No POs on file yet. Add one with Add PO.',
+                                      style: GoogleFonts.spaceGrotesk(
+                                          color: Colors.white54)),
                                 ),
+                              // The headline answer, what is left, once per
+                              // group. The Balance Summary card that said it
+                              // again lower down is folded in here.
+                              if (_poList.isNotEmpty) _buildGroupSummary(),
+                              const SizedBox(height: 16),
+                              // Money nobody can attribute to a PO is not a
+                              // detail -- it stays on screen, next to "left".
+                              _buildUnattributedWarning(),
                               // Split by what a PO pays for, 13 Nov 2026.
                               // Manpower is contracted in days; track and
-                              // workshop is a lumpsum billed on actuals. One
-                              // flat list mixed the two and read as neither.
-                              if (_poList.isNotEmpty) _buildGroupSummary(),
-                              const SizedBox(height: 20),
-                              ..._buildPoGroup(
-                                title: 'MANPOWER POs',
-                                subtitle: 'MOICARS — contracted in days at a '
-                                    'day rate; drawn by the muster',
-                                icon: Icons.groups_outlined,
-                                accent: _manpowerAccent,
-                                pos: _poList
-                                    .where((p) => _groupOf(p) == 'manpower')
-                                    .toList(),
+                              // workshop is a lumpsum billed on actuals. Side
+                              // by side since 9 Dec 2026, under their tiles.
+                              PoSectionsLayout(
+                                left: _buildPoGroup(
+                                  title: 'MANPOWER POs',
+                                  subtitle: 'MOICARS · contracted in days at '
+                                      'a day rate; the muster draws them',
+                                  icon: Icons.groups_outlined,
+                                  accent: kPoManpowerAccent,
+                                  pos: _poList
+                                      .where((p) => _groupOf(p) == 'manpower')
+                                      .toList(),
+                                ),
+                                right: _buildPoGroup(
+                                  title: 'TRACK & WORKSHOP POs',
+                                  subtitle: 'NATRAX · track time, workshop and '
+                                      'services, billed on actuals',
+                                  icon: Icons.route_outlined,
+                                  accent: kPoTrackAccent,
+                                  pos: _poList
+                                      .where((p) => _groupOf(p) == 'track')
+                                      .toList(),
+                                ),
+                                below: _buildPoGroup(
+                                  title: 'OTHER POs',
+                                  subtitle: 'Not manpower or track',
+                                  icon: Icons.inventory_2_outlined,
+                                  accent: kPoMuted,
+                                  pos: _poList
+                                      .where((p) => _groupOf(p) == 'other')
+                                      .toList(),
+                                ),
                               ),
-                              ..._buildPoGroup(
-                                title: 'TRACK & WORKSHOP POs',
-                                subtitle: 'NATRAX — track time, workshop and '
-                                    'services, billed on actuals',
-                                icon: Icons.route_outlined,
-                                accent: _trackAccent,
-                                pos: _poList
-                                    .where((p) => _groupOf(p) == 'track')
-                                    .toList(),
-                              ),
-                              ..._buildPoGroup(
-                                title: 'OTHER POs',
-                                subtitle: 'Not manpower or track',
-                                icon: Icons.inventory_2_outlined,
-                                accent: const Color(0xFF6B7490),
-                                pos: _poList
-                                    .where((p) => _groupOf(p) == 'other')
-                                    .toList(),
-                              ),
-                              // Money nobody can attribute to a PO is not a
-                              // detail -- it stays on screen.
-                              _buildUnattributedWarning(),
-                              // The headline answer: what is left overall.
-                              _buildBalanceSummaryCard(),
-                              const SizedBox(height: 8),
                               // Everything below answers a follow-up question,
                               // so it sits behind one disclosure instead of
                               // four permanent cards. Four stacked cards is
                               // what made this screen unreadable.
-                              _disclosure(
+                              PoDisclosure(
                                 label: _showAnalysis
                                     ? 'HIDE ANALYSIS'
                                     : 'ANALYSIS & RECONCILIATION',
-                                hint: 'invoices, spend breakdown, attachments',
+                                hint: 'invoice check and spend for '
+                                    '${ProjectManager.instance.activeProject} '
+                                    'only, PO documents',
                                 open: _showAnalysis,
                                 onTap: () => setState(
                                     () => _showAnalysis = !_showAnalysis),
@@ -1302,7 +1323,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
           const Icon(Icons.error_outline, color: Colors.redAccent, size: 48),
           const SizedBox(height: 12),
           Text(
-            'Failed to load PO data',
+            'Could not load the POs',
             style: GoogleFonts.spaceGrotesk(
               color: Colors.white70,
               fontSize: 16,
@@ -1365,20 +1386,32 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
             ],
           ),
         ),
-        GestureDetector(
-          onTap: _loadData,
-          child: Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: const Color(0xFF0A1025).withAlpha(180),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
-            ),
-            child: const Icon(
-              Icons.refresh,
-              color: Color(0xFF6B7490),
-              size: 18,
+        // Refreshing keeps the page as it is; only this button shows that
+        // new figures are on the way.
+        Tooltip(
+          message: _refreshing ? 'Refreshing…' : 'Refresh',
+          child: GestureDetector(
+            onTap: _refreshing ? null : _loadData,
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A1025).withAlpha(180),
+                borderRadius: BorderRadius.circular(10),
+                border:
+                    Border.all(color: const Color(0xFF849495).withAlpha(120)),
+              ),
+              child: _refreshing
+                  ? const Padding(
+                      padding: EdgeInsets.all(10),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: AppTheme.primary),
+                    )
+                  : const Icon(
+                      Icons.refresh,
+                      color: Color(0xFF6B7490),
+                      size: 18,
+                    ),
             ),
           ),
         ),
@@ -1386,65 +1419,12 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
     );
   }
 
-
-  /// A quiet expand/collapse row.
-  ///
-  /// One visual language for both the per-PO drawdown and the analysis block,
-  /// so the screen has a single idea of "there is more here" rather than
-  /// several cards each shouting at the same volume.
-  Widget _disclosure({
-    required String label,
-    required String hint,
-    required bool open,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Row(children: [
-          Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-              size: 18, color: Colors.white54),
-          const SizedBox(width: 8),
-          Text(label,
-              style: GoogleFonts.spaceGrotesk(
-                  color: Colors.white70,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.3)),
-          const Spacer(),
-          if (!open && hint.isNotEmpty)
-            Flexible(
-              child: Text(hint,
-                  textAlign: TextAlign.right,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.spaceGrotesk(
-                      color: const Color(0xFF6B7490), fontSize: 11)),
-            ),
-        ]),
-      ),
-    );
-  }
   // ── Grouping: manpower vs track & workshop ──────────────────────────────
-
-  static const _manpowerAccent = Color(0xFF9C88FF);
-  static const _trackAccent = AppTheme.primary;
-  static const _goodGreen = Color(0xFF4CAF50);
-  static const _warnAmber = Color(0xFFFFB74D);
-  static const _mutedGrey = Color(0xFF6B7490);
 
   /// Which section a PO sits in. Workshop is billed on the NATRAX track PO
   /// (8242390552 is "Track & Workshop Booking"), so the two share a section.
   /// Shared with the Projects dashboard's PO budget (PoBudget.groupOf).
-  static String _groupOf(Map<String, dynamic> po) =>
-      PoBudget.groupOf(po['category'] as String?);
-
-  String _po(Map<String, dynamic> po) => (po['po_number'] as String? ?? '').trim();
-
-  double _valueOf(Map<String, dynamic> po) =>
-      ((po['total_po_value'] as num?)?.toDouble() ?? 0) +
-      ((po['tax_amount'] as num?)?.toDouble() ?? 0);
+  static String _groupOf(Map<String, dynamic> po) => poGroupOf(po);
 
   ManpowerPosition? _manpowerFor(String po) {
     for (final p in _manpowerPositions) {
@@ -1460,792 +1440,113 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
     return null;
   }
 
-  /// Two tiles: what is left for manpower, and for track & workshop.
+  /// Two tiles: what is left for manpower, and for track & workshop. They
+  /// also carry what the Balance Summary card used to say (invoiced so far,
+  /// how "left" is worked out), so that card is gone.
   Widget _buildGroupSummary() {
-    final man = _poList.where((p) => _groupOf(p) == 'manpower').toList();
-    final track = _poList.where((p) => _groupOf(p) == 'track').toList();
-    final manLive = man.where((p) => !_isSpent(p)).toList();
-    final trackLive = track.where((p) => !_isSpent(p)).toList();
-
-    var daysLeft = 0.0, daysUnbilled = 0.0;
-    var daysKnown = false;
-    for (final p in manLive) {
-      final pos = _manpowerFor(_po(p));
-      if (pos == null || !pos.isComplete) continue;
-      daysKnown = true;
-      daysLeft += pos.daysLeft.clamp(0, double.infinity);
-      daysUnbilled += pos.daysUnbilled;
-    }
-    final manMoney = manLive.fold<double>(0, (s, p) => s + _balanceOf(p));
-    final trackMoney = trackLive.fold<double>(0, (s, p) => s + _balanceOf(p));
-    final trackInvoiced =
-        track.fold<double>(0, (s, p) => s + _invoicedAgainst(_po(p)));
-    final shopDays = _workshopPositions.fold<int>(0, (s, w) => s + w.daysRecorded);
-
-    Widget tile({
-      required String title,
-      required IconData icon,
-      required Color accent,
-      required String big,
-      required String bigLabel,
-      required List<String> lines,
-    }) =>
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0A1025).withAlpha(210),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: accent.withAlpha(80)),
-          ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Icon(icon, color: accent, size: 16),
-              const SizedBox(width: 8),
-              Text(title,
-                  style: GoogleFonts.spaceGrotesk(
-                      color: accent,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.1)),
-            ]),
-            const SizedBox(height: 10),
-            Text(big,
-                style: GoogleFonts.spaceGrotesk(
-                    color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800)),
-            Text(bigLabel,
-                style: GoogleFonts.spaceGrotesk(color: _mutedGrey, fontSize: 11)),
-            const SizedBox(height: 8),
-            for (final l in lines)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(l,
-                    style: GoogleFonts.spaceGrotesk(
-                        color: Colors.white70, fontSize: 11.5, height: 1.35)),
-              ),
-          ]),
-        );
-
-    final manTile = tile(
-      title: 'MANPOWER',
-      icon: Icons.groups_outlined,
-      accent: _manpowerAccent,
-      big: daysKnown ? '${daysLeft.toStringAsFixed(0)} days left' : '₹${_formatAmount(manMoney)} left',
-      bigLabel: daysKnown
-          ? '₹${_formatAmount(manMoney)} left on ${manLive.length} PO${manLive.length == 1 ? '' : 's'}'
-          : 'on ${manLive.length} PO${manLive.length == 1 ? '' : 's'}',
-      lines: [
-        if (_nextManpowerPo != null) 'Next day is drawn from PO $_nextManpowerPo',
-        if (daysUnbilled > 0)
-          '${daysUnbilled.toStringAsFixed(0)} day${daysUnbilled == 1 ? '' : 's'} worked, not yet invoiced',
-      ],
-    );
-    final trackTile = tile(
-      title: 'TRACK & WORKSHOP',
-      icon: Icons.route_outlined,
-      accent: _trackAccent,
-      big: '₹${_formatAmount(trackMoney)} left',
-      bigLabel: 'on ${trackLive.length} PO${trackLive.length == 1 ? '' : 's'}',
-      lines: [
-        '₹${_formatAmount(trackInvoiced)} invoiced so far',
-        if (shopDays > 0) '$shopDays workshop day${shopDays == 1 ? '' : 's'} in the muster',
-      ],
-    );
-    return LayoutBuilder(
-      builder: (_, c) => c.maxWidth >= 700
-          ? IntrinsicHeight(
-              child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Expanded(child: manTile),
-                const SizedBox(width: 14),
-                Expanded(child: trackTile),
-              ]),
-            )
-          : Column(children: [manTile, const SizedBox(height: 12), trackTile]),
+    final project = ProjectManager.instance.activeProject;
+    final footnote = _hasInvoices
+        ? 'Left = each open PO\'s value (with any GST on the PO) less the '
+            'invoices raised against it, as billed. Used-up POs are not '
+            'counted.'
+        : 'No invoices recorded yet, so nothing has come off the POs. '
+            'TrackLog\'s own costing for $project so far is '
+            '${inrFull(_totalSpendInclGst)}, with no GST: NATRAX bill this SEZ '
+            'unit without it.';
+    return PoSummaryTiles(
+      manpower: ManpowerSummary.build(
+        pos: _poList,
+        byPo: _byPo,
+        positions: _manpowerPositions,
+        nextPo: _nextManpowerPo,
+      ),
+      track: TrackSummary.build(
+        pos: _poList,
+        byPo: _byPo,
+        workshop: _workshopPositions,
+      ),
+      budget: _budget,
+      forecast: _forecast,
+      budgetLoading: _budgetLoading,
+      footnote: footnote,
     );
   }
 
-  /// One section: its POs with money left first, then the used-up ones,
-  /// dimmed — their invoices are history and must stay findable, but they
-  /// must not read as funding.
-  List<Widget> _buildPoGroup({
+  /// One section: its POs with money left first, then the used-up ones, one
+  /// line each until clicked — their invoices are history and must stay
+  /// findable, but they must not read as funding. Null when it has no POs.
+  Widget? _buildPoGroup({
     required String title,
     required String subtitle,
     required IconData icon,
     required Color accent,
     required List<Map<String, dynamic>> pos,
   }) {
-    if (pos.isEmpty) return const [];
-    final live = pos.where((p) => !_isSpent(p)).toList()
-      ..sort((a, b) => _balanceOf(a).compareTo(_balanceOf(b)));
-    final spent = pos.where(_isSpent).toList();
-    final left = live.fold<double>(0, (s, p) => s + _balanceOf(p));
-    return [
-      _poSectionHeader(
-        title,
-        '$subtitle  ·  ${live.length} open, ₹${_formatAmount(left)} left',
-        accent,
-        icon,
-      ),
-      for (final po in live)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: _buildPoInfoCard(po),
-        ),
-      if (spent.isNotEmpty) ...[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
-          child: Text(
-              'USED UP · ${spent.length} PO${spent.length == 1 ? '' : 's'} — history only',
-              style: GoogleFonts.spaceGrotesk(
-                  color: _mutedGrey,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1)),
-        ),
-        for (final po in spent)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Opacity(opacity: 0.6, child: _buildPoInfoCard(po)),
-          ),
+    if (pos.isEmpty) return null;
+    final split = splitOpenAndUsedUp(pos, _byPo);
+    final left = split.open.fold<double>(
+        0, (s, p) => s + poValueOf(p) - _invoicedAgainst(poNumberOf(p)));
+    return PoSection(
+      title: title,
+      subtitle: '$subtitle · ${split.open.length} open, ${inrFull(left)} left',
+      accent: accent,
+      icon: icon,
+      open: [for (final po in split.open) _buildPoCard(po)],
+      usedUp: [
+        for (final po in split.usedUp)
+          _openUsedUp.contains(poNumberOf(po))
+              ? _buildPoCard(po, usedUp: true)
+              : PoUsedUpRow(
+                  po: po,
+                  invoiced: _invoicedAgainst(poNumberOf(po)),
+                  invoiceCount: (_byPo[poNumberOf(po)] ?? const []).length,
+                  onTap: () =>
+                      setState(() => _openUsedUp.add(poNumberOf(po))),
+                ),
       ],
-      const SizedBox(height: 14),
-    ];
-  }
-
-  /// Value, invoiced, left — and a bar.
-  Widget _poMoneyFace(Map<String, dynamic> po) {
-    final number = _po(po);
-    final value = _valueOf(po);
-    final tax = (po['tax_amount'] as num?)?.toDouble() ?? 0;
-    final drawn = _invoicedAgainst(number);
-    final left = value - drawn;
-    final invoices = List<NatraxInvoice>.from(_invoicesByPo[number] ?? const [])
-      ..sort((a, b) => (b.invoiceDate ?? DateTime(2000))
-          .compareTo(a.invoiceDate ?? DateTime(2000)));
-    final pct = value > 0 ? (drawn / value).clamp(0.0, 1.0) : 0.0;
-    final leftColour = value <= 0
-        ? _mutedGrey
-        : left <= 1
-            ? Colors.redAccent
-            : (left < value * 0.2 ? _warnAmber : _goodGreen);
-    final pending = po['tax_pending'] == true;
-
-    Widget stat(String label, String amount, String sub, Color c, {bool big = false}) =>
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label,
-                style: GoogleFonts.spaceGrotesk(
-                    color: _mutedGrey,
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.8)),
-            const SizedBox(height: 3),
-            Text(amount,
-                style: GoogleFonts.spaceGrotesk(
-                    color: c, fontSize: big ? 19 : 16, fontWeight: FontWeight.w800)),
-            Text(sub,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.spaceGrotesk(color: _mutedGrey, fontSize: 10)),
-          ]),
-        );
-
-    if (value <= 0) {
-      return Text(
-          'No value recorded on this PO yet, so what is left cannot be worked '
-          'out. ${invoices.isEmpty ? 'No invoices against it.' : '${invoices.length} invoice${invoices.length == 1 ? '' : 's'}, ₹${_formatAmount(drawn)}.'}',
-          style: GoogleFonts.spaceGrotesk(color: _warnAmber, fontSize: 11.5, height: 1.4));
-    }
-    final last = invoices.isEmpty ? null : invoices.first;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        stat('PO VALUE', '₹${_formatAmount(value)}',
-            pending ? 'GST not confirmed' : (tax > 0 ? 'incl. ₹${_formatAmount(tax)} GST' : 'no GST'),
-            Colors.white),
-        stat('INVOICED', '₹${_formatAmount(drawn)}',
-            invoices.isEmpty
-                ? 'no invoices yet'
-                : '${invoices.length} invoice${invoices.length == 1 ? '' : 's'}',
-            Colors.white70),
-        stat('LEFT', '₹${_formatAmount(left)}', '${(100 - pct * 100).toStringAsFixed(0)}% of the PO',
-            leftColour,
-            big: true),
-      ]),
-      const SizedBox(height: 10),
-      ClipRRect(
-        borderRadius: BorderRadius.circular(4),
-        child: LinearProgressIndicator(
-          value: pct,
-          minHeight: 6,
-          backgroundColor: Colors.white.withAlpha(20),
-          valueColor: AlwaysStoppedAnimation(
-              pct >= 0.8 ? _warnAmber : (_groupOf(po) == 'manpower' ? _manpowerAccent : _trackAccent)),
-        ),
-      ),
-      if (last != null) ...[
-        const SizedBox(height: 6),
-        Text(
-            'Last invoice ${last.invoiceNumber}'
-            '${last.invoiceDate == null ? '' : ', ${DateFormat('d MMM yyyy').format(last.invoiceDate!)}'}'
-            ' · ₹${_formatAmount(last.totalAmount)}',
-            style: GoogleFonts.spaceGrotesk(color: _mutedGrey, fontSize: 10.5)),
-      ],
-    ]);
-  }
-
-  /// Days for a manpower PO; workshop days for a track PO. From the muster.
-  List<Widget> _poDaysPanel(Map<String, dynamic> po) {
-    final number = _po(po);
-    final group = _groupOf(po);
-    Widget box(Color c, List<Widget> children) => Container(
-          margin: const EdgeInsets.only(top: 12),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: c.withAlpha(14),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: c.withAlpha(60)),
-          ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
-        );
-    Widget line(String s, Color c, {bool bold = false}) => Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: Text(s,
-              style: GoogleFonts.spaceGrotesk(
-                  color: c,
-                  fontSize: 11.5,
-                  height: 1.4,
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500)),
-        );
-
-    if (group == 'manpower') {
-      final p = _manpowerFor(number);
-      if (p == null) return const [];
-      final isNext = number == _nextManpowerPo;
-      if (!p.isComplete) {
-        return [
-          box(_warnAmber, [
-            line('Days not set on this PO', _warnAmber, bold: true),
-            line(
-                '${p.manDaysUsed.toStringAsFixed(0)} man-day${p.manDaysUsed == 1 ? '' : 's'} '
-                'in the muster count against it. Add the contracted days to '
-                'see how many are left.',
-                Colors.white70),
-          ]),
-        ];
-      }
-      final daysPct = (p.manDaysUsed / p.daysContracted).clamp(0.0, 1.0);
-      final leftColour = p.daysLeft <= 0
-          ? Colors.redAccent
-          : (p.daysLeft <= 10 ? _warnAmber : _goodGreen);
-      Widget d(String label, String v, Color c) => Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label,
-                  style: GoogleFonts.spaceGrotesk(
-                      color: _mutedGrey,
-                      fontSize: 9.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8)),
-              Text(v,
-                  style: GoogleFonts.spaceGrotesk(
-                      color: c, fontSize: 16, fontWeight: FontWeight.w800)),
-            ]),
-          );
-      return [
-        box(_manpowerAccent, [
-          Row(children: [
-            const Icon(Icons.event_available, size: 14, color: _manpowerAccent),
-            const SizedBox(width: 6),
-            Text('DAYS',
-                style: GoogleFonts.spaceGrotesk(
-                    color: _manpowerAccent,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1)),
-            const Spacer(),
-            if (isNext)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: _goodGreen.withAlpha(30),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: _goodGreen.withAlpha(110)),
-                ),
-                child: Text('next day draws this PO',
-                    style: GoogleFonts.spaceGrotesk(
-                        color: _goodGreen, fontSize: 9.5, fontWeight: FontWeight.w800)),
-              ),
-          ]),
-          const SizedBox(height: 8),
-          Row(children: [
-            d('USED', p.manDaysUsed.toStringAsFixed(0), Colors.white),
-            d('CONTRACTED', p.daysContracted.toStringAsFixed(0), Colors.white70),
-            d('LEFT', p.daysLeft.toStringAsFixed(0), leftColour),
-            d('INVOICED', p.manDaysInvoiced.toStringAsFixed(0), Colors.white70),
-          ]),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: daysPct,
-              minHeight: 5,
-              backgroundColor: Colors.white.withAlpha(20),
-              valueColor: AlwaysStoppedAnimation(
-                  p.isOverrun ? Colors.redAccent : (daysPct > 0.85 ? _warnAmber : _manpowerAccent)),
-            ),
-          ),
-          line('At ₹${_formatAmount(p.ratePerDay)} a day'
-              '${p.manDaysOpening > 0 ? ' · ${p.manDaysOpening.toStringAsFixed(0)} worked before the muster started' : ''}',
-              _mutedGrey),
-          if (p.daysUnbilled > 0)
-            line(
-                '${p.daysUnbilled.toStringAsFixed(0)} day${p.daysUnbilled == 1 ? '' : 's'} worked but not yet '
-                'invoiced — ₹${_formatAmount(p.valueUnbilled)} before GST still to come.',
-                _warnAmber,
-                bold: true),
-          if (p.isOverrun)
-            line(
-                'Days worked are past the PO by '
-                '${(p.manDaysUsed - p.daysContracted).toStringAsFixed(0)}. A new PO is '
-                'needed before more manpower is booked.',
-                Colors.redAccent,
-                bold: true),
-        ]),
-      ];
-    }
-
-    if (group == 'track') {
-      final w = _workshopFor(number);
-      if (w == null || w.daysRecorded == 0) return const [];
-      return [
-        box(_warnAmber, [
-          Row(children: [
-            const Icon(Icons.home_repair_service, size: 14, color: _warnAmber),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                  'Workshop: ${w.daysRecorded} day${w.daysRecorded == 1 ? '' : 's'} in the muster · '
-                  '₹${_formatAmount(w.accruedExclGst)} at ₹${_formatAmount(w.ratePerDay)}/day',
-                  style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700)),
-            ),
-          ]),
-          line('Billed on actuals, so this builds up rather than drawing a set '
-              'number of days.', _mutedGrey),
-        ]),
-      ];
-    }
-    return const [];
-  }
-
-  Widget _buildPoInfoCard(Map<String, dynamic> po) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0A1025).withAlpha(200),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0057e6).withAlpha(40),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: const Color(0xFF0057e6).withAlpha(100),
-                      ),
-                    ),
-                    child: Text(
-                      'PO # ${po['po_number'] ?? ''}',
-                      style: GoogleFonts.spaceGrotesk(
-                        color: const Color(0xFF4D9FFF),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  _categoryChip(po['category'] as String? ?? 'other'),
-                  if ((po['storage_path'] as String? ?? '').isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: () async {
-                        final err = await PoDocumentService.instance.open(
-                          storagePath: po['storage_path'] as String,
-                          fileName: po['file_name'] as String?,
-                        );
-                        if (err != null && mounted) {
-                          ScaffoldMessenger.of(context)
-                              .showSnackBar(SnackBar(content: Text(err)));
-                        }
-                      },
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(Icons.picture_as_pdf_rounded,
-                            size: 13, color: AppTheme.primary.withAlpha(200)),
-                        const SizedBox(width: 3),
-                        Text('PO doc',
-                            style: GoogleFonts.spaceGrotesk(
-                                color: AppTheme.primary.withAlpha(200),
-                                fontSize: 9,
-                                fontWeight: FontWeight.w700)),
-                      ]),
-                    ),
-                  ],
-                  const Spacer(),
-                  if (po['delivery_date'] != null)
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.calendar_today,
-                          color: Color(0xFF6B7490),
-                          size: 12,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Due ${DateTime.tryParse(po['delivery_date']!)?.day.toString().padLeft(2, '0') ?? ''}.${DateTime.tryParse(po['delivery_date']!)?.month.toString().padLeft(2, '0') ?? ''}.${DateTime.tryParse(po['delivery_date']!)?.year ?? ''}',
-                          style: GoogleFonts.spaceGrotesk(
-                            color: const Color(0xFF6B7490),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  const SizedBox(width: 6),
-                  // A PO's details change after it is added — an upcoming
-                  // manpower PO gets its days once it is in force.
-                  IconButton(
-                    tooltip: 'Edit this PO',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => _showEditPoDialog(po),
-                    icon: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF8A94B0)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(children: [
-                Expanded(
-                  child: Text(
-                    po['vendor_name'] as String? ?? '',
-                    style: GoogleFonts.spaceGrotesk(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                  ),
-                ),
-                // Which Goodyear entity raised it — GTCI and SATL are
-                // different buying entities, not a label.
-                if ((po['issued_by'] as String? ?? '').isNotEmpty)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withAlpha(14),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.white.withAlpha(38)),
-                    ),
-                    child: Text(
-                      'via ${po['issued_by']}',
-                      style: GoogleFonts.spaceGrotesk(
-                        color: const Color(0xFF8A94B0),
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-              ]),
-              const SizedBox(height: 4),
-              Text(
-                po['description'] as String? ?? '',
-                style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF8A94B0),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w400,
-                  height: 1.5,
-                ),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 12),
-              const Divider(color: Color(0xFF2A3450), height: 1),
-              const SizedBox(height: 12),
-              // The card face answers "what is left" in one line: value,
-              // invoiced, left, and a bar. Base value and GST were three
-              // figures that never said the one thing that matters.
-              _poMoneyFace(po),
-              ..._poDaysPanel(po),
-              // Drawdown detail, collapsed. The summary rows above already
-              // say value, spent and remaining; this says which invoices got
-              // it there, which is a follow-up question.
-              Builder(builder: (_) {
-                final n = (po['po_number'] as String? ?? '').trim();
-                final open = _expandedPos.contains(n);
-                final invCount = (_invoicesByPo[n] ?? const []).length;
-                return Column(children: [
-                  _disclosure(
-                    label: open ? 'HIDE DETAIL' : 'DETAIL',
-                    hint: invCount == 0
-                        ? 'no invoices yet'
-                        : '$invCount invoice${invCount == 1 ? '' : 's'}',
-                    open: open,
-                    onTap: () => setState(() =>
-                        open ? _expandedPos.remove(n) : _expandedPos.add(n)),
-                  ),
-                  if (open) _buildPoDrawdown(po),
-                ]);
-              }),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
-  /// What this specific PO has been drawn down by, from the invoices that name
-  /// it. Aggregate figures hide which PO paid for what; this does not.
-  Widget _buildPoDrawdown(Map<String, dynamic> po) {
-    final number = (po['po_number'] as String? ?? '').trim();
-    final total = ((po['total_po_value'] as num?)?.toDouble() ?? 0) +
-        ((po['tax_amount'] as num?)?.toDouble() ?? 0);
-    final invoices = _invoicesByPo[number] ?? const <NatraxInvoice>[];
-    final drawn = _invoicedAgainst(number);
-    final balance = total - drawn;
-    final pct = total <= 0 ? 0.0 : (drawn / total).clamp(0.0, 1.0);
-    final over = balance < 0;
-
-    // Spent POs are stated as spent. Falling through to the value-pending
-    // branch would read as "we don't know", when in fact we know exactly:
-    // there is nothing left.
-    if (_isExhausted(po)) {
-      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const SizedBox(height: 12),
-        const Divider(color: Color(0xFF2A3450), height: 1),
-        const SizedBox(height: 10),
-        Row(children: [
-          const Icon(Icons.check_circle_outline_rounded,
-              size: 14, color: Color(0xFF6B7490)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              total > 0
-                  ? 'Fully consumed — no funding remaining'
-                  : 'Fully consumed — no funding remaining. PO value not '
-                      'recorded, so spend against it cannot be totalled.',
-              style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF8A94B0),
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                  height: 1.4),
-            ),
-          ),
-        ]),
-        if (invoices.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text('₹${_formatAmount(drawn)} invoiced across ${invoices.length} '
-              'invoice${invoices.length == 1 ? '' : 's'}',
-              style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF6B7490), fontSize: 10.5)),
-        ],
-      ]);
-    }
-
-    // A PO recorded before its value is known must not render as ₹0 of
-    // funding — that reads like a real, empty PO rather than a missing figure.
-    if (total <= 0) {
-      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const SizedBox(height: 12),
-        const Divider(color: Color(0xFF2A3450), height: 1),
-        const SizedBox(height: 10),
-        Row(children: [
-          const Icon(Icons.help_outline_rounded,
-              size: 14, color: Color(0xFFFFB547)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'PO value not recorded yet — this PO is not counted in the '
-              'balance above',
-              style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFFFFB547),
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                  height: 1.4),
-            ),
-          ),
-        ]),
-        if (drawn > 0) ...[
-          const SizedBox(height: 6),
-          Text('₹${_formatAmount(drawn)} already invoiced against it',
-              style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFFFF6B6B),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700)),
-        ],
-      ]);
-    }
-
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const SizedBox(height: 12),
-      const Divider(color: Color(0xFF2A3450), height: 1),
-      const SizedBox(height: 10),
-      Row(children: [
-        Text(
-          invoices.isEmpty
-              ? 'Nothing invoiced against this PO yet'
-              : 'Drawn down by ${invoices.length} invoice'
-                  '${invoices.length == 1 ? '' : 's'}',
-          style: GoogleFonts.spaceGrotesk(
-            color: const Color(0xFF8A94B0),
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const Spacer(),
-        Text(
-          '${(pct * 100).toStringAsFixed(0)}% used',
-          style: GoogleFonts.spaceGrotesk(
-            color: over
-                ? const Color(0xFFFF6B6B)
-                : pct > 0.85
-                    ? const Color(0xFFFFB547)
-                    : const Color(0xFF4CAF50),
-            fontSize: 10.5,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-      ]),
-      const SizedBox(height: 6),
-      ClipRRect(
-        borderRadius: BorderRadius.circular(6),
-        child: LinearProgressIndicator(
-          value: pct,
-          backgroundColor: const Color(0xFF2A3450),
-          valueColor: AlwaysStoppedAnimation<Color>(over
-              ? const Color(0xFFFF6B6B)
-              : pct > 0.85
-                  ? const Color(0xFFFFB547)
-                  : AppTheme.primary),
-          minHeight: 6,
-        ),
-      ),
-      const SizedBox(height: 8),
-      Row(children: [
-        Expanded(
-          child: Text('Invoiced  ₹${_formatAmount(drawn)}',
-              style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF8A94B0),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600)),
-        ),
-        Text(
-          '${over ? 'Over by' : 'Available'}  ₹${_formatAmount(balance.abs())}',
-          style: GoogleFonts.spaceGrotesk(
-              color: over ? const Color(0xFFFF6B6B) : const Color(0xFF4CAF50),
-              fontSize: 11.5,
-              fontWeight: FontWeight.w800),
-        ),
-      ]),
-
-      // Work already done but not yet invoiced will come off this PO when
-      // NATRAX raises it, so the forecast sits beside the current figure
-      // rather than being a surprise later.
-      if (_forecastPo == number && _notYetBilledInclGst > 0) ...[
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFB547).withAlpha(18),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: const Color(0xFFFFB547).withAlpha(60)),
-          ),
-          child: Row(children: [
-            const Icon(Icons.schedule_rounded,
-                size: 13, color: Color(0xFFFFB547)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '${_uninvoicedMonths.map((m) => _monthShort(m.month)).join(', ')} '
-                'not yet invoiced — ₹${_formatAmount(_notYetBilledInclGst)}',
-                style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFFFFB547),
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600),
-              ),
-            ),
-            Text(
-              'then ₹${_formatAmount(balance - _notYetBilledInclGst)}',
-              style: GoogleFonts.spaceGrotesk(
-                  color: (balance - _notYetBilledInclGst) < 0
-                      ? const Color(0xFFFF6B6B)
-                      : const Color(0xFF4CAF50),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800),
-            ),
-          ]),
-        ),
-      ],
-      if (invoices.isNotEmpty) ...[
-        const SizedBox(height: 8),
-        ...invoices.map((i) => Padding(
-              padding: const EdgeInsets.only(bottom: 3),
-              child: Row(children: [
-                Icon(Icons.subdirectory_arrow_right_rounded,
-                    size: 11, color: Colors.white.withAlpha(60)),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                      '${i.invoiceNumber}'
-                      '${(i.periodMonth ?? '').isEmpty ? '' : ' · ${_monthShort(i.periodMonth!)}'}',
-                      style: GoogleFonts.spaceGrotesk(
-                          color: const Color(0xFF6B7490), fontSize: 10),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
-                ),
-                Text('₹${_formatAmount(i.totalAmount)}',
-                    style: GoogleFonts.spaceGrotesk(
-                        color: const Color(0xFF8A94B0),
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600)),
-              ]),
-            )),
-      ],
-    ]);
+  Widget _buildPoCard(Map<String, dynamic> po, {bool usedUp = false}) {
+    final n = poNumberOf(po);
+    final open = _expandedPos.contains(n);
+    // Work done but not yet invoiced is only placed on a PO when there is
+    // exactly one it could go to; with more, guessing would be wrong.
+    final notBilled = _forecastPo == n && _notYetBilledInclGst > 0
+        ? (
+            months: _uninvoicedMonths.map((m) => monthShort(m.month)).join(', '),
+            amount: _notYetBilledInclGst,
+          )
+        : null;
+    return PoCard(
+      key: ValueKey('po-card-$n'),
+      po: po,
+      invoices: _byPo[n] ?? const <NatraxInvoice>[],
+      manpower: _groupOf(po) == 'manpower' ? _manpowerFor(n) : null,
+      workshop: _groupOf(po) == 'track' ? _workshopFor(n) : null,
+      isNextManpower: n == _nextManpowerPo,
+      dim: usedUp,
+      detailOpen: open,
+      onToggleDetail: () =>
+          setState(() => open ? _expandedPos.remove(n) : _expandedPos.add(n)),
+      onEdit: () => _showEditPoDialog(po),
+      onOpenDocument: () => _openPoDocument(po),
+      onCollapse:
+          usedUp ? () => setState(() => _openUsedUp.remove(n)) : null,
+      notBilledYet: notBilled,
+    );
   }
 
-  /// A PO's purpose, shown as a chip so "which PO paid for manpower" is
-  /// answerable at a glance.
-  Widget _categoryChip(String category) {
-    final (label, color) = switch (category) {
-      'track_booking' => ('TRACK BOOKING', AppTheme.primary),
-      'manpower' => ('MANPOWER', const Color(0xFF9C88FF)),
-      'workshop' => ('WORKSHOP', const Color(0xFFFFB547)),
-      'instrumentation' => ('INSTRUMENTATION', const Color(0xFFFF8A65)),
-      _ => ('UNCATEGORISED', const Color(0xFF6B7490)),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withAlpha(28),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withAlpha(90)),
-      ),
-      child: Text(label,
-          style: GoogleFonts.spaceGrotesk(
-              color: color, fontSize: 8.5, fontWeight: FontWeight.w800)),
+  Future<void> _openPoDocument(Map<String, dynamic> po) async {
+    final path = po['storage_path'] as String? ?? '';
+    if (path.isEmpty) return;
+    final err = await PoDocumentService.instance.open(
+      storagePath: path,
+      fileName: po['file_name'] as String?,
     );
+    if (err != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+    }
   }
 
   /// An invoice naming a PO that is not loaded means real spend the tracker
@@ -2278,7 +1579,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                      '₹${_formatAmount(total)} invoiced against a PO not in '
+                      '${inrFull(total)} invoiced against a PO not in '
                       'the tracker',
                       style: GoogleFonts.spaceGrotesk(
                           color: const Color(0xFFFFB547),
@@ -2301,305 +1602,175 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
     );
   }
 
-  Widget _buildBalanceSummaryCard() {
-    final isOverBudget = _remainingBalance < 0;
-    final balanceColor = isOverBudget
-        ? Colors.redAccent
-        : _remainingBalance < _totalPoWithTax * 0.2
-        ? const Color(0xFFFFB74D)
-        : const Color(0xFF4CAF50);
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0A1025).withAlpha(200),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Balance Summary',
-                style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF6B7490),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.8,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildSummaryMetric(
-                      label: _hasInvoices ? 'Invoiced' : 'Total Spend',
-                      value: '₹${_formatAmount(_drawdownInclGst)}',
-                      icon: Icons.payments_outlined,
-                      color: const Color(0xFFFF6B6B),
-                      subtitle: _hasInvoices
-                          ? '${_invoiceTotals.count} invoices · incl. GST'
-                          : '$_totalSessions sessions · incl. GST',
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _buildSummaryMetric(
-                      label: 'Balance',
-                      value: '₹${_formatAmount(_remainingBalance.abs())}',
-                      icon: isOverBudget
-                          ? Icons.warning_amber_rounded
-                          : Icons.account_balance_wallet_outlined,
-                      color: balanceColor,
-                      subtitle: isOverBudget ? 'Over budget' : 'Remaining',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _hasInvoices
-                    ? 'Balance = PO incl. tax − invoices raised by NATRAX.'
-                    : 'Balance = PO incl. tax − computed spend grossed up at '
-                        '${(_gstRate * 100).toStringAsFixed(0)}% GST. Upload the '
-                        'originals in Settings → Billing to verify it.',
-                style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF6B7490),
-                  fontSize: 10,
-                  height: 1.45,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSummaryMetric({
-    required String label,
-    required String value,
-    required IconData icon,
-    required Color color,
-    required String subtitle,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withAlpha(20),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withAlpha(60)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, color: color, size: 16),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: GoogleFonts.spaceGrotesk(
-                  color: color.withAlpha(200),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            value,
-            style: GoogleFonts.spaceGrotesk(
-              color: color,
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-            ),
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: GoogleFonts.spaceGrotesk(
-              color: color.withAlpha(160),
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   // ─── Invoice reconciliation ────────────────────────────────────────────────
 
-  /// Sets the app's computed spend against the originals NATRAX raised, so a
-  /// gap between the two is visible rather than buried in the balance.
+  /// Sets TrackLog's own month figures against the invoices NATRAX raised,
+  /// so a gap between the two is visible rather than buried in "left".
+  ///
+  /// Scoped to the programme open now, unlike the rest of the page, and
+  /// deliberately so: the month figures it checks (BillingBaseline) exist
+  /// only for Mahindra EV PoC, the other programmes being costed straight
+  /// from what is logged; and an invoice is filed under one programme
+  /// though NATRAX bill several on one, so an every-programme version would
+  /// set every invoice against EV's months. The card says so on screen
+  /// (9 Dec 2026) — it used to mix the open programme's months with
+  /// every programme's invoice total without saying which was which.
   Widget _buildReconciliationCard() {
+    final project = ProjectManager.instance.activeProject;
+    final months = BillingBaseline.forProject(project);
+    final hasPlan = months.isNotEmpty;
+    final invoicedByMonth = _invoicedByMonth;
+    final anyMonthBilled = months.any((m) => invoicedByMonth.containsKey(m.month));
     final totals = _invoiceTotals;
     // Only invoiced months are compared — see [_invoicedMonthsVariance].
     final variance = _invoicedMonthsVariance;
     final matched = variance.abs() < 1.0;
-    final varianceColor = !_hasInvoices
-        ? const Color(0xFF6B7490)
-        : matched
-            ? const Color(0xFF4CAF50)
-            : const Color(0xFFFFB547);
+    final (status, statusColour) = !hasPlan
+        ? ('NO MONTH FIGURES', kPoMuted)
+        : !anyMonthBilled
+            ? ('NOT CHECKED YET', kPoMuted)
+            : matched
+                ? ('MATCHED', kPoGood)
+                : ('DIFFERENCE', kPoWarn);
+    final scopedTotal = _invoices.fold(0.0, (s, i) => s + i.totalAmount);
+    final unbilledNames =
+        _uninvoicedMonths.map((m) => monthShort(m.month)).join(', ');
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0A1025).withAlpha(200),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: poPanelDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            const Icon(Icons.fact_check_outlined, color: kPoMuted, size: 15),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Invoice check · $project',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.spaceGrotesk(
+                  color: Colors.white70,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: statusColour.withAlpha(25),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: statusColour.withAlpha(80)),
+              ),
+              child: Text(status,
+                  style: GoogleFonts.spaceGrotesk(
+                      color: statusColour,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800)),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          // The scope, said where it applies.
+          Text(
+            'This card covers $project only, the programme open now. '
+            'Everything above it covers every PO and every programme.',
+            style: GoogleFonts.spaceGrotesk(
+                color: kPoSoft, fontSize: 10.5, height: 1.45),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(children: [
-                const Icon(Icons.fact_check_outlined,
-                    color: Color(0xFF6B7490), size: 15),
-                const SizedBox(width: 8),
-                Text(
-                  'Invoice Reconciliation',
-                  style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF6B7490),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.8,
-                  ),
-                ),
-                const Spacer(),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: varianceColor.withAlpha(25),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: varianceColor.withAlpha(80)),
-                  ),
-                  child: Text(
-                    !_hasInvoices
-                        ? 'UNVERIFIED'
-                        : matched
-                            ? 'MATCHED'
-                            : 'VARIANCE',
-                    style: GoogleFonts.spaceGrotesk(
-                        color: varianceColor,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ]),
-              const SizedBox(height: 14),
+          const SizedBox(height: 12),
 
-              // Month by month, so invoiced and not-yet-billed never get
-              // conflated. All figures GST inclusive.
-              _monthCompareHeader(),
-              ...BillingBaseline.forProject(ProjectManager.instance.activeProject)
-                  .map((m) => _monthCompareRow(m, _invoicedByMonth[m.month])),
+          if (hasPlan) ...[
+            // Month by month, so invoiced and not-yet-billed never get
+            // conflated.
+            _monthCompareHeader(),
+            ...months.map((m) => _monthCompareRow(m, invoicedByMonth[m.month])),
+            const SizedBox(height: 4),
+            Text(
+              'A billed month carries 18% GST in TrackLog\'s figure, as those '
+              'early invoices did. A month not billed yet carries none: '
+              'NATRAX bill this SEZ unit without GST now.',
+              style: GoogleFonts.spaceGrotesk(
+                  color: kPoMuted, fontSize: 10, height: 1.45),
+            ),
+          ] else
+            Text(
+              'No month-by-month check for $project: it is costed straight '
+              'from what is logged, so there is no fixed month figure to set '
+              'an invoice against. Only Mahindra EV PoC has one.',
+              style: GoogleFonts.spaceGrotesk(
+                  color: kPoSoft, fontSize: 11, height: 1.5),
+            ),
 
-              const SizedBox(height: 12),
-              const Divider(color: Color(0xFF2A3450), height: 1),
-              const SizedBox(height: 10),
+          const SizedBox(height: 12),
+          const Divider(color: Color(0xFF2A3450), height: 1),
+          const SizedBox(height: 10),
 
-              if (!_hasInvoices) ...[
-                Text(
-                  'No original invoices uploaded for '
-                  '${ProjectManager.instance.activeProject}. The balance above '
-                  'is an estimate from session durations and rate cards — it '
-                  'has not been checked against what NATRAX actually billed.',
-                  style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF8A94B0),
-                    fontSize: 11,
-                    height: 1.5,
-                  ),
+          if (!_hasInvoices) ...[
+            Text(
+              'No invoices recorded yet, so nothing has been checked against '
+              'what NATRAX billed.',
+              style: GoogleFonts.spaceGrotesk(
+                  color: kPoSoft, fontSize: 11, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            // Invoices are added on this page; this is the same action as
+            // the Add invoice button at the bottom right.
+            InkWell(
+              onTap: _uploadingInvoice ? null : _addInvoice,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                decoration: BoxDecoration(
+                  color: AppTheme.primary.withAlpha(22),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.primary.withAlpha(90)),
                 ),
-                const SizedBox(height: 12),
-                GestureDetector(
-                  onTap: () => context.push(AppRoutes.settings),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 11),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withAlpha(22),
-                      borderRadius: BorderRadius.circular(10),
-                      border:
-                          Border.all(color: AppTheme.primary.withAlpha(90)),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.document_scanner_outlined,
+                        size: 14, color: AppTheme.primary),
+                    const SizedBox(width: 7),
+                    Text(
+                      'Add invoice',
+                      style: GoogleFonts.spaceGrotesk(
+                        color: AppTheme.primary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.upload_file_rounded,
-                            size: 14, color: AppTheme.primary),
-                        const SizedBox(width: 7),
-                        Text(
-                          'Upload originals in Settings → Billing',
-                          style: GoogleFonts.spaceGrotesk(
-                            color: AppTheme.primary,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  ],
                 ),
-              ] else ...[
-                _reconRow(
-                  'Invoiced by NATRAX (${totals.count} invoice'
-                  '${totals.count == 1 ? '' : 's'})',
-                  totals.total,
-                  AppTheme.primary,
-                  bold: true,
-                ),
-                if (_notYetBilledInclGst > 0)
-                  _reconRow(
-                    'Not yet billed (${_uninvoicedMonths.map((m) => _monthShort(m.month)).join(', ')})',
-                    _notYetBilledInclGst,
-                    const Color(0xFFFFB547),
-                  ),
-                if (_extrasInclGst > 0)
-                  _reconRow(
-                    'Carried costs on no invoice',
-                    _extrasInclGst,
-                    const Color(0xFF8A94B0),
-                  ),
-                const SizedBox(height: 6),
-                Row(children: [
-                  Expanded(
-                    child: _headroomChip(
-                        'Balance now', _totalPoWithTax - totals.total),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _headroomChip(
-                        'After ${_uninvoicedMonths.isEmpty ? 'all' : _uninvoicedMonths.map((m) => _monthShort(m.month)).join('/')} billed',
-                        _projectedBalance),
-                  ),
-                ]),
-                const SizedBox(height: 10),
+              ),
+            ),
+          ] else ...[
+            if (hasPlan) ...[
+              if (_notYetBilledInclGst > 0)
+                _reconRow('Not billed yet ($unbilledNames), no GST',
+                    _notYetBilledInclGst, kPoWarn),
+              if (_extrasInclGst > 0)
+                _reconRow('Costs no invoice carries, no GST', _extrasInclGst,
+                    kPoSoft),
+              if (anyMonthBilled) ...[
+                const SizedBox(height: 4),
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: varianceColor.withAlpha(18),
+                    color: statusColour.withAlpha(18),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: varianceColor.withAlpha(60)),
+                    border: Border.all(color: statusColour.withAlpha(60)),
                   ),
                   child: Row(children: [
                     Icon(
                         matched
                             ? Icons.check_circle_outline
                             : Icons.report_problem_outlined,
-                        color: varianceColor,
+                        color: statusColour,
                         size: 17),
                     const SizedBox(width: 10),
                     Expanded(
@@ -2608,22 +1779,22 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                         children: [
                           Text(
                             matched
-                                ? 'Invoiced months match the computed spend'
+                                ? 'The billed months match TrackLog\'s figures'
                                 : variance > 0
-                                    ? 'NATRAX billed ₹${_formatAmount(variance.abs())} more than computed for the invoiced months'
-                                    : 'NATRAX billed ₹${_formatAmount(variance.abs())} less than computed for the invoiced months',
+                                    ? 'NATRAX billed ${inrFull(variance.abs())} more than TrackLog worked out for the billed months'
+                                    : 'NATRAX billed ${inrFull(variance.abs())} less than TrackLog worked out for the billed months',
                             style: GoogleFonts.spaceGrotesk(
-                              color: varianceColor,
+                              color: statusColour,
                               fontSize: 11.5,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           if (!matched)
                             Text(
-                              'Balance is drawn from the invoices, not the '
-                              'computed figure.',
+                              'What is left on each PO comes from the '
+                              'invoices, not from TrackLog\'s figure.',
                               style: GoogleFonts.spaceGrotesk(
-                                color: const Color(0xFF8A94B0),
+                                color: kPoSoft,
                                 fontSize: 10,
                               ),
                             ),
@@ -2632,22 +1803,29 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                     ),
                   ]),
                 ),
-                const SizedBox(height: 12),
-                ..._invoices.map(_reconInvoiceTile),
               ],
+              const SizedBox(height: 12),
             ],
-          ),
-        ),
+            _reconRow(
+              'Invoices filed under $project (${_invoices.length})',
+              scopedTotal,
+              AppTheme.primary,
+              bold: true,
+            ),
+            const SizedBox(height: 4),
+            ..._invoices.map(_reconInvoiceTile),
+            const SizedBox(height: 4),
+            // Kept for reference, and labelled for what it is: it is not
+            // this programme's figure.
+            _reconRow(
+              'All invoices on file, every programme (${totals.count})',
+              totals.total,
+              kPoSoft,
+            ),
+          ],
+        ],
       ),
     );
-  }
-
-  String _monthShort(String yyyyMm) {
-    final p = yyyyMm.split('-');
-    if (p.length != 2) return yyyyMm;
-    final y = int.tryParse(p[0]), m = int.tryParse(p[1]);
-    if (y == null || m == null) return yyyyMm;
-    return DateFormat('MMM').format(DateTime(y, m));
   }
 
   Widget _monthCompareHeader() {
@@ -2661,48 +1839,53 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
       child: Row(children: [
         SizedBox(width: 52, child: Text('MONTH', style: s())),
         Expanded(
-            child: Text('COMPUTED', style: s(), textAlign: TextAlign.right)),
+            child: Text('TRACKLOG', style: s(), textAlign: TextAlign.right)),
         const SizedBox(width: 10),
         Expanded(
             child: Text('INVOICED', style: s(), textAlign: TextAlign.right)),
+        SizedBox(
+            width: 96,
+            child: Text('DIFFERENCE', style: s(), textAlign: TextAlign.right)),
       ]),
     );
   }
 
-  /// One month's computed baseline against what was actually billed for it.
+  /// One month's TrackLog figure against what was actually billed for it.
+  /// A billed month is grossed up at the rate its invoice charged; a month
+  /// not billed yet is nil-rated (it was grossed up at 18% until 9 Dec 2026).
   Widget _monthCompareRow(MonthBaseline m, double? invoiced) {
-    final computed = _monthExclGst(m) * (1 + _gstRate);
     final billed = invoiced != null;
+    final computed = withGst(_monthExclGst(m), invoiced: billed);
     final diff = billed ? invoiced - computed : 0.0;
     final matched = diff.abs() < 1.0;
     final color = !billed
-        ? const Color(0xFFFFB547)
+        ? kPoWarn
         : matched
-            ? const Color(0xFF4CAF50)
-            : const Color(0xFFFFB547);
+            ? kPoGood
+            : kPoWarn;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Row(children: [
         SizedBox(
           width: 52,
-          child: Text(_monthShort(m.month),
+          child: Text(monthShort(m.month),
               style: GoogleFonts.spaceGrotesk(
                   color: Colors.white,
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700)),
         ),
         Expanded(
-          child: Text('₹${_formatAmount(computed)}',
+          child: Text(inrFull(computed),
               textAlign: TextAlign.right,
               style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF8A94B0),
+                  color: kPoSoft,
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600)),
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: Text(billed ? '₹${_formatAmount(invoiced)}' : 'not billed',
+          child: Text(billed ? inrFull(invoiced) : 'not billed',
               textAlign: TextAlign.right,
               style: GoogleFonts.spaceGrotesk(
                   color: color,
@@ -2710,61 +1893,18 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                   fontWeight: FontWeight.w700)),
         ),
         SizedBox(
-          width: 62,
+          width: 96,
           child: Text(
               billed
                   ? (matched
-                      ? '  ✓'
-                      : '  ${diff > 0 ? '+' : '−'}${_formatAmount(diff.abs())}')
+                      ? '✓'
+                      : '${diff > 0 ? '+' : '−'}${inrFull(diff.abs())}')
                   : '',
               textAlign: TextAlign.right,
               style: GoogleFonts.spaceGrotesk(
                   color: color, fontSize: 10, fontWeight: FontWeight.w700)),
         ),
       ]),
-    );
-  }
-
-  Widget _headroomChip(String label, double headroom) {
-    final over = headroom < 0;
-    final c = over ? const Color(0xFFFF6B6B) : const Color(0xFF4CAF50);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
-        color: c.withAlpha(18),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: c.withAlpha(60)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: GoogleFonts.spaceGrotesk(
-              color: const Color(0xFF8A94B0),
-              fontSize: 9.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            '${over ? '−' : '+'}₹${_formatAmount(headroom.abs())}',
-            style: GoogleFonts.spaceGrotesk(
-              color: c,
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          Text(
-            over ? 'over PO' : 'headroom',
-            style: GoogleFonts.spaceGrotesk(
-              color: c.withAlpha(170),
-              fontSize: 9,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -2786,11 +1926,12 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
           ),
           const SizedBox(width: 8),
           Text(
-            '₹${_formatAmount(amount)}',
+            inrFull(amount),
             style: GoogleFonts.spaceGrotesk(
               color: color,
               fontSize: bold ? 13.5 : 12,
               fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],
@@ -2857,11 +1998,12 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
             ),
             const SizedBox(width: 8),
             Text(
-              '₹${_formatAmount(inv.totalAmount)}',
+              inrFull(inv.totalAmount),
               style: GoogleFonts.spaceGrotesk(
                 color: Colors.white,
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
             if (inv.hasFile) ...[
@@ -2883,17 +2025,9 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
         ? const Color(0xFFFFB74D)
         : AppTheme.primary;
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
+    return Container(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0A1025).withAlpha(200),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
-          ),
+          decoration: poPanelDecoration(),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2901,7 +2035,9 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'PO Utilisation',
+                    _hasInvoices
+                        ? 'All open POs · invoiced so far'
+                        : 'All open POs · TrackLog\'s costing so far',
                     style: GoogleFonts.spaceGrotesk(
                       color: const Color(0xFF6B7490),
                       fontSize: 11,
@@ -2941,7 +2077,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                     ),
                   ),
                   Text(
-                    '₹${_formatAmount(_totalPoWithTax)} (incl. tax)',
+                    '${inrFull(_totalPoWithTax)}, the open POs\' value',
                     style: GoogleFonts.spaceGrotesk(
                       color: const Color(0xFF4A5470),
                       fontSize: 10,
@@ -2951,33 +2087,26 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
               ),
             ],
           ),
-        ),
-      ),
     );
   }
 
+  /// What TrackLog has costed for the programme open now — like the invoice
+  /// check, and unlike the rest of the page, which covers every programme.
   Widget _buildSpendBreakdown() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
+    return Container(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0A1025).withAlpha(200),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
-          ),
+          decoration: poPanelDecoration(),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Spend Breakdown',
+                'Spend · ${ProjectManager.instance.activeProject} only · '
+                'before GST',
                 style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF6B7490),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.8,
+                  color: Colors.white70,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
                 ),
               ),
               const SizedBox(height: 14),
@@ -3038,7 +2167,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
                     ),
                   ),
                   Text(
-                    '₹${_formatAmount(_totalSpend)}',
+                    inrFull(_totalSpend),
                     style: GoogleFonts.spaceGrotesk(
                       color: const Color(0xFFFF6B6B),
                       fontSize: 15,
@@ -3049,8 +2178,6 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
               ),
             ],
           ),
-        ),
-      ),
     );
   }
 
@@ -3103,7 +2230,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              '₹${_formatAmount(amount)}',
+              inrFull(amount),
               style: GoogleFonts.spaceGrotesk(
                 color: color,
                 fontSize: 13,
@@ -3398,17 +2525,9 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
 
     final allAttachments = [...staticAttachments, ..._customAttachments];
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
+    return Container(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0A1025).withAlpha(200),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF849495).withAlpha(120)),
-          ),
+          decoration: poPanelDecoration(),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -3509,24 +2628,7 @@ class _PoTrackerScreenState extends State<PoTrackerScreen>
               )),
             ],
           ),
-        ),
-      ),
     );
-  }
-
-  String _formatAmount(double amount) {
-    if (amount >= 10000000) {
-      return '${(amount / 10000000).toStringAsFixed(2)}Cr';
-    } else if (amount >= 100000) {
-      return '${(amount / 100000).toStringAsFixed(2)}L';
-    } else if (amount >= 1000) {
-      final formatted = amount.toStringAsFixed(0);
-      if (formatted.length > 3) {
-        return '${formatted.substring(0, formatted.length - 3)},${formatted.substring(formatted.length - 3)}';
-      }
-      return formatted;
-    }
-    return amount.toStringAsFixed(0);
   }
 }
 

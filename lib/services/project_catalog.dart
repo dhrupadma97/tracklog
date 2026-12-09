@@ -126,12 +126,13 @@ class ProjectCatalog {
       powertrain: Powertrain.bev,
       status: ProgrammeStatus.active,
     ),
-    // Announced 8 Dec 2026: the Sierra.ev, electric. Specs are placeholders
-    // until the vehicle arrives.
+    // Announced 8 Dec 2026: the Sierra.ev, electric, QWD (dual motor, the
+    // owner, 9 Dec 2026). Battery and tyre size are placeholders until the
+    // vehicle arrives.
     Programme(
       key: 'tata sierra ev poc',
       displayName: 'Tata Sierra EV PoC',
-      vehicle: 'Tata Sierra.ev',
+      vehicle: 'Tata Sierra.ev QWD',
       powertrain: Powertrain.bev,
       status: ProgrammeStatus.upcoming,
     ),

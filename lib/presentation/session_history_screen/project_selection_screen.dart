@@ -10,12 +10,11 @@ import 'dart:math' as math;
 import '../../routes/app_routes.dart';
 import '../../services/billing_baseline.dart';
 import '../../services/dashboard_insights.dart';
-import '../../services/invoice_service.dart';
-import '../../services/muster_service.dart';
 import '../../services/project_catalog.dart';
 import '../../services/project_manager.dart';
 import 'dashboard_panels.dart';
 import '../../services/project_status_service.dart';
+import '../../services/po_budget_loader.dart';
 import '../../services/project_registry.dart';
 import 'new_project_dialog.dart';
 import '../../services/session_keepalive.dart';
@@ -252,8 +251,8 @@ const _knownProjects = {
   // https://commons.wikimedia.org/wiki/File:Tata_Sierra_(Yellow),_Bengaluru_(2026).jpg
   'tata sierra ev poc': _ProjectMeta(
     displayName: 'Tata Sierra EV PoC',
-    vehicle: 'Tata Sierra.ev',
-    vehicleType: 'Battery Electric SUV',
+    vehicle: 'Tata Sierra.ev QWD',
+    vehicleType: 'Dual-Motor Battery Electric SUV',
     description: 'Goodyear SightLine validation on the Tata Sierra.ev. Expected on the same '
         'acti.ev+ architecture as the Harrier.ev, so friction estimation and tire health '
         'results can be read against the Harrier programme on a shorter, lighter body.',
@@ -263,12 +262,13 @@ const _knownProjects = {
     status: ProjectStatus.upcoming,
     accentColor: Color(0xFFF5A524),
     glowColor: Color(0xFFD97706),
-    specs: ['acti.ev+ Architecture', 'Battery TBC', 'Drive TBC'],
+    // QWD confirmed by the owner, 9 Dec 2026; battery still to come.
+    specs: ['acti.ev+ Architecture', 'Battery TBC', 'QWD · Dual Motor'],
     details: [
       _CarDetail('OEM tyre size: to be confirmed', Icons.circle_outlined),
       _CarDetail('acti.ev+ EV architecture (as the Harrier.ev)', Icons.layers_rounded),
       _CarDetail('Battery size: to be confirmed', Icons.battery_charging_full_rounded),
-      _CarDetail('Single or dual motor: to be confirmed', Icons.bolt_rounded),
+      _CarDetail('QWD: dual motor, all-wheel drive', Icons.bolt_rounded),
       _CarDetail('Specs are placeholders until the vehicle arrives', Icons.info_outline_rounded),
     ],
   ),
@@ -323,6 +323,15 @@ class _ProjectCard {
         return ProjectStatus.completed;
     }
   }
+
+  /// Active but no session for more than three weeks ([kIdleAfterDays]):
+  /// the same rule the timeline uses, so the two always agree.
+  bool get isIdle => isIdleProgramme(
+      ProjectStatusService.instance.statusFor(projectKey), lastActivity, DateTime.now());
+
+  /// Days since the last session, for the idle badge.
+  int get idleDays =>
+      lastActivity == null ? 0 : daysSince(lastActivity!, DateTime.now());
 
   String get statusNotes => ProjectStatusService.instance.notesFor(projectKey);
   DateTime? get completedOn =>
@@ -541,8 +550,18 @@ Future<void> _editStatus(BuildContext context, _ProjectCard p) async {
 //
 // 8 Dec 2026: taller hero for the photo, and room for the spend trend row
 // between the spec chips and the KPI row.
-const double _kCardHeight = 384;
-const double _kHeroHeight = 170;
+// 9 Dec 2026, the owner: "I feel size is big". 384 → 320 tall (photo
+// 170 → 120), and four to a row from 1180px, so on their screen every
+// running programme is in view at once instead of three and an arrow.
+const double _kCardHeight = 320;
+const double _kHeroHeight = 120;
+
+/// Room above a card for its hover lift, inside the rail's clip.
+const double _kLiftRoom = 6;
+
+/// Idle (active, no session for three weeks): the amber the dashboard uses
+/// for "needs a look".
+const Color _kIdleColor = Color(0xFFFFB547);
 
 class ProjectSelectionScreen extends StatefulWidget {
   const ProjectSelectionScreen({super.key});
@@ -650,7 +669,37 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   /// already loaded and only their grouping changes. The timeline is rebuilt
   /// with it, since a status decides where a programme's bar ends.
   void _onStatusChanged() {
-    if (mounted) setState(() => _timeline = _buildTimeline());
+    if (!mounted) return;
+    setState(() {
+      final (live, done) = _partition(_cardsByKey.values.toList());
+      _projects = live;
+      _completed = done;
+      _timeline = _buildTimeline();
+    });
+  }
+
+  /// The rail's order: running programmes first, then active ones that have
+  /// gone idle (no session for three weeks — [kIdleAfterDays]), then paused,
+  /// then upcoming. Completed programmes go to their own tab.
+  ///
+  /// Partitioning rather than sorting keeps catalogue order inside each
+  /// group — List.sort is not stable, so a comparator on status alone could
+  /// shuffle two active programmes past each other between loads.
+  ///
+  /// Paused sits after the running programmes rather than with the finished
+  /// ones: the work is coming back and the kit is still committed to it.
+  /// Idle goes behind running (the owner, 9 Dec 2026) but ahead of paused:
+  /// nobody has decided to stop it, so it may simply be owed an entry.
+  (List<_ProjectCard>, List<_ProjectCard>) _partition(List<_ProjectCard> ordered) {
+    List<_ProjectCard> where(bool Function(_ProjectCard) test) =>
+        ordered.where(test).toList();
+    final live = [
+      ...where((p) => p.status == ProjectStatus.active && !p.isIdle),
+      ...where((p) => p.status == ProjectStatus.active && p.isIdle),
+      ...where((p) => p.status == ProjectStatus.paused),
+      ...where((p) => p.status == ProjectStatus.upcoming),
+    ];
+    return (live, where((p) => p.status == ProjectStatus.completed));
   }
 
   /// Every programme on the card rail, on one time axis. Built from the same
@@ -676,61 +725,6 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     );
   }
 
-  /// What the PO budget is built from: the POs, every invoice, and the
-  /// manpower positions, read in parallel. Null if any of it fails; the
-  /// panel is then left out rather than shown with a hole in it.
-  Future<
-      ({
-        List<Map<String, dynamic>> pos,
-        List<PoInvoice> invoices,
-        List<ManpowerPosition> manpower,
-        String? nextManpowerPo,
-      })?> _loadPoInputs() async {
-    try {
-      final results = await Future.wait<Object>([
-        Supabase.instance.client
-            .from('po_trackers')
-            .select('po_number, total_po_value, tax_amount, category, po_status'),
-        InvoiceService.instance.list(),
-      ]);
-      final pos = (results[0] as List).cast<Map<String, dynamic>>();
-      final invoices = results[1] as List<NatraxInvoice>;
-      // The PO Tracker hands the muster what has been invoiced per PO, ex
-      // GST, so its day figures count billing the same way. So does this.
-      final invoicedExcl = <String, double>{};
-      for (final i in invoices) {
-        final po = (i.poNumber ?? '').trim();
-        if (po.isEmpty) continue;
-        invoicedExcl[po] = (invoicedExcl[po] ?? 0) + i.amountExclGst;
-      }
-      var manpower = const <ManpowerPosition>[];
-      String? next;
-      try {
-        manpower = await MusterService.instance
-            .positions(invoicedExclGstByPo: invoicedExcl);
-        next = MusterService.instance.nextManpowerPo(manpower);
-      } catch (_) {
-        // Costs the manpower line, not the panel.
-      }
-      return (
-        pos: pos,
-        invoices: [
-          for (final i in invoices)
-            PoInvoice(
-              poNumber: i.poNumber ?? '',
-              periodMonth: i.periodMonth,
-              invoiceDate: i.invoiceDate,
-              total: i.totalAmount,
-            ),
-        ],
-        manpower: manpower,
-        nextManpowerPo: next,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> _loadProjects() async {
     if (_loadInFlight) return;
     _loadInFlight = true;
@@ -754,7 +748,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           .then((_) => SpendBreakdownService.load())
           .then<SpendBreakdown?>((s) => s)
           .catchError((Object _) => null);
-      final poInputsF = _loadPoInputs();
+      final poInputsF = PoBudgetLoader.loadInputs();
       final sessionsRaw = await client
           .from('engineer_sessions')
           .select('id, started_at, total_cost, project_name, session_status')
@@ -908,37 +902,12 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       final poInputs = await poInputsF;
       final budget = spend == null || poInputs == null
           ? null
-          : PoBudget.build(
-              pos: poInputs.pos,
-              invoices: poInputs.invoices,
-              natraxByMonth: spend.natraxByMonth,
-              workshopAccrualByMonth: spend.workshopAccrualByMonth,
-              now: DateTime.now(),
-              manpower: poInputs.manpower,
-              nextManpowerPo: poInputs.nextManpowerPo,
-            );
+          : PoBudgetLoader.build(poInputs, spend);
 
       // Maintain fixed order — cardMap was filled from _knownProjects in
       // order, so reading its values back keeps that order without naming
       // each project again here.
-      final ordered = cardMap.values.toList();
-
-      // Active programmes lead, upcoming ones bring up the rear, and
-      // completed programmes move to their own tab. Partitioning rather
-      // than sorting keeps catalogue order inside each group - List.sort
-      // is not stable, so a comparator on status alone could shuffle two
-      // active programmes past each other between loads.
-      List<_ProjectCard> withStatus(ProjectStatus s) =>
-          ordered.where((p) => p.status == s).toList();
-      // Paused sits with the running programmes, between active and upcoming:
-      // the work is coming back and the kit is still committed to it, so
-      // filing it with the finished ones would read as closed.
-      final live = [
-        ...withStatus(ProjectStatus.active),
-        ...withStatus(ProjectStatus.paused),
-        ...withStatus(ProjectStatus.upcoming),
-      ];
-      final done = withStatus(ProjectStatus.completed);
+      final (live, done) = _partition(cardMap.values.toList());
 
       if (mounted) {
         setState(() {
@@ -1124,17 +1093,21 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Headline and live stats, side by side where there is room.
-                _buildHeroHeadline(),
+                // Each section rises into place a beat after the one above
+                // (9 Dec 2026); the cards follow one by one inside the rail.
+                EntranceReveal(child: _buildHeroHeadline()),
                 const SizedBox(height: 18),
                 // Running vs completed - two views of the same rail.
                 _buildRailTabs(),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 // Every programme on one rail.
                 LayoutBuilder(
                     builder: (ctx, c) => _buildProjectCarousel(c.maxWidth)),
-                const SizedBox(height: 22),
+                const SizedBox(height: 18),
                 // When things ran, and how much PO money is left to run on.
-                _buildInsights(),
+                EntranceReveal(
+                    delay: const Duration(milliseconds: 460),
+                    child: _buildInsights()),
                 const SizedBox(height: 20),
                 _buildAllProjectsButton(),
               ],
@@ -1240,6 +1213,12 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         all.where((p) => p.status == ProjectStatus.active).length;
     final upcomingCount =
         all.where((p) => p.status == ProjectStatus.upcoming).length;
+    // Active but not run for three weeks: still counted as active, and said.
+    final idleCount = all.where((p) => p.isIdle).length;
+    final activeHint = [
+      if (idleCount > 0) '$idleCount idle',
+      if (upcomingCount > 0) '$upcomingCount upcoming',
+    ].join(' · ');
 
     // Last COMPLETE month across every programme, against the month before:
     // the current month is only part-way through and would always read low.
@@ -1259,14 +1238,9 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
       mainAxisSize: MainAxisSize.min,
       children: [
         Row(children: [
-          Container(
-            width: 6, height: 6,
-            decoration: const BoxDecoration(
-              color: Color(0xFF00F3FF),
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 8),
+          // Live: the same pulse as a running programme's badge.
+          const PulseDot(color: Color(0xFF00F3FF), size: 6, box: 14),
+          const SizedBox(width: 6),
           Text('ACTIVE PROJECTS',
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 10, fontWeight: FontWeight.w700,
@@ -1313,12 +1287,14 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             value: '$activeCount / ${all.length}',
             color: const Color(0xFF00F3FF),
             icon: Icons.science_rounded,
-            hint: upcomingCount == 0 ? null : '$upcomingCount upcoming',
+            hint: activeHint.isEmpty ? null : activeHint,
           ),
           _statDivider(),
           _statItem(
             label: 'TOTAL SESSIONS',
             value: '$totalSessions',
+            countTo: totalSessions.toDouble(),
+            countFormat: (v) => v.round().toString(),
             color: const Color(0xFF4A9EFF),
             icon: Icons.directions_car_rounded,
           ),
@@ -1326,6 +1302,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           _statItem(
             label: 'TOTAL SPEND',
             value: _inrCompact.format(totalSpendInclGst),
+            countTo: totalSpendInclGst,
+            countFormat: _inrCompact.format,
             color: const Color(0xFFE8002D),
             icon: Icons.currency_rupee_rounded,
             hint: _spend == null ? null : 'before GST · details ›',
@@ -1338,6 +1316,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             _statItem(
               label: '${monthName(lastMonth).toUpperCase()} SPEND',
               value: inrShort(lastSpend),
+              countTo: lastSpend,
+              countFormat: inrShort,
               color: const Color(0xFFB794F6),
               icon: Icons.show_chart_rounded,
               hint: monthChange == null
@@ -1351,6 +1331,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             _statItem(
               label: budget.isShort ? 'PO SHORT BY' : 'PO FREE TO BOOK',
               value: inrShort(budget.free.abs()),
+              countTo: budget.free.abs(),
+              countFormat: inrShort,
               color: budget.isShort
                   ? const Color(0xFFFF6B6B)
                   : const Color(0xFFF59E0B),
@@ -1429,7 +1411,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     required IconData icon,
     String? hint,
     VoidCallback? onTap,
+    // A figure to count up to on load, with the formatter that gives
+    // [value]; the last frame is [value] exactly.
+    double? countTo,
+    String Function(double)? countFormat,
   }) {
+    final valueStyle = GoogleFonts.spaceGrotesk(
+        fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white, height: 1.1);
     // The colour is on the icon only; the words stay in the text inks so a
     // tile reads the same whoever is looking (and in a screenshot).
     final body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1446,12 +1434,15 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         ),
       ]),
       const SizedBox(height: 5),
-      Text(value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: GoogleFonts.spaceGrotesk(
-              fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white,
-              height: 1.1)),
+      if (countTo != null && countFormat != null)
+        CountUp(
+            value: countTo,
+            format: countFormat,
+            style: valueStyle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis)
+      else
+        Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: valueStyle),
       if (hint != null)
         Padding(
           padding: const EdgeInsets.only(top: 2),
@@ -1492,11 +1483,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     if (_rail.isEmpty) return const SizedBox.shrink();
 
     const gap = 20.0;
-    final perView = totalWidth >= 1360
+    // Smaller cards (9 Dec 2026), so more of them to a row: about 290px
+    // each is the narrowest the trend caption and the three numbers fit.
+    final perView = totalWidth >= 1180
         ? 4
-        : totalWidth >= 1040
+        : totalWidth >= 900
             ? 3
-            : totalWidth >= 700
+            : totalWidth >= 620
                 ? 2
                 : 1;
     // Never stretch fewer cards than fit across the full width, or two
@@ -1519,11 +1512,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
 
     return Column(children: [
       SizedBox(
-        height: _kCardHeight,
+        height: _kCardHeight + _kLiftRoom,
         child: Stack(clipBehavior: Clip.none, children: [
           ListView.separated(
             controller: _railCtrl,
             scrollDirection: Axis.horizontal,
+            // Room above each card, so lifting on hover is not clipped.
+            padding: const EdgeInsets.only(top: _kLiftRoom),
             physics: overflows
                 ? const BouncingScrollPhysics()
                 : const NeverScrollableScrollPhysics(),
@@ -1531,7 +1526,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             separatorBuilder: (_, __) => const SizedBox(width: gap),
             itemBuilder: (ctx, i) => SizedBox(
               width: cardWidth,
-              child: _buildProjectCard(_rail[i], i),
+              // One after another, left to right; keyed by tab so switching
+              // to COMPLETED and back plays it again.
+              child: EntranceReveal(
+                key: ValueKey('${_showCompleted}_${_rail[i].projectKey}'),
+                delay: Duration(milliseconds: 140 + 80 * i),
+                child: _buildProjectCard(_rail[i], i),
+              ),
             ),
           ),
           if (overflows) ...[
@@ -1783,6 +1784,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeOut,
           height: _kCardHeight,
+          // Lifts a little under the pointer, into [_kLiftRoom].
+          transform: Matrix4.translationValues(0, isHovered ? -_kLiftRoom + 1 : 0, 0),
           // Glass by gradient, not by BackdropFilter (8 Dec 2026): a live blur
           // behind every card was re-run whenever anything behind it moved,
           // which on the web is most of the cost of this screen. The card is
@@ -1833,7 +1836,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
         _buildVehicleHero(meta, accent, p, isHovered),
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1841,10 +1844,10 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.spaceGrotesk(
-                        fontSize: 17,
+                        fontSize: 16,
                         fontWeight: FontWeight.w800,
                         color: Colors.white)),
-                const SizedBox(height: 3),
+                const SizedBox(height: 2),
                 Row(children: [
                   Icon(
                       meta.vehicleType.contains('Electric')
@@ -1863,13 +1866,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                             color: accent)),
                   ),
                 ]),
-                const SizedBox(height: 11),
+                const SizedBox(height: 8),
                 _specChips(meta, accent),
                 const Spacer(),
                 _trendRow(p, accent),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Container(height: 1, color: Colors.white.withOpacity(0.06)),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 _kpiRow(p, accent, glow, lastAct, isHovered),
               ],
             ),
@@ -1905,7 +1908,46 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
 
   /// Spec chips on one scrollable line. Wrapping them made the card height
   /// depend on how long a given set of spec strings happened to be.
+  ///
+  /// At four cards to a row the last chip often runs past the edge, so the
+  /// line fades out there rather than being cut off mid-word, and pointing
+  /// at it lists every spec.
   Widget _specChips(_ProjectMeta meta, Color accent) {
+    return LayoutBuilder(builder: (context, c) {
+      // The line's own width: each chip's words, its 9px padding either side
+      // and 1px border, and the 6px gaps between.
+      final dir = Directionality.of(context);
+      var needed = 6.0 * (meta.specs.length - 1);
+      for (final s in meta.specs) {
+        final tp = TextPainter(
+          text: TextSpan(text: s, style: _specChipStyle(accent)),
+          textDirection: dir,
+          maxLines: 1,
+        )..layout();
+        needed += tp.width + 20;
+        tp.dispose();
+      }
+      final line = _specChipLine(meta, accent);
+      if (needed <= c.maxWidth) return line;
+      return Tooltip(
+        message: meta.specs.join('  ·  '),
+        waitDuration: const Duration(milliseconds: 300),
+        child: ShaderMask(
+          shaderCallback: (bounds) => const LinearGradient(
+            colors: [Colors.white, Colors.white, Colors.transparent],
+            stops: [0.0, 0.86, 1.0],
+          ).createShader(bounds),
+          blendMode: BlendMode.dstIn,
+          child: line,
+        ),
+      );
+    });
+  }
+
+  TextStyle _specChipStyle(Color accent) => GoogleFonts.spaceGrotesk(
+      fontSize: 9, fontWeight: FontWeight.w700, color: accent, letterSpacing: 1);
+
+  Widget _specChipLine(_ProjectMeta meta, Color accent) {
     return SizedBox(
       height: 21,
       child: ListView.separated(
@@ -1920,12 +1962,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             borderRadius: BorderRadius.circular(20),
             border: Border.all(color: accent.withOpacity(0.25)),
           ),
-          child: Text(meta.specs[i],
-              style: GoogleFonts.spaceGrotesk(
-                  fontSize: 9,
-                  fontWeight: FontWeight.w700,
-                  color: accent,
-                  letterSpacing: 1)),
+          child: Text(meta.specs[i], style: _specChipStyle(accent)),
         ),
       ),
     );
@@ -1933,18 +1970,33 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
 
   Widget _kpiRow(_ProjectCard p, Color accent, Color glow, String lastAct,
       bool isHovered) {
+    // At four to a row the three figures have about 230px. On a narrower
+    // card they shrink a touch together rather than overflow or lose
+    // letters. Each column is as wide as its label, which is wider than the
+    // counting figure, so the shrink does not wobble while it counts.
     return Row(children: [
-      _miniKpi('TOTAL (USD)',
-          p.totalInclGst > 0 ? _fmtUsd(p.totalInclGst) : 'Upcoming', accent),
-      const SizedBox(width: 12),
-      _miniKpi('SESSIONS', '${p.sessions}', const Color(0xFF94A3B8)),
-      const SizedBox(width: 12),
-      _miniKpi('LAST ACTIVE', lastAct, const Color(0xFF94A3B8)),
-      const Spacer(),
+      Expanded(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            _miniKpi('TOTAL (USD)',
+                p.totalInclGst > 0 ? _fmtUsd(p.totalInclGst) : 'Upcoming', accent,
+                countTo: p.totalInclGst > 0 ? p.totalInclGst : null),
+            const SizedBox(width: 12),
+            _miniKpi('SESSIONS', '${p.sessions}', const Color(0xFF94A3B8)),
+            const SizedBox(width: 12),
+            // An idle programme's last day is the point, so it is in amber.
+            _miniKpi('LAST ACTIVE', lastAct, const Color(0xFF94A3B8),
+                valueColor: p.isIdle ? _kIdleColor : null),
+          ]),
+        ),
+      ),
+      const SizedBox(width: 8),
       AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        width: 34,
-        height: 34,
+        width: 30,
+        height: 30,
         decoration: BoxDecoration(
           color: isHovered ? accent.withOpacity(0.25) : accent.withOpacity(0.1),
           shape: BoxShape.circle,
@@ -2023,7 +2075,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           // Floating vehicle image – background stripped via gradient mask
           else if (meta.imagePath != null)
             Positioned(
-              bottom: -24,
+              bottom: -16,
               right: -10,
               left: 20,
               child: AnimatedContainer(
@@ -2047,7 +2099,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     blendMode: BlendMode.dstIn,
                     child: _vehicleImage(
                       meta.imagePath!,
-                      height: 138,
+                      height: 98,
                       fit: BoxFit.contain,
                       alignment: Alignment.centerRight,
                     ),
@@ -2056,7 +2108,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
               ),
             )
           else
-            Center(child: Icon(Icons.directions_car_outlined, color: accent.withOpacity(0.4), size: 64)),
+            Center(child: Icon(Icons.directions_car_outlined, color: accent.withOpacity(0.4), size: 48)),
 
           // Edge-blend overlays to dissolve image into card background
           Positioned.fill(
@@ -2099,9 +2151,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
             final st = p.status;
             final statusColor = st.color(accent);
             final hasNote = p.statusNotes.isNotEmpty;
-            return Positioned(
-              left: 18, top: 14,
-              child: GestureDetector(
+            final idle = p.isIdle;
+            final chip = GestureDetector(
                 onTap: () => _editStatus(context, p),
                 behavior: HitTestBehavior.opaque,
                 child: MouseRegion(
@@ -2117,14 +2168,13 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
                       st == ProjectStatus.completed
                           ? Icon(Icons.check_circle, size: 9, color: statusColor)
-                          : Container(
-                              width: 5, height: 5,
-                              decoration: BoxDecoration(
-                                color: statusColor, shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(color: statusColor, blurRadius: 4)
-                                ],
-                              ),
+                          // Running now: the dot pulses. Idle, paused and
+                          // upcoming keep a still dot.
+                          : PulseDot(
+                              color: statusColor,
+                              pulsing: st == ProjectStatus.active && !idle,
+                              size: 5,
+                              box: 11,
                             ),
                       const SizedBox(width: 6),
                       Text(st.label,
@@ -2144,7 +2194,43 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
                     ]),
                   ),
                 ),
-              ),
+              );
+            return Positioned(
+              left: 14, top: 12,
+              // Stacked, not side by side: on a card four to a row the two
+              // badges side by side would run into the spend badge.
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                chip,
+                // Active, but no session for three weeks.
+                if (idle) ...[
+                  const SizedBox(height: 5),
+                  Tooltip(
+                    message: 'No session for ${p.idleDays} days. Still marked '
+                        'Active; it moves back up once a session is logged.',
+                    child: Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF030712).withOpacity(0.7),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: _kIdleColor.withOpacity(0.55)),
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.pause_circle_outline_rounded,
+                            size: 10, color: _kIdleColor),
+                        const SizedBox(width: 4),
+                        Text('IDLE · ${p.idleDays} DAYS',
+                            style: GoogleFonts.spaceGrotesk(
+                                fontSize: 8, fontWeight: FontWeight.w700,
+                                color: _kIdleColor, letterSpacing: 1.2)),
+                      ]),
+                    ),
+                  ),
+                ],
+              ]),
             );
           }),
 
@@ -2161,7 +2247,7 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
           // INR value badge (top right)
           if (p.totalInclGst > 0)
             Positioned(
-              right: 16, top: 14,
+              right: 14, top: 12,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
@@ -2188,12 +2274,8 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
   PoForecast? get _poForecast {
     final budget = _poBudget;
     if (budget == null) return null;
-    final upcoming = [
-      for (final c in _cardsByKey.values)
-        if (c.status == ProjectStatus.upcoming)
-          c.displayName.replaceFirst(RegExp(r'\s+PoC$', caseSensitive: false), ''),
-    ];
-    return PoForecast.build(budget: budget, upcoming: upcoming);
+    // Shared with the PO Tracker, so both name the same next PO.
+    return PoBudgetLoader.forecast(budget);
   }
 
   /// The timeline and the PO budget, side by side on a wide screen. Either
@@ -2275,13 +2357,21 @@ class _ProjectSelectionScreenState extends State<ProjectSelectionScreen>
     );
   }
 
-  Widget _miniKpi(String label, String value, Color color) {
+  /// [countTo]: the rupee figure behind [value], to count up to on first
+  /// show (USD, as [value] is). [valueColor] overrides the white figure.
+  Widget _miniKpi(String label, String value, Color color,
+      {double? countTo, Color? valueColor}) {
+    final style = GoogleFonts.spaceGrotesk(
+        fontSize: 12, fontWeight: FontWeight.w700, color: valueColor ?? Colors.white);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(label, style: GoogleFonts.spaceGrotesk(
-          fontSize: 8, fontWeight: FontWeight.w700, color: color.withOpacity(0.7), letterSpacing: 1.5)),
+      Text(label,
+          maxLines: 1,
+          style: GoogleFonts.spaceGrotesk(
+              fontSize: 8, fontWeight: FontWeight.w700, color: color.withOpacity(0.7), letterSpacing: 1.5)),
       const SizedBox(height: 2),
-      Text(value, style: GoogleFonts.spaceGrotesk(
-          fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
+      countTo == null
+          ? Text(value, maxLines: 1, style: style)
+          : CountUp(value: countTo, format: _fmtUsd, style: style, maxLines: 1),
     ]);
   }
 }
