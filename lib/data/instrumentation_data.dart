@@ -317,7 +317,7 @@ const List<String> schematicNodeOrder = [
   'can1_bus', 'can2_bus', 'can3_bus',
   'huf', 'imu', 'vbox', 'vbox_power',
   'gl2000', 'raptor', 'kvaser',
-  'pc_canoe', 'display', 'power_bar',
+  'car_12v', 'power_bar', 'pc_canoe', 'display',
 ];
 
 /// Column (layer) index 0..[schematicColumnCount]-1 for a node.
@@ -331,7 +331,7 @@ int schematicColumn(SchematicNode n) {
       return 1;
     case 'imu':
     case 'vbox':
-    // The VBOX has its own supply (not the distribution box), right below it.
+    // The VBOX has its own battery (not the distribution box), right below it.
     case 'vbox_power':
     case 'huf':
       // The HUF receiver is a signal source feeding the Raptor, so it belongs
@@ -343,9 +343,10 @@ int schematicColumn(SchematicNode n) {
       return 3;
     case 'pc_canoe':
     case 'display':
-    // Power is drawn as wires (9 Dec 2026). From the right, beside the
-    // loggers it feeds, its wires cross no bus; from the left they crossed
-    // every one.
+    // Power is drawn as wires (9 Dec 2026): the car's 12 V on top, the box
+    // below it feeding the HUF, the Display and the loggers. From the left
+    // its wires crossed every bus.
+    case 'car_12v':
     case 'power_bar':
       return 4;
   }
@@ -993,42 +994,48 @@ final VehicleProfile tataBetaProfile = VehicleProfile(
   // takes it from here for every node id this template knows. Chosen so the
   // wiring reads in bands (test/schematic_router_test.dart checks no wire
   // runs through a card and which wires cross):
-  //   • top: the HUF splits into the Raptor and the GL2000 down the lane
-  //     nearest the loggers;
-  //   • middle (0.26–0.50): PT CAN and Body CAN run straight across the
-  //     empty sensor column and split into the Raptor and the GL2000;
-  //   • bottom: the VBOX on its own CAN into the GL2000, its own supply
-  //     below it; the distribution box feeds both loggers from the right.
-  // The Raptor and the GL2000 list their channels inside their cards; the
-  // Display and the VBOX are moved level with their channel's row, so their
-  // wires are straight.
+  //   • top: the car's 12 V into the distribution box (top right), which
+  //     feeds the HUF in one straight line over the Raptor, the Display
+  //     below it, and both loggers down the lane beside them;
+  //   • middle: PT CAN and Body CAN run straight across the empty sensor
+  //     column and split into the Raptor and the GL2000, with the HUF's
+  //     TMS_CAN;
+  //   • bottom: the VBOX on its own CAN into the GL2000, its own battery
+  //     below it.
+  // The Raptor, the GL2000 and the OBD list their channels inside their
+  // cards; the Display and the VBOX are moved level with their channel's
+  // row, so their wires are straight.
   //
   // A reviewer's notes (9 Dec 2026): PT CAN / Body CAN rather than CAN 1 /
   // CAN 2 on the vehicle side; the GL2000's channels named; power wires
-  // drawn; the VBOX on its own supply, not the distribution box; the Kvaser
-  // (not always connected) and the IMU (not needed) off the schematic —
-  // both stay in the instrument list. CANoe is off it too (8 Dec 2026).
+  // drawn; the Kvaser (not always connected) and the IMU (not needed) off
+  // the schematic — both stay in the instrument list. CANoe is off it too
+  // (8 Dec 2026). The owner the same evening: one common distribution box,
+  // 12 V from the car, powers everything except the VBOX, which has its own
+  // battery; and 120 Ω at every CAN connection, starting at the vehicle OBD.
   schematicNodes: [
     // ── Vehicle, buses ──
-    SchematicNode(id: 'obd_port', label: 'Vehicle OBD', sublabel: 'TATA BETA', nodeType: InstrumentCategory.connector, x: 0.06, y: 0.40),
-    // The vehicle terminates its own buses: nothing is added on them.
-    SchematicNode(id: 'can1_bus', label: 'PT CAN',   sublabel: '120 Ω in vehicle', nodeType: InstrumentCategory.connector, x: 0.19, y: 0.26),
-    SchematicNode(id: 'can2_bus', label: 'Body CAN', sublabel: '120 Ω in vehicle', nodeType: InstrumentCategory.connector, x: 0.19, y: 0.50),
+    // Its CAN pins are its channels (pinout above): PT CAN 7/15, Body 8/9.
+    SchematicNode(id: 'obd_port', label: 'Vehicle OBD', sublabel: 'TATA BETA', nodeType: InstrumentCategory.connector, x: 0.06, y: 0.44),
+    SchematicNode(id: 'can1_bus', label: 'PT CAN',   sublabel: 'CAN 2.0', nodeType: InstrumentCategory.connector, x: 0.19, y: 0.33),
+    SchematicNode(id: 'can2_bus', label: 'Body CAN', sublabel: 'CAN 2.0', nodeType: InstrumentCategory.connector, x: 0.19, y: 0.55),
     // ── Loggers / ECU: Raptor above, GL2000 below ──
-    SchematicNode(id: 'raptor', label: 'Raptor CAL', sublabel: 'Models', nodeType: InstrumentCategory.ecu, instrumentId: 'raptor_cal', x: 0.46, y: 0.25),
-    SchematicNode(id: 'gl2000', label: 'GL2000', sublabel: 'Logger', nodeType: InstrumentCategory.logger, instrumentId: 'gl2000', x: 0.44, y: 0.66),
-    // ── Sensors: TPMS above the bus band, the VBOX below it ──
-    SchematicNode(id: 'huf', label: 'HUF', sublabel: 'TPMS', nodeType: InstrumentCategory.receiver, instrumentId: 'huf_receiver', x: 0.30, y: 0.08),
-    SchematicNode(id: 'vbox', label: 'VBOX 3i', sublabel: 'Dual Antenna', nodeType: InstrumentCategory.sensor, instrumentId: 'vbox_3i_dual', x: 0.30, y: 0.71),
-    SchematicNode(id: 'vbox_power', label: 'VBOX Power', sublabel: 'Own supply, not PDB', nodeType: InstrumentCategory.power, x: 0.30, y: 0.92),
-    // ── Display, level with the Raptor that drives it; power below ──
-    SchematicNode(id: 'display', label: 'Display', sublabel: 'UI/UX', nodeType: InstrumentCategory.display, instrumentId: 'display_uiux', x: 0.74, y: 0.27),
-    SchematicNode(id: 'power_bar', label: 'Power Distribution', sublabel: 'PDB · 12 V', nodeType: InstrumentCategory.power, instrumentId: 'power_breakout', x: 0.74, y: 0.88),
+    SchematicNode(id: 'raptor', label: 'Raptor CAL', sublabel: 'Models', nodeType: InstrumentCategory.ecu, instrumentId: 'raptor_cal', x: 0.46, y: 0.36),
+    SchematicNode(id: 'gl2000', label: 'GL2000', sublabel: 'Logger', nodeType: InstrumentCategory.logger, instrumentId: 'gl2000', x: 0.44, y: 0.67),
+    // ── Sensors: TPMS above the bus band (level with the distribution box,
+    //    so its power line is straight), the VBOX below it ──
+    SchematicNode(id: 'huf', label: 'HUF', sublabel: 'TPMS', nodeType: InstrumentCategory.receiver, instrumentId: 'huf_receiver', x: 0.30, y: 0.225),
+    SchematicNode(id: 'vbox', label: 'VBOX 3i', sublabel: 'Dual Antenna', nodeType: InstrumentCategory.sensor, instrumentId: 'vbox_3i_dual', x: 0.30, y: 0.72),
+    SchematicNode(id: 'vbox_power', label: 'VBOX Battery', sublabel: 'Own power, not PDB', nodeType: InstrumentCategory.power, x: 0.30, y: 0.90),
+    // ── Power, then the Display level with the Raptor that drives it ──
+    SchematicNode(id: 'car_12v', label: 'Car 12 V', sublabel: 'From the vehicle', nodeType: InstrumentCategory.power, x: 0.74, y: 0.07),
+    SchematicNode(id: 'power_bar', label: 'Power Distribution', sublabel: 'PDB · common 12 V', nodeType: InstrumentCategory.power, instrumentId: 'power_breakout', x: 0.74, y: 0.225),
+    SchematicNode(id: 'display', label: 'Display', sublabel: 'UI/UX', nodeType: InstrumentCategory.display, instrumentId: 'display_uiux', x: 0.74, y: 0.40),
   ],
   schematicConnections: [
-    // OBD → buses
-    SchematicConnection(fromNodeId: 'obd_port', toNodeId: 'can1_bus', label: 'PT CAN',   protocol: BusProtocol.can2A, busIndex: 1),
-    SchematicConnection(fromNodeId: 'obd_port', toNodeId: 'can2_bus', label: 'Body CAN', protocol: BusProtocol.can2A, busIndex: 2),
+    // OBD → buses, on its CAN pins
+    SchematicConnection(fromNodeId: 'obd_port', toNodeId: 'can1_bus', label: 'PT CAN',   protocol: BusProtocol.can2A, busIndex: 1, fromPort: 'Pin 7/15'),
+    SchematicConnection(fromNodeId: 'obd_port', toNodeId: 'can2_bus', label: 'Body CAN', protocol: BusProtocol.can2A, busIndex: 2, fromPort: 'Pin 8/9'),
     // Parallel backbone (R8): every bus → GL2000 AND Raptor CAL.
     // Raptor CAN channels (Dhrupad, 8 Dec 2026): CAN 1 = PT CAN in, and also
     // its output CAN; CAN 2 = the HUF; CAN 3 = the Display; CAN 4 = Body CAN.
@@ -1046,14 +1053,20 @@ final VehicleProfile tataBetaProfile = VehicleProfile(
     SchematicConnection(fromNodeId: 'huf',    toNodeId: 'gl2000',  label: 'TMS_CAN', protocol: BusProtocol.can2A, toPort: 'CAN 3'),
     SchematicConnection(fromNodeId: 'raptor', toNodeId: 'display', label: 'Display CAN', protocol: BusProtocol.can2A, fromPort: 'CAN 3'),
     // The Raptor's output CAN goes to the logger on its CAN 1 — the PT CAN
-    // it also listens on, hence PT CAN's colour (and the vehicle's 120 Ω).
-    SchematicConnection(fromNodeId: 'raptor', toNodeId: 'gl2000',  label: 'Output · CAN 1', protocol: BusProtocol.can2A, busIndex: 1, fromPort: 'CAN 1'),
+    // it also listens on, hence PT CAN's colour; it reaches the GL2000's
+    // CAN 1 the same way.
+    SchematicConnection(fromNodeId: 'raptor', toNodeId: 'gl2000',  label: 'Output · CAN 1', protocol: BusProtocol.can2A, busIndex: 1, fromPort: 'CAN 1', toPort: 'CAN 1'),
     // The VBOX on its OWN CAN into the logger, alongside the two vehicle
     // buses rather than in parallel with them. No vehicle CAN goes in.
     SchematicConnection(fromNodeId: 'vbox', toNodeId: 'gl2000', label: 'VBOX CAN',  protocol: BusProtocol.can2A, busIndex: 4, toPort: 'CAN 4'),
-    // Power: the distribution box feeds the loggers; the VBOX has its own.
+    // Power (the owner, 9 Dec 2026): the car's 12 V into one common
+    // distribution box, which powers everything but the VBOX; the VBOX has
+    // its own battery.
+    SchematicConnection(fromNodeId: 'car_12v', toNodeId: 'power_bar', label: 'Power', protocol: BusProtocol.analog),
     SchematicConnection(fromNodeId: 'power_bar', toNodeId: 'gl2000', label: 'Power', protocol: BusProtocol.analog, toPort: '12 V'),
     SchematicConnection(fromNodeId: 'power_bar', toNodeId: 'raptor', label: 'Power', protocol: BusProtocol.analog, toPort: '12 V'),
+    SchematicConnection(fromNodeId: 'power_bar', toNodeId: 'huf', label: 'Power', protocol: BusProtocol.analog),
+    SchematicConnection(fromNodeId: 'power_bar', toNodeId: 'display', label: 'Power', protocol: BusProtocol.analog),
     SchematicConnection(fromNodeId: 'vbox_power', toNodeId: 'vbox', label: 'Power', protocol: BusProtocol.analog),
   ],
 );

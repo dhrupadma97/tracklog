@@ -24,9 +24,9 @@
 //    channel's row (the reviewer: "CAN channels should be denoted inside the
 //    raptor block and the connections lines to be terminated at the block
 //    borders");
-//  • a CAN line between devices has a 120 Ω terminator at each of its two
-//    ends ([Termination]); the vehicle's own buses are terminated inside the
-//    vehicle, so nothing is added on them.
+//  • every CAN connection has a 120 Ω terminator at both ends, from the
+//    vehicle OBD on ([Termination]); a bus card, being the bus itself,
+//    carries none.
 
 import 'dart:math' as math;
 import 'dart:ui';
@@ -120,7 +120,7 @@ class PortBlock {
           .firstOrNull;
 }
 
-/// One end of a CAN line between devices, where a 120 Ω terminating resistor
+/// One end of a CAN connection, where a 120 Ω terminating resistor
 /// belongs. [channel] is the row on a [PortBlock] card; null on a plain card.
 class Termination {
   final String nodeId;
@@ -504,45 +504,46 @@ SchematicRoutes routeSchematic({
       blocks: blocks, terminations: _terminations(order, connections, byId, blocks));
 }
 
-/// The two ends of every CAN line between devices: the source, and the
-/// target farthest along the line (a device in between is a stub off it and
-/// gets none). A line on a vehicle bus — from a bus card, or on a bus the
-/// vehicle connector carries (the Raptor's output on PT CAN) — is already
-/// terminated inside the vehicle.
+/// A 120 Ω terminator at every CAN connection, both ends, starting at the
+/// vehicle OBD (the owner, 9 Dec 2026: "for all different connections there
+/// should be 120 ohms. starting from vehicle OBD"). A bus card is the bus
+/// itself, not a device on it, so it carries none. On a card that lists its
+/// channels, each terminator sits on its channel's row.
 List<Termination> _terminations(List<_Build> order, List<SchematicConnection> connections,
     Map<String, SchematicNode> byId, Map<String, PortBlock> blocks) {
-  bool fedBySomething(String id) => connections.any((d) => d.toNodeId == id);
-  final vehicleBuses = {
-    for (final c in connections)
-      if (c.busIndex != null &&
-          byId[c.fromNodeId]?.nodeType == InstrumentCategory.connector &&
-          !fedBySomething(c.fromNodeId))
-        c.busIndex!,
-  };
+  bool isBusCard(String id) =>
+      byId[id]?.nodeType == InstrumentCategory.connector &&
+      connections.any((d) => d.toNodeId == id);
   const can = {BusProtocol.can2A, BusProtocol.can2B, BusProtocol.canFD};
   final out = <Termination>[];
-  void add(String nodeId, String? channel, String network, {required bool rightEdge, required bool vertical}) {
-    final row = vertical ? null : blocks[nodeId]?.row(channel?.trim(), rightEdge: rightEdge);
-    final t = Termination(nodeId, row?.channel, network);
-    if (!out.any((o) => o.nodeId == t.nodeId && o.channel == t.channel)) out.add(t);
+  void add(String nodeId, String? channel, String network, {required bool? rightEdge}) {
+    if (isBusCard(nodeId)) return;
+    final block = blocks[nodeId];
+    String? row;
+    if (block != null) {
+      final ch = channel?.trim();
+      // A stacked wire meets the card's top or bottom: any row of its channel.
+      row = (rightEdge == null
+              ? block.rows.where((r) => r.channel == ch).firstOrNull
+              : block.row(ch, rightEdge: rightEdge))
+          ?.channel;
+      if (row == null) return; // nowhere on the card to show it
+    }
+    if (!out.any((o) => o.nodeId == nodeId && o.channel == row)) {
+      out.add(Termination(nodeId, row, network));
+    }
   }
 
   for (final t in order) {
-    final first = t.out.conns.first;
-    if (!can.contains(first.protocol) || isPowerWire(first, byId)) continue;
-    if (byId[t.out.sourceId]?.nodeType == InstrumentCategory.connector) continue;
-    if (first.busIndex != null && vehicleBuses.contains(first.busIndex)) continue;
-    final network = first.label.trim().isEmpty ? '${byId[t.out.sourceId]?.label ?? t.out.sourceId} line' : first.label.trim();
-    final vertical = t.kind == _Kind.vertical;
-    var far = t.out.conns.first;
-    if (!vertical) {
-      final y0 = t.srcPort!.dy;
-      for (final c in t.out.conns) {
-        if ((t.tgtPorts[c]!.dy - y0).abs() >= (t.tgtPorts[far]!.dy - y0).abs()) far = c;
-      }
+    for (final c in t.out.conns) {
+      if (!can.contains(c.protocol) || isPowerWire(c, byId)) continue;
+      final network = c.label.trim().isEmpty
+          ? '${byId[c.fromNodeId]?.label ?? c.fromNodeId} line'
+          : c.label.trim();
+      final stacked = t.kind == _Kind.vertical;
+      add(c.fromNodeId, c.fromPort, network, rightEdge: stacked ? null : t.srcRight);
+      add(c.toNodeId, c.toPort, network, rightEdge: stacked ? null : !t.tgtLeft);
     }
-    add(t.out.sourceId, first.fromPort, network, rightEdge: t.srcRight, vertical: vertical);
-    add(far.toNodeId, far.toPort, network, rightEdge: !t.tgtLeft, vertical: vertical);
   }
   return out;
 }
@@ -553,7 +554,7 @@ Rect schematicNotesRect(double w, double h) {
   const topPad = 46.0, botPad = 18.0;
   final usableH = (h - topPad - botPad).clamp(80.0, h);
   final colW = w / schematicColumnCount;
-  return Rect.fromLTRB(14, topPad + usableH * 0.62, colW * 2 - 14, h - 14);
+  return Rect.fromLTRB(14, topPad + usableH * 0.66, colW * 2 - 14, h - 14);
 }
 
 /// Crossings inside one gap for a lane order (index = left to right).

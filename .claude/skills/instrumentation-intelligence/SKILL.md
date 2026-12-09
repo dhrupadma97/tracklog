@@ -49,17 +49,17 @@ for CANoe/CANape but a GL1000 logger can't join an FD bus") and **answer queries
   its own port and lane; a feed into both loggers (PT CAN, Body CAN, and the HUF's TMS_CAN — HUF
   goes to the Raptor AND the GL2000 "GLM", Dhrupad 2026-12-08) is ONE wire with a ● split; a
   crossing is a break in the line; a wire label shows only if it says more than the two card
-  names. `test/schematic_router_test.dart` holds the template to 4 crossings, all between those
-  three feeds, and no wire through a card or the notes box — move a card (its `y`) or add a feed
+  names. `test/schematic_router_test.dart` holds the template to 5 crossings (4 between those
+  three feeds, 1 power) and no wire through a card or the notes box — move a card (its `y`) or add a feed
   and run it.
 - **CANoe is off the schematic** (Dhrupad 2026-12-08: "avoid this as well") — no `pc_canoe` card
   or GL2000 → CANoe "Offload" wire. It stays in the catalog and the Validation vertical.
 - **Reviewer's rework (2026-12-09)** — see CLAUDE.md "Instruments → Schematic" for the full list:
   PT CAN / Body CAN by name; Kvaser (not always connected) and IMU off the schematic, both still
-  in the catalog; power drawn as wires (PDB → Raptor + GL2000 "12 V in"; VBOX on its own
-  `vbox_power` supply); channels listed INSIDE the Raptor and GL2000 cards (`PortBlock`), wires
-  ending at the border; 120 Ω chips at both ends of each device CAN line (`Termination`), none on
-  the vehicle buses (terminated in the vehicle); "Before flashing the Raptor" notes on the canvas.
+  in the catalog; power drawn as wires (Car 12 V → one PDB → Raptor, GL2000, HUF, Display; VBOX on its own
+  `vbox_power` battery); channels listed INSIDE the Raptor, GL2000 and OBD cards (`PortBlock`), wires
+  ending at the border; 120 Ω chips at EVERY CAN connection from the OBD on (owner, 2026-12-09;
+  `Termination`), none on bus cards; "Before flashing the Raptor" notes on the canvas.
 - **Raptor CAN channels** (Dhrupad 2026-12-08): CAN 1 = PT CAN in AND the Raptor's output CAN to
   the GL2000 (a Raptor → GL2000 "Output · CAN 1" wire in PT CAN's colour); CAN 2 = HUF TMS_CAN;
   CAN 3 = Display; CAN 4 = Body CAN. Stored on the wire as `SchematicConnection.toPort` /

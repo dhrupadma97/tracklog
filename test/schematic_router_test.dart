@@ -3,7 +3,8 @@
 // the crossings the parallel backbone makes unavoidable. And a reviewer's
 // notes (9 Dec 2026): PT CAN / Body CAN by name, the loggers' channels listed
 // inside their boxes with each wire ending at the border, power wires drawn,
-// the VBOX on its own supply, 120 Ω at both ends of every device CAN line,
+// the car feeding one distribution box that powers all but the VBOX (own
+// battery), 120 Ω at every CAN connection from the vehicle OBD on,
 // no Kvaser or IMU, and the flashing notes on the canvas.
 
 import 'dart:math' as math;
@@ -72,10 +73,19 @@ void main() {
     }
   });
 
-  test('the distribution box powers the Raptor and the GL2000; the VBOX has its own supply', () {
+  test('the car feeds one distribution box, which powers everything but the VBOX (own battery)', () {
     final power = p.schematicConnections.where((c) => wireLegendKey(c) == 'Power').toList();
-    expect({for (final c in power) c.toNodeId: c.fromNodeId},
-        {'gl2000': 'power_bar', 'raptor': 'power_bar', 'vbox': 'vbox_power'});
+    expect({for (final c in power) c.toNodeId: c.fromNodeId}, {
+      'power_bar': 'car_12v',
+      'gl2000': 'power_bar', 'raptor': 'power_bar', 'huf': 'power_bar', 'display': 'power_bar',
+      'vbox': 'vbox_power',
+    });
+    // Every device is powered: none is left out.
+    final devices = p.schematicNodes.where((n) =>
+        n.nodeType != InstrumentCategory.connector && n.nodeType != InstrumentCategory.power);
+    for (final d in devices) {
+      expect(power.where((c) => c.toNodeId == d.id), hasLength(1), reason: d.id);
+    }
   });
 
   test('channel numbers survive a save and reload; old rows read as none', () {
@@ -96,9 +106,12 @@ void main() {
         {'raptor', 'gl2000'});
   });
 
-  test('the Raptor and the GL2000 list their channels, in order, power last', () {
-    final blocks = route(1000, 470).routes.blocks;
-    expect(blocks.keys.toSet(), {'raptor', 'gl2000'}, reason: 'only devices with named channels');
+  test('the Raptor, the GL2000 and the OBD list their channels, in order, power last', () {
+    final blocks = route(1000, 520).routes.blocks;
+    expect(blocks.keys.toSet(), {'raptor', 'gl2000', 'obd_port'},
+        reason: 'only devices with named channels');
+    expect([for (final r in blocks['obd_port']!.rows) r.caption],
+        ['Pin 7/15 · PT CAN', 'Pin 8/9 · Body CAN']);
     expect([for (final r in blocks['raptor']!.rows) r.caption],
         ['CAN 1 · PT CAN', 'CAN 2 · TMS_CAN', 'CAN 3 · Display', 'CAN 4 · Body CAN', '12 V in']);
     expect([for (final r in blocks['gl2000']!.rows) r.caption],
@@ -112,7 +125,7 @@ void main() {
     expect(blocks['raptor']!.rows.last.power, isTrue);
   });
 
-  for (final size in const [Size(1000, 470), Size(1500, 560), Size(1920, 760)]) {
+  for (final size in const [Size(1000, 520), Size(1500, 620), Size(1920, 760)]) {
     group('at ${size.width.toInt()} × ${size.height.toInt()}', () {
       final r = route(size.width, size.height);
       final routes = r.routes;
@@ -169,12 +182,14 @@ void main() {
       });
 
       test('each bus, the HUF and the power is one wire that splits into the Raptor and the GL2000', () {
+        for (final src in ['can1_bus', 'can2_bus', 'huf']) {
+          expect(routes.trunks.where((t) => t.sourceId == src), hasLength(1), reason: src);
+        }
         for (final src in ['can1_bus', 'can2_bus', 'huf', 'power_bar']) {
-          final t = routes.trunks.where((t) => t.sourceId == src).toList();
-          expect(t, hasLength(1), reason: src);
-          expect(t.single.conns.map((c) => c.toNodeId).toSet(), {'gl2000', 'raptor'});
-          expect(t.single.junctions, hasLength(1), reason: src);
-          expect(t.single.arrows, hasLength(2));
+          final t = trunk(src, 'raptor');
+          expect(t.conns.map((c) => c.toNodeId).toSet(), {'gl2000', 'raptor'}, reason: src);
+          expect(t.junctions, hasLength(1), reason: src);
+          expect(t.arrows, hasLength(2));
         }
       });
 
@@ -196,14 +211,18 @@ void main() {
           }
         }
         const both = {'can1_bus', 'can2_bus', 'huf'};
-        for (final pair in pairs) {
+        // The loggers' power comes down beside them from the box above, so it
+        // must cross the Raptor → Display line once.
+        final power = pairs.where((p) => p == 'power_bar × raptor').length;
+        expect(power, 1);
+        for (final pair in pairs.where((p) => p != 'power_bar × raptor')) {
           expect(pair.split(' × ').every(both.contains), isTrue, reason: pair);
         }
         expect(routes.crossings, pairs.length);
         // One per pair of feeds into both loggers, plus one: the Raptor takes
         // TMS_CAN above Body CAN (its CAN 2 and CAN 4), the GL2000 below it
         // (its CAN 3 and CAN 2), so those two must cross once more.
-        expect(routes.crossings, kExpectedCrossings);
+        expect(routes.crossings - power, 4);
       });
 
       test('every wire on a channel ends on the card border, at its row', () {
@@ -230,30 +249,40 @@ void main() {
         }
       });
 
-      test('stacked cards join straight; the Display and the VBOX line up with their channel', () {
-        for (final (from, to) in const [('raptor', 'gl2000'), ('vbox_power', 'vbox')]) {
+      test('stacked cards join straight; the Display, the VBOX and the HUF power line up', () {
+        for (final (from, to) in const [
+          ('raptor', 'gl2000'),
+          ('vbox_power', 'vbox'),
+          ('car_12v', 'power_bar'),
+          ('power_bar', 'display'),
+        ]) {
           final t = routes.trunks
-              .singleWhere((t) => t.sourceId == from && t.conns.single.toNodeId == to);
+              .singleWhere((t) => t.sourceId == from && t.conns.length == 1 && t.conns.single.toNodeId == to);
           expect(t.segments, hasLength(1), reason: from);
           expect(t.segments.single.isVertical, isTrue, reason: from);
         }
-        for (final (from, to) in const [('raptor', 'display'), ('vbox', 'gl2000')]) {
+        for (final (from, to) in const [('raptor', 'display'), ('vbox', 'gl2000'), ('power_bar', 'huf')]) {
           expect(trunk(from, to).segments.where((s) => s.isVertical), isEmpty,
               reason: '$from → $to straight');
         }
+        // The HUF's power passes over the Raptor, not through it.
+        final huf = trunk('power_bar', 'huf').segments.first;
+        expect(huf.a.dy, lessThan(cards['raptor']!.top - 10));
         expect({for (final t in routes.trunks) if (t.label != null) t.label},
             {'TMS_CAN', 'Output · CAN 1'});
       });
 
-      test('120 Ω at both ends of every device CAN line, none on the vehicle buses', () {
+      test('120 Ω at every CAN connection, from the vehicle OBD on; none on power', () {
         expect({for (final t in routes.terminations) (t.nodeId, t.channel)}, {
-          ('huf', null), ('gl2000', 'CAN 3'), // TMS_CAN; the Raptor is a stub off it
-          ('raptor', 'CAN 3'), ('display', null), // Display CAN
-          ('vbox', null), ('gl2000', 'CAN 4'), // VBOX CAN
+          ('obd_port', 'Pin 7/15'), ('obd_port', 'Pin 8/9'),
+          ('raptor', 'CAN 1'), ('raptor', 'CAN 2'), ('raptor', 'CAN 3'), ('raptor', 'CAN 4'),
+          ('gl2000', 'CAN 1'), ('gl2000', 'CAN 2'), ('gl2000', 'CAN 3'), ('gl2000', 'CAN 4'),
+          ('huf', null), ('display', null), ('vbox', null),
         });
         expect(routes.terminationAt('gl2000', 'CAN 3')!.network, 'TMS_CAN');
-        expect(routes.terminationAt('raptor', 'CAN 1'), isNull, reason: 'PT CAN, in the vehicle');
-        expect(routes.terminationAt('can1_bus'), isNull);
+        expect(routes.terminationAt('obd_port', 'Pin 7/15')!.network, 'PT CAN');
+        expect(routes.terminationAt('raptor', '12 V'), isNull, reason: 'power');
+        expect(routes.terminationAt('can1_bus'), isNull, reason: 'the bus itself');
       });
     });
   }
@@ -270,4 +299,3 @@ void main() {
   });
 }
 
-const kExpectedCrossings = 4;

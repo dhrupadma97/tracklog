@@ -1175,7 +1175,7 @@ class _SchematicTabState extends State<_SchematicTab>
   /// Below this the cards would crowd each other and the wire lanes, so the
   /// canvas keeps this size and scrolls instead (phones, narrow windows).
   static const double _kMinCanvasW = 1000;
-  static const double _kMinCanvasH = 470;
+  static const double _kMinCanvasH = 520;
 
   Map<String, Offset> _layeredCenters(double w, double h) {
     return layoutSchematic(_profile.schematicNodes, w, h,
@@ -1519,9 +1519,10 @@ class _SchematicTabState extends State<_SchematicTab>
               'wire; a ● is where it splits to two devices, and a break in a '
               'line means it only crosses. The Raptor and the GL2000 list '
               'their channels inside the box; each wire ends at its channel. '
-              'Red = 12 V power. 120 Ω = a terminating resistor at that end '
-              'of a CAN line; PT CAN and Body CAN are terminated inside the '
-              'vehicle, so add none there. Tap a box to light up its wires.',
+              'Red = 12 V power: the car feeds one distribution box, which '
+              'powers everything but the VBOX (own battery). 120 Ω = a '
+              'terminating resistor at that CAN connection, from the vehicle '
+              'OBD on. Tap a box to light up its wires.',
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 10,
                 height: 1.35,
@@ -3892,14 +3893,20 @@ class _SchematicPainter extends CustomPainter {
       }
     }
 
-    // Wire labels, nudged clear of the cards (and the notes) and each other.
-    // Channels are listed inside the cards themselves.
+    // Wire labels, nudged clear of the cards (and the notes), of every other
+    // wire (a TMS_CAN label sat on the HUF's red power line, 9 Dec 2026),
+    // and of each other. Channels are listed inside the cards themselves.
     final blocked = [for (final r in cards) r.inflate(6)];
     final placed = <Rect>[];
     for (final t in routes.trunks) {
       if (!_lit(t) || t.label == null || t.labelAnchor == null) continue;
       final l = _WireLabel(t.label!, t.labelAnchor!, t.color);
-      final spot = _labelSpot(l.text, l.anchor, blocked, placed);
+      final wires = [
+        for (final u in routes.trunks)
+          if (!identical(u, t))
+            for (final s in u.segments) Rect.fromPoints(s.a, s.b).inflate(3),
+      ];
+      final spot = _labelSpot(l.text, l.anchor, [...blocked, ...wires], placed);
       if (spot == null) continue; // nowhere clear — the colour still reads
       _drawLabel(canvas, l.text, spot.center, l.color);
       placed.add(spot);
@@ -4006,6 +4013,9 @@ class _SchematicPainter extends CustomPainter {
     Offset(-40, 14),
     Offset(0, -48),
     Offset(0, 49),
+    // Last: on its own line, where a short run between two cards leaves no
+    // room beside it (the Raptor → GL2000 output).
+    Offset.zero,
   ];
 
   TextPainter _layoutLabel(String text, Color color) => TextPainter(

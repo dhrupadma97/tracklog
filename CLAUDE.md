@@ -343,18 +343,23 @@ A reviewer's notes (9 Dec 2026), all done:
   CAN 3 = TMS_CAN, CAN 4 = VBOX — assumed, not yet confirmed by the owner.**
   The Display and the VBOX are moved level with their row (`layoutSchematic`
   with `connections:`), so those wires are straight.
-- **Power is wires**: the distribution box (right, under the Display) feeds
-  the Raptor's and the GL2000's "12 V in" rows; the VBOX has its own supply
-  (`vbox_power`, under it), not the PDB.
-- **120 Ω** (`Termination`): a chip at both ends of every CAN line between
-  devices — TMS_CAN at the HUF and the GL2000 (the Raptor is a stub off it),
-  Display CAN at the Raptor and the Display, VBOX CAN at the VBOX and the
-  GL2000. PT CAN and Body CAN are terminated inside the vehicle: none added
-  (also the Raptor's output, which rides PT CAN).
+- **Power is wires** (the owner, 9 Dec 2026: "a common power distributor
+  12V from car except vbox. vbox has seperate battery"): Car 12 V → the
+  distribution box (top right) → the HUF (one straight line over the
+  Raptor), the Display (below it) and the Raptor's and GL2000's "12 V in"
+  rows; the VBOX has its own battery (`vbox_power`, under it).
+- **120 Ω at every CAN connection, from the vehicle OBD on** (the owner,
+  9 Dec 2026), as a chip on each end (`Termination`): the OBD's two pin
+  rows (7/15 PT CAN, 8/9 Body CAN), every Raptor and GL2000 CAN row, the
+  HUF, the Display and the VBOX. A bus card is the bus itself: none.
+  Note to the owner: a CAN line normally reads ~60 Ω (two terminators);
+  more on one line reads lower.
 - **Before flashing the Raptor**: three points in a box at the foot of the
   two left columns (`schematicNotesRect`), kept clear of cards and wires.
-- Crossings: 4 — one per pair of feeds into both loggers, plus one because
-  the Raptor takes TMS_CAN above Body CAN and the GL2000 below it.
+- Crossings: 5 — one per pair of feeds into both loggers, one more because
+  the Raptor takes TMS_CAN above Body CAN and the GL2000 below it, and the
+  loggers' power crossing the Raptor → Display line. Labels keep clear of
+  other wires. Minimum canvas 1000 × 520.
 
 ## Supabase Edge Functions needed
 - `send-report-email` — must accept: `recipientEmail`, `recipientName`, `ccEmails[]`, `subject`, `htmlBody`, `reportType`
