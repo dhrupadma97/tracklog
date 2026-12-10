@@ -554,7 +554,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                 'is affected — services carry no track time, so no other '
                 'entry is recosted.',
                 style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF6B7490), fontSize: 11, height: 1.4))
+                    color: _kInkMuted, fontSize: 11, height: 1.4))
           else if (remainder != null)
             Text(remainder,
                 style: GoogleFonts.spaceGrotesk(
@@ -562,18 +562,18 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           else
             Text('Nothing else is logged on $code that day for this programme.',
                 style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF6B7490), fontSize: 11)),
+                    color: _kInkMuted, fontSize: 11)),
           const SizedBox(height: 8),
           Text('This cannot be undone.',
               style: GoogleFonts.spaceGrotesk(
-                  color: const Color(0xFF6B7490), fontSize: 10)),
+                  color: _kInkMuted, fontSize: 10)),
         ]),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
             child: Text('Cancel',
                 style: GoogleFonts.spaceGrotesk(
-                    color: const Color(0xFF6B7490))),
+                    color: _kInkMuted)),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
@@ -1380,7 +1380,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           Text('Manual Entry', style: GoogleFonts.spaceGrotesk(
               fontSize: 20, fontWeight: FontWeight.w800, color: const Color(0xFFdfe2f0))),
           Text('Log track sessions & NATRAX services',
-              style: GoogleFonts.spaceGrotesk(fontSize: 12, color: const Color(0xFF6B7490))),
+              style: GoogleFonts.spaceGrotesk(fontSize: 12, color: _kInkMuted)),
         ])),
         Image.asset(
           'assets/images/goodyear_sightline_logo.png',
@@ -1727,7 +1727,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               textAlign: TextAlign.end,
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 12, fontWeight: FontWeight.w800,
-                  color: selected && total > 0 ? const Color(0xFF4CAF50) : const Color(0xFF4A5470))),
+                  color: selected && total > 0 ? const Color(0xFF4CAF50) : _kInkFaint)),
         ),
       ]),
     );
@@ -1865,7 +1865,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             Text(
               '${_qtyText(c.qty)} × ${inrMoney(c.rate)} = ${inrMoney(c.total)}',
               style: GoogleFonts.spaceGrotesk(
-                  fontSize: 10, color: const Color(0xFF6B7490)),
+                  fontSize: 10, color: _kInkMuted),
             ),
           ],
         ]),
@@ -1889,9 +1889,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
         prefixStyle: GoogleFonts.spaceGrotesk(
             fontSize: 13, color: const Color(0xFFdfe2f0)),
         labelStyle: GoogleFonts.spaceGrotesk(
-            color: const Color(0xFF6B7490), fontSize: 12),
+            color: _kInkMuted, fontSize: 12),
         hintStyle: GoogleFonts.spaceGrotesk(
-            color: const Color(0xFF4A5470), fontSize: 11),
+            color: _kInkFaint, fontSize: 11),
         filled: true,
         fillColor: Colors.white.withAlpha(5),
         isDense: true,
@@ -1947,7 +1947,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                   const SizedBox(height: 2),
                   Text('For anything NATRAX bill that is not on the list above',
                       style: GoogleFonts.spaceGrotesk(
-                          fontSize: 10, color: const Color(0xFF6B7490))),
+                          fontSize: 10, color: _kInkMuted)),
                 ],
               ),
             ),
@@ -1983,12 +1983,12 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
         borderSide: BorderSide(color: Colors.white.withAlpha(22)));
     return InputDecoration(
       hintText: hint,
-      hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 12),
+      hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF68738F), fontSize: 12),
       suffixText: suffix,
       suffixStyle: GoogleFonts.spaceGrotesk(color: _kInkMuted, fontSize: 10),
       isDense: true,
       filled: true,
-      fillColor: Colors.white.withAlpha(6),
+      fillColor: _kWell,
       contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       border: edge,
       enabledBorder: edge,
@@ -2264,11 +2264,11 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(icon, size: 13,
-              color: selected ? const Color(0xFFFF9500) : const Color(0xFF6B7490)),
+              color: selected ? const Color(0xFFFF9500) : _kInkMuted),
           const SizedBox(width: 6),
           Flexible(child: Text(label, style: GoogleFonts.spaceGrotesk(
               fontSize: 10, fontWeight: FontWeight.w600,
-              color: selected ? Colors.white : const Color(0xFF6B7490)),
+              color: selected ? Colors.white : _kInkMuted),
               overflow: TextOverflow.ellipsis)),
         ]),
       ),
@@ -2312,14 +2312,18 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       child: Container(
         padding: padding,
         decoration: BoxDecoration(
-          gradient: LinearGradient(
+          gradient: const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Colors.white.withAlpha(12), const Color(0xFF0B1220).withAlpha(205)],
+            colors: [_kPanelTop, _kPanelBottom],
           ),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-              color: accentColor != null ? accentColor.withAlpha(70) : Colors.white.withAlpha(22)),
+              color: accentColor != null ? accentColor.withAlpha(120) : _kTeal.withAlpha(38)),
+          boxShadow: [
+            BoxShadow(color: Colors.black.withAlpha(80), blurRadius: 18, offset: const Offset(0, 4)),
+            if (accentColor != null) BoxShadow(color: accentColor.withAlpha(34), blurRadius: 24),
+          ],
         ),
         child: child,
       ),
@@ -2338,7 +2342,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                   fontSize: 10, letterSpacing: 0, fontWeight: FontWeight.w500, color: _kInkMuted)),
       ]),
       style: GoogleFonts.spaceGrotesk(
-          fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 1.6, color: _kInkSecondary),
+          fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 1.6, color: _kTeal.withAlpha(215)),
     );
   }
 
@@ -2358,11 +2362,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: selected ? color.withAlpha(36) : Colors.white.withAlpha(8),
+            color: selected ? color.withAlpha(48) : _kWell,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-                color: selected ? color.withAlpha(170) : Colors.white.withAlpha(24),
-                width: selected ? 1.3 : 1),
+                color: selected ? color.withAlpha(210) : Colors.white.withAlpha(34),
+                width: selected ? 1.4 : 1),
+            boxShadow: selected
+                ? [BoxShadow(color: color.withAlpha(60), blurRadius: 12)]
+                : null,
           ),
           child: Text(label,
               maxLines: 1,
@@ -2370,7 +2377,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               style: GoogleFonts.spaceGrotesk(
                   fontSize: 11.5,
                   fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                  color: selected ? color : Colors.white70)),
+                  color: selected ? color : const Color(0xFFD9DFEA))),
         ),
       ),
     );
@@ -2380,13 +2387,13 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
   /// The look every box on the entry card shares, typed or tapped.
   InputDecoration _boxDecoration(String label,
       {String? suffix, String? prefix, String? hint, Color? accent, IconData? icon}) {
-    final edge = accent ?? Colors.white.withAlpha(24);
+    final edge = accent ?? Colors.white.withAlpha(36);
     return InputDecoration(
       labelText: label,
       labelStyle: GoogleFonts.spaceGrotesk(color: accent ?? _kInkMuted, fontSize: 12),
       floatingLabelStyle: GoogleFonts.spaceGrotesk(color: accent ?? _kInkSecondary, fontSize: 12),
       hintText: hint,
-      hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF4A5470), fontSize: 12),
+      hintStyle: GoogleFonts.spaceGrotesk(color: const Color(0xFF68738F), fontSize: 12),
       suffixText: suffix,
       suffixStyle: GoogleFonts.spaceGrotesk(color: _kInkMuted, fontSize: 11),
       prefixText: prefix,
@@ -2396,7 +2403,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
       prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 20),
       isDense: true,
       filled: true,
-      fillColor: Colors.white.withAlpha(6),
+      fillColor: _kWell,
       border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: edge)),
       enabledBorder: OutlineInputBorder(
@@ -2840,11 +2847,21 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             width: _tileWidth,
             height: _tileHeight,
             padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+            // Each tile carries its track's colour as a wash from the left,
+            // so the grid reads at a glance; the picked one glows.
             decoration: BoxDecoration(
-              color: sel ? c.withAlpha(36) : Colors.white.withAlpha(6),
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                stops: const [0, 0.7],
+                colors: sel
+                    ? [c.withAlpha(96), c.withAlpha(30)]
+                    : [c.withAlpha(40), _kWell],
+              ),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
-                  color: sel ? c : Colors.white.withAlpha(20), width: sel ? 1.5 : 1),
+                  color: sel ? c : c.withAlpha(60), width: sel ? 1.5 : 1),
+              boxShadow: sel ? [BoxShadow(color: c.withAlpha(80), blurRadius: 14)] : null,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2854,12 +2871,12 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                     maxLines: 1,
                     style: GoogleFonts.spaceGrotesk(
                         fontSize: 12, fontWeight: FontWeight.w800,
-                        color: sel ? c : Colors.white)),
+                        color: sel ? Colors.white : c)),
                 Text(name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.spaceGrotesk(
-                        fontSize: 9.5, color: sel ? c.withAlpha(220) : _kInkMuted)),
+                        fontSize: 9.5, color: sel ? Colors.white.withAlpha(225) : _kInkSecondary)),
                 // Scaled down rather than cut: a price must never lose digits.
                 FittedBox(
                   fit: BoxFit.scaleDown,
@@ -2959,7 +2976,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
               Text(
                   '${dt != null ? DateFormat('dd MMM yyyy').format(dt) : '—'}'
                   ' · ${ProjectCatalog.displayName(e['project_name'] as String?)}',
-                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF6B7490)),
+                  style: GoogleFonts.spaceGrotesk(fontSize: 11, color: _kInkMuted),
                   overflow: TextOverflow.ellipsis),
             ])),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -2970,7 +2987,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                       color: AppTheme.primary)),
               if (code != 'MISC')
                 Text(fmtMins(mins),
-                    style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFF6B7490))),
+                    style: GoogleFonts.spaceGrotesk(fontSize: 11, color: _kInkMuted)),
             ]),
           ]),
         );
@@ -3026,7 +3043,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             child: Center(
               child: Text('Loading…',
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 11, color: const Color(0xFF6B7490))),
+                      fontSize: 11, color: _kInkMuted)),
             ),
           )
         else if (_todayEntries.isEmpty)
@@ -3035,11 +3052,11 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             child: Center(
               child: Column(children: [
                 Icon(Icons.inbox_rounded,
-                    color: const Color(0xFF4A5470), size: 28),
+                    color: _kInkFaint, size: 28),
                 const SizedBox(height: 6),
                 Text('No sessions logged for this date',
                     style: GoogleFonts.spaceGrotesk(
-                        fontSize: 11, color: const Color(0xFF4A5470))),
+                        fontSize: 11, color: _kInkFaint)),
               ]),
             ),
           )
@@ -3092,11 +3109,11 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                           overflow: TextOverflow.ellipsis),
                       Text('$timeSlot  ·  ${fmtMins(mins)}',
                           style: GoogleFonts.spaceGrotesk(
-                              fontSize: 10, color: const Color(0xFF6B7490))),
+                              fontSize: 10, color: _kInkMuted)),
                       if (project.isNotEmpty)
                         Text(ProjectCatalog.displayName(project),
                             style: GoogleFonts.spaceGrotesk(
-                                fontSize: 9, color: const Color(0xFF4A5470)),
+                                fontSize: 9, color: _kInkFaint),
                             overflow: TextOverflow.ellipsis),
                     ],
                   )),
@@ -3135,7 +3152,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                 'Day total  ${fmtMins(totalMins)} · ${_todayEntries.length} session${_todayEntries.length == 1 ? '' : 's'}',
                 style: GoogleFonts.spaceGrotesk(
                     fontSize: 10, fontWeight: FontWeight.w700,
-                    color: const Color(0xFF6B7490)),
+                    color: _kInkMuted),
               ),
             ),
             Text(
@@ -3284,7 +3301,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             Center(
               child: Text('Saved before tax',
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 9, color: const Color(0xFF4A5470), fontStyle: FontStyle.italic)),
+                      fontSize: 9, color: _kInkFaint, fontStyle: FontStyle.italic)),
             ),
           ],
         ],
@@ -3364,7 +3381,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
           label,
           style: GoogleFonts.spaceGrotesk(
             fontSize: 11,
-            color: const Color(0xFF6B7490),
+            color: _kInkMuted,
           ),
         ),
         const SizedBox(width: 16),
@@ -3491,7 +3508,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                   textAlign: TextAlign.center,
                   style: GoogleFonts.spaceGrotesk(
                     fontSize: 11,
-                    color: const Color(0xFF4A5470),
+                    color: _kInkFaint,
                   ),
                 ),
               ),
@@ -3548,7 +3565,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
                               ),
                               Text(
                                 line.qtyDesc,
-                                style: GoogleFonts.spaceGrotesk(fontSize: 9, color: const Color(0xFF6B7490)),
+                                style: GoogleFonts.spaceGrotesk(fontSize: 9, color: _kInkMuted),
                               ),
                             ],
                           ),
@@ -3617,7 +3634,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
             Center(
               child: Text('Saved before tax',
                   style: GoogleFonts.spaceGrotesk(
-                      fontSize: 9, color: const Color(0xFF4A5470), fontStyle: FontStyle.italic)),
+                      fontSize: 9, color: _kInkFaint, fontStyle: FontStyle.italic)),
             ),
           ],
         ],
@@ -3679,8 +3696,21 @@ class _ManualEntryScreenState extends State<ManualEntryScreen>
 // ─── Page colours and background ─────────────────────────────────────────────
 
 const _kTeal = Color(0xFF00F3FF);
-const _kInkSecondary = Color(0xFF94A3B8);
-const _kInkMuted = Color(0xFF6B7490);
+// Lifted on 10 Dec 2026 ("too light ... make it more appealing"): on the
+// deeper panels the old slate (0xFF94A3B8 / 0xFF6B7490) read as faded.
+const _kInkSecondary = Color(0xFFB8C3D6);
+const _kInkMuted = Color(0xFF8C97B2);
+
+/// The dimmest text: footnotes, empty states (was 0xFF4A5470).
+const _kInkFaint = Color(0xFF6E7896);
+
+/// The panel fill: deep navy, nearly opaque, so the wallpaper no longer
+/// washes the page grey (10 Dec 2026).
+const _kPanelTop = Color(0xF2131D33);
+const _kPanelBottom = Color(0xF8070B17);
+
+/// The fill of a box, chip or tile sitting on a panel: darker than the panel.
+const _kWell = Color(0xFF0A1122);
 
 /// The page's soft colour glows, painted once. They were three gradient
 /// circles rebuilt with every setState of the form; the same look, now on a
