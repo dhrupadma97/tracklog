@@ -352,6 +352,66 @@ class FieldStrings {
     return '$part $h12:$m';
   }
 
+  // ── Items in / out (10 Dec 2026): tyres, vehicles, tools ──────────────
+  String get tabItems => _t('Items', 'सामान');
+  String get itemsTitle => _t('Items in / out', 'सामान आया / गया');
+  String get itemIn => _t('Received', 'आया');
+  String get itemOut => _t('Sent out', 'भेजा');
+  String get itemWhat => _t('What is it?', 'क्या है?');
+  String get kindTyre => _t('Tyre', 'टायर');
+  String get kindVehicle => _t('Vehicle', 'गाड़ी');
+  String get kindTool => _t('Tool', 'औज़ार');
+  String get itemDate => _t('Day', 'दिन');
+  String get tyreSize => _t('Tyre size', 'टायर साइज़');
+  String get brandPattern => _t('Brand / pattern', 'ब्रांड / पैटर्न');
+  String get specCode => _t('Spec / test code', 'स्पेक / टेस्ट कोड');
+  String get howManyTyres => _t('How many tyres', 'कितने टायर');
+  String get howManyTools => _t('How many', 'कितने');
+  String get unitTyres => _t('tyres', 'टायर');
+  String get unitPieces => _t('pcs', 'नग');
+  String get serials => _t('Serial / DOT numbers (if any)', 'सीरियल / DOT नंबर (अगर हों)');
+  String get serialsHint => _t('One per line, or with commas', 'हर लाइन में एक, या कॉमा लगाकर');
+  String serialCountOff(int n, String q) =>
+      _t('$n serial numbers for $q tyres. Check before saving.',
+          '$q टायर के लिए $n सीरियल नंबर। सेव करने से पहले देख लें।');
+  String get regNumber => _t('Vehicle number', 'गाड़ी नंबर');
+  String get makeModel => _t('Make / model', 'कंपनी / मॉडल');
+  String get odometer => _t('Odometer, km (if known)', 'मीटर रीडिंग, km (अगर पता हो)');
+  String get toolName => _t('Tool name', 'औज़ार का नाम');
+  String get fromWhom => _t('Received from', 'किससे आया');
+  String get toWhom => _t('Sent to', 'किसको भेजा');
+  String get itemProgramme => _t('Programme (if any)', 'प्रोग्राम (अगर हो)');
+  String get remarks => _t('Remarks', 'टिप्पणी');
+  String get photos => _t('Photos', 'फ़ोटो');
+  String get takePhoto => _t('Camera', 'कैमरा');
+  String get fromGallery => _t('Gallery', 'गैलरी');
+  String photosLimit(int n) => _t('Up to $n photos', 'ज़्यादा से ज़्यादा $n फ़ोटो');
+  String get saveItem => _t('Save in register', 'रजिस्टर में सेव करें');
+  String get itemSaved => _t('Saved in the register', 'रजिस्टर में सेव हो गया');
+  String get itemNeedsSignal =>
+      _t('Not saved: it needs signal. What you typed is still here, try again.',
+          'सेव नहीं हुआ: नेटवर्क चाहिए। जो लिखा है वह यहीं है, फिर कोशिश करें।');
+  String get needSize => _t('Type the tyre size', 'टायर साइज़ लिखें');
+  String get needVehicle => _t('Type the vehicle number or model', 'गाड़ी नंबर या मॉडल लिखें');
+  String get needToolName => _t('Type the tool name', 'औज़ार का नाम लिखें');
+  String get needQuantity => _t('How many? It cannot be 0', 'कितने? 0 नहीं हो सकता');
+  String get notFuture => _t('That day has not come yet', 'वह दिन अभी आया नहीं');
+  String get recentItems => _t('Logged recently', 'हाल में लिखा');
+  String get noItemsYet => _t('Nothing logged yet', 'अभी कुछ नहीं लिखा');
+  String get itemsLoadFailed =>
+      _t('Could not load the register. Pull down to try again.',
+          'रजिस्टर नहीं खुला। नीचे खींचकर फिर कोशिश करें।');
+  String get deleteItem => _t('Delete', 'मिटाएँ');
+  String get deleteItemQ => _t('Delete this entry?', 'यह एंट्री मिटाएँ?');
+  String get deleteItemBody =>
+      _t('You can delete your own entry for one day after saving it.',
+          'अपनी एंट्री सेव करने के एक दिन तक मिटा सकते हैं।');
+  String get itemDeleted => _t('Deleted', 'मिटा दिया');
+  String get itemDeleteRefused =>
+      _t('Could not delete: only your own entry, within a day. Ask Dhrupad.',
+          'नहीं मिटा: सिर्फ़ अपनी एंट्री, एक दिन के अंदर। ध्रुपद से पूछें।');
+  String itemBy(String who) => _t('by $who', '$who ने लिखा');
+
   // ── NATRAX services, by name and unit only (never the rate) ────────────
   static const _svcHi = {
     'S01': 'वज़न काँटा (वे-ब्रिज)',

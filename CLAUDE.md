@@ -359,6 +359,31 @@ picking the next manpower PO).
   version). `assets/documents/` is no longer bundled; the files stay for
   `natrax_invoice_parser_test.dart`.
 
+## Item register: tyres, vehicles, tools in / out (10 Dec 2026)
+The owner: "since its a tire company we get tire entries so many … vehicle
+entries … whatever the new items we are receiving we need to log … remarks if
+possible pic". Their answers:
+- Technician (Field app, **Items** tab): tyres, vehicles, tools. The owner
+  (Admin app **Items** tab, website Items under More) logs those plus
+  **Other**, which takes any name.
+- **No approval**: a save goes straight into `item_register`. A technician
+  can delete their own entry for 24 h (RLS); the owner can delete anything.
+- Tyres are logged **per lot**: size, brand/pattern, spec/test code, quantity,
+  and optional serial/DOT numbers (a mismatch with the quantity is warned,
+  not blocked).
+- **In and Out** both. "On site" = In − Out per item (`onSite()` in
+  `lib/services/item_register.dart`). Items are matched however they were
+  typed (235/55R19 = 235/55 R19; MH 12 AB = MH12AB). A vehicle always counts
+  as one. Out with no In is flagged.
+- Photos (up to 6) go in the private `item-photos` bucket at
+  `yyyy-mm/client_id/n.ext`, scaled to 1600 px. They are shown through
+  1-hour signed links. Camera via `image_picker` (Android); a file picker on
+  the web.
+- No prices anywhere. Migration `20261210150000_item_register.sql` (the owner
+  runs it in the SQL editor). Until it runs, the screens say the register is
+  not set up.
+- This overrides "no photos" from the 9 Dec field-app brief.
+
 ## Instruments → Schematic (8 Dec 2026; reviewer's rework 9 Dec 2026)
 Reads left → right: Vehicle → Vehicle Buses → Sensors → Loggers & ECU →
 Display & Power. Wiring geometry lives in `schematic_router.dart` (pure

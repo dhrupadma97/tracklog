@@ -272,6 +272,14 @@ class _WideScaffoldState extends State<_WideScaffold> {
         branch: 16,
         badge: FieldSubmissionService.instance.pendingCount,
       ));
+      // 4c. Items in / out - the tyre / vehicle / tool register (10 Dec
+      // 2026), writers only like Approvals.
+      items.add(const _NavItem(
+        icon: Icons.inventory_2_outlined,
+        activeIcon: Icons.inventory_2,
+        label: 'Items',
+        branch: 17,
+      ));
     }
 
     // 5. Settings

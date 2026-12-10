@@ -69,10 +69,11 @@ class _AppNavigationState extends State<AppNavigation>
 
   bool get _web => widget.web ?? kIsWeb;
 
-  /// The Android app's bar, by branch: Projects, Approvals, Muster, Settings.
-  /// Approvals is only in [_tabs] for a writer, so anyone else gets three.
+  /// The Android app's bar, by branch: Projects, Approvals, Muster, Items,
+  /// Settings (Items added 10 Dec 2026). Approvals and Items are only in
+  /// [_tabs] for a writer, so anyone else gets three.
   /// No More: the app has these and nothing else.
-  static const _appBarBranches = [10, 16, 13, 5];
+  static const _appBarBranches = [10, 16, 13, 17, 5];
 
   /// The website's narrow bar, by branch: Projects, Approvals, Muster,
   /// Analyser, then More with the rest.
@@ -145,6 +146,14 @@ class _AppNavigationState extends State<AppNavigation>
         label: 'Approvals',
         branchIndex: 16,
         badges: [FieldSubmissionService.instance.pendingCount],
+      ));
+      // 4c. Items in / out - the tyre / vehicle / tool register, writers
+      // only (10 Dec 2026).
+      list.add(const _TabSpec(
+        icon: 'inventory_2_outlined',
+        selectedIcon: 'inventory_2',
+        label: 'Items',
+        branchIndex: 17,
       ));
     }
 

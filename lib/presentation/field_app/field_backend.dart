@@ -17,6 +17,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../services/engineer_auth_service.dart';
 import '../../services/field_submission.dart';
 import '../../services/field_submission_service.dart';
+import '../../services/item_photo_picker.dart';
+import '../../services/item_register.dart';
 import '../../services/project_catalog.dart';
 import '../../services/project_registry.dart';
 import '../../services/project_status_service.dart';
@@ -71,6 +73,12 @@ abstract class FieldBackend {
   /// Entries the database refused for good, shown until removed.
   Future<List<FieldRefusal>> refused();
   Future<void> discardRefused(String clientId);
+
+  /// The tyre / vehicle / tool register (the Items tab).
+  ItemRegisterStore get items;
+
+  /// Takes or picks a photo for an Items entry.
+  Future<ItemPhoto?> pickPhoto({required bool camera});
 }
 
 /// What kind of failure, so it can be said in plain words.
@@ -286,6 +294,12 @@ class LiveFieldBackend implements FieldBackend {
 
   @override
   Future<void> discardRefused(String clientId) => _svc.discardRefused(clientId);
+
+  @override
+  ItemRegisterStore get items => LiveItemRegisterStore.instance;
+
+  @override
+  Future<ItemPhoto?> pickPhoto({required bool camera}) => pickItemPhoto(camera: camera);
 }
 
 /// Active programmes first, then paused, then upcoming; closed ones are not

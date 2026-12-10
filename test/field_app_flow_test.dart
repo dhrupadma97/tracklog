@@ -14,6 +14,9 @@ import 'package:tracklog/services/field_submission.dart';
 import 'package:tracklog/services/field_submission_service.dart'
     show FieldAccess, FieldRefusal, FieldRefusalReason;
 import 'package:tracklog/services/project_catalog.dart';
+import 'package:tracklog/services/item_register.dart' show ItemDirection, ItemKind, ItemPhoto, ItemRegisterStore, RegisterItem;
+
+import 'fake_item_store.dart';
 
 /// TrackLog Field, screen by screen, at phone sizes, in English and Hindi
 /// (9 Dec 2026). Overflow only shows up in widget tests, and the test font
@@ -191,6 +194,19 @@ class FakeBackend implements FieldBackend {
   @override
   Future<void> discardRefused(String clientId) async =>
       refusedList = refusedList.where((r) => r.sub.clientId != clientId).toList();
+
+  final FakeItemStore itemStore = FakeItemStore(now: () => _now);
+
+  @override
+  ItemRegisterStore get items => itemStore;
+
+  int photosTaken = 0;
+
+  @override
+  Future<ItemPhoto?> pickPhoto({required bool camera}) async {
+    photosTaken++;
+    return ItemPhoto(kTinyPng, 'png');
+  }
 }
 
 FieldSubmission _row(String id, DateTime day, FieldStatus status,
@@ -232,7 +248,7 @@ Future<FieldLangController> _pump(WidgetTester t, FakeBackend b, Size size, Fiel
 /// The list on the tab showing (rows are built lazily, so a row below the
 /// fold is not in the tree until scrolled to).
 Finder? _visibleList() {
-  for (final k in ['mine-list', 'week-list', 'entry-list']) {
+  for (final k in ['mine-list', 'week-list', 'entry-list', 'items-list']) {
     final f = find.descendant(of: find.byKey(Key(k)), matching: find.byType(Scrollable));
     if (f.evaluate().isNotEmpty) return f.first;
   }
@@ -919,5 +935,146 @@ void main() {
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     await t.pump();
     expect(scaled(), closeTo(20 * 1.1 * 0.75, 0.001));
+  });
+
+  // ── Items in / out (10 Dec 2026) ─────────────────────────────────────────
+  group('items', () {
+    Future<void> type(WidgetTester t, String key, String text) async {
+      final f = find.byKey(Key(key));
+      await _reveal(t, f);
+      await t.enterText(f, text);
+      await t.pump();
+    }
+
+    Future<void> openItems(WidgetTester t) async {
+      await t.tap(find.byKey(const Key('tab-items')));
+      await _settle(t, 4);
+    }
+
+    for (final size in _sizes) {
+      for (final lang in FieldLang.values) {
+        testWidgets('a tyre lot with serials and a photo goes straight in · ${_desc(size, lang)}', (t) async {
+          final b = FakeBackend();
+          final s = FieldStrings(lang);
+          await _pump(t, b, size, lang);
+          await openItems(t);
+          expect(find.text(s.itemsTitle), findsOneWidget);
+          expect(await _seek(t, find.text(s.noItemsYet)), findsOneWidget);
+          // Only the technician's three kinds; no price anywhere.
+          expect(find.byKey(const Key('item-kind-other')), findsNothing);
+          await type(t, 'item-size', '235/55 r19');
+          await type(t, 'item-name', 'Assurance');
+          await type(t, 'item-spec', 'TC-114');
+          for (var i = 0; i < 3; i++) {
+            await _tap(t, 'item-qty-plus');
+          }
+          await type(t, 'item-serials', 'A1, A2\nA3, A3, A4');
+          await type(t, 'item-party', 'Goodyear Pune');
+          await _tap(t, 'item-camera');
+          expect(find.byKey(const Key('item-photo-0')), findsOneWidget);
+          await type(t, 'item-remarks', 'One with a cut on the sidewall');
+          await _tap(t, 'item-save');
+          expect(t.takeException(), isNull);
+
+          final saved = b.itemStore.items.single;
+          expect(saved.kind, ItemKind.tyre);
+          expect(saved.direction, ItemDirection.inward);
+          expect(saved.tyreSize, '235/55 r19');
+          expect(saved.quantity, 4);
+          expect(saved.serials, ['A1', 'A2', 'A3', 'A4'], reason: 'each number once');
+          expect(saved.party, 'Goodyear Pune');
+          expect(saved.source, 'field');
+          expect(saved.createdName, b.accountName);
+          expect(saved.photos, hasLength(1));
+          expect(saved.entryDate, _today);
+          expect(find.text(s.itemSaved), findsOneWidget);
+          // The form is clear for the next lot; the lot is in the list.
+          expect(find.byKey(const Key('item-photo-0')), findsNothing);
+          expect(await _seek(t, find.byKey(Key('item-row-${saved.clientId}'))), findsOneWidget);
+          expect(find.textContaining('₹'), findsNothing);
+        });
+      }
+    }
+
+    testWidgets('nothing saved until it can be told apart; serials not one per tyre is a warning', (t) async {
+      final b = FakeBackend();
+      const s = FieldStrings(FieldLang.en);
+      await _pump(t, b, const Size(360, 780), FieldLang.en);
+      await openItems(t);
+      await _tap(t, 'item-save');
+      expect(b.itemStore.addCalls, 0);
+      expect(find.text(s.needSize), findsOneWidget);
+      await type(t, 'item-size', '205/60 R16');
+      expect(find.byKey(const Key('item-problems')), findsNothing);
+      await type(t, 'item-serials', 'X1, X2');
+      expect(find.text(s.serialCountOff(2, '1')), findsOneWidget);
+      // A tool needs its name; a vehicle its number or model.
+      await _tap(t, 'item-kind-tool');
+      await _tap(t, 'item-save');
+      expect(find.text(s.needToolName), findsOneWidget);
+      await _tap(t, 'item-kind-vehicle');
+      await _tap(t, 'item-save');
+      expect(find.text(s.needVehicle), findsOneWidget);
+      expect(b.itemStore.addCalls, 0);
+    });
+
+    testWidgets('a vehicle sent out: number in capitals, one vehicle, sent to', (t) async {
+      final b = FakeBackend();
+      const s = FieldStrings(FieldLang.hi);
+      await _pump(t, b, const Size(360, 780), FieldLang.hi);
+      await openItems(t);
+      await _tap(t, 'item-dir-out');
+      await _tap(t, 'item-kind-vehicle');
+      expect(find.text(s.toWhom), findsOneWidget);
+      await type(t, 'item-reg', 'mh 12 ab 1234');
+      await type(t, 'item-name', 'Nexon EV');
+      await type(t, 'item-odo', '12,450');
+      await _tap(t, 'item-save');
+      final v = b.itemStore.items.single;
+      expect(v.direction, ItemDirection.outward);
+      expect(v.regNumber, 'MH 12 AB 1234');
+      expect(v.quantity, 1);
+      expect(v.odometerKm, 12450);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('no signal: the entry stays typed; the retry is saved once', (t) async {
+      final b = FakeBackend();
+      const s = FieldStrings(FieldLang.en);
+      await _pump(t, b, const Size(360, 780), FieldLang.en);
+      await openItems(t);
+      await _tap(t, 'item-kind-tool');
+      await type(t, 'item-name', 'Torque wrench');
+      b.itemStore.failNextAdd = Exception('SocketException: Failed host lookup');
+      await _tap(t, 'item-save');
+      expect(find.text(s.itemNeedsSignal), findsOneWidget);
+      expect(b.itemStore.items, isEmpty);
+      expect(await _seek(t, find.text('Torque wrench')), findsOneWidget);
+      await _tap(t, 'item-save');
+      expect(b.itemStore.items.single.name, 'Torque wrench');
+      expect(b.itemStore.addCalls, 2);
+    });
+
+    testWidgets('own entry from today can be deleted; someone else\'s cannot', (t) async {
+      final b = FakeBackend();
+      RegisterItem row(String id, String by) => RegisterItem(
+            clientId: id,
+            entryDate: _today,
+            direction: ItemDirection.inward,
+            kind: ItemKind.tool,
+            name: 'Jack $id',
+            createdBy: by,
+            createdAt: _now.subtract(const Duration(hours: 2)),
+          );
+      b.itemStore.items.addAll([row('mine', 'me'), row('theirs', 'owner')]);
+      await _pump(t, b, const Size(360, 780), FieldLang.en);
+      await openItems(t);
+      expect(await _seek(t, find.byKey(const Key('item-row-mine'))), findsOneWidget);
+      expect(find.byKey(const Key('item-delete-theirs')), findsNothing);
+      await _tap(t, 'item-delete-mine');
+      await t.tap(find.byKey(const Key('item-delete-yes')));
+      await _settle(t, 4);
+      expect(b.itemStore.items.map((i) => i.clientId), ['theirs']);
+    });
   });
 }

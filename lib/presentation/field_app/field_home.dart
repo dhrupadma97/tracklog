@@ -6,12 +6,14 @@ import '../../services/field_submission.dart';
 import '../../services/field_submission_service.dart' show FieldRefusal;
 import 'field_backend.dart';
 import 'field_entry_form.dart';
+import 'field_items.dart';
 import 'field_my_entries.dart';
 import 'field_scope.dart';
 import 'field_week.dart';
 import 'field_widgets.dart';
 
-/// Two tabs: Today (the day's entry) and My entries. Holds what both read,
+/// Four tabs: Today (the day's entry), Week, My entries and Items (the
+/// tyre / vehicle / tool register, 10 Dec 2026). Holds what they read,
 /// and sends anything left on the phone on start, on resume, when the
 /// signal comes back, and on pull-to-refresh.
 class FieldHome extends StatefulWidget {
@@ -238,6 +240,7 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
                 onRefresh: _sync,
                 onCorrect: _correct,
               ),
+              FieldItems(programmes: _programmes, store: _backend.items, picker: _backend.pickPhoto),
             ]),
           ),
         ]),
@@ -262,6 +265,11 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
               icon: const Icon(Icons.list_alt_outlined, size: 30),
               selectedIcon: const Icon(Icons.list_alt, size: 30),
               label: s.tabMine),
+          NavigationDestination(
+              key: const Key('tab-items'),
+              icon: const Icon(Icons.inventory_2_outlined, size: 30),
+              selectedIcon: const Icon(Icons.inventory_2, size: 30),
+              label: s.tabItems),
         ],
       ),
     );

@@ -29,6 +29,7 @@ import '../presentation/test_cases_screen/test_cases_screen.dart';
 import '../presentation/reconcile_screen/reconcile_screen.dart';
 import '../presentation/approvals_screen/approvals_screen.dart';
 import '../presentation/approvals_screen/field_account_guard.dart';
+import '../presentation/item_register_screen/item_register_screen.dart';
 
 class AppRoutes {
   static const String initial = '/';
@@ -59,6 +60,8 @@ class AppRoutes {
   static const String reconcile = '/reconcile-screen';
   // Entries from the TrackLog Field app, waiting for the owner (branch 16).
   static const String approvals = '/approvals-screen';
+  // Items in / out: the tyre / vehicle / tool register (branch 17).
+  static const String itemRegister = '/item-register-screen';
 }
 
 
@@ -396,6 +399,17 @@ final GoRouter appRouter = GoRouter(
             GoRoute(
               path: AppRoutes.approvals,
               builder: (context, state) => const ApprovalsScreen(),
+            ),
+          ],
+        ),
+        // Branch 17: Items in / out - the tyre / vehicle / tool register
+        // (10 Dec 2026). Writers only, like Approvals; technicians log from
+        // the TrackLog Field app.
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: AppRoutes.itemRegister,
+              builder: (context, state) => const ItemRegisterScreen(),
             ),
           ],
         ),

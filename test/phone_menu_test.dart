@@ -10,8 +10,9 @@ import 'package:tracklog/widgets/app_navigation.dart';
 
 /// The bottom bar under 900 px (9 Dec 2026, the owner).
 ///
-/// The Android Admin app: Projects, Approvals (writers only), Muster and
-/// Settings, nothing else, on the light theme ("admin apk is very cluttered
+/// The Android Admin app: Projects, Approvals and Items (writers only),
+/// Muster and Settings, nothing else (Items added 10 Dec 2026), on the light
+/// theme ("admin apk is very cluttered
 /// ... I dont want all options").
 ///
 /// The website in a narrow window: Projects, Approvals (writers only),
@@ -42,6 +43,7 @@ const _branchPaths = [
   AppRoutes.dailyLog, // 14 History
   AppRoutes.reconcile, // 15
   AppRoutes.approvals, // 16
+  AppRoutes.itemRegister, // 17 Items
 ];
 
 GoRouter _router(NavRole role, {required bool web}) => GoRouter(
@@ -129,7 +131,7 @@ void main() {
 
     // ── The Android Admin app ────────────────────────────────────────────
 
-    testWidgets('app $at: a writer has Projects, Approvals with its count, Muster, Settings',
+    testWidgets('app $at: a writer has Projects, Approvals with its count, Muster, Items, Settings',
         (tester) async {
       await _open(tester, size, writer);
       FieldSubmissionService.instance.pendingCount.value = 3;
@@ -137,11 +139,11 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(_labelsInOrder(tester, 'nav-bar-', byX: true),
-          ['Projects', 'Approvals', 'Muster', 'Settings']);
+          ['Projects', 'Approvals', 'Muster', 'Items', 'Settings']);
       // Nothing else: no More, no Analyser.
       expect(_bar('More'), findsNothing);
       expect(_bar('Analyser'), findsNothing);
-      for (final label in ['Projects', 'Approvals', 'Muster', 'Settings']) {
+      for (final label in ['Projects', 'Approvals', 'Muster', 'Items', 'Settings']) {
         expect(tester.getSize(_bar(label)).width, greaterThanOrEqualTo(60), reason: label);
         expect(find.descendant(of: _bar(label), matching: find.text(label)), findsOneWidget);
       }
@@ -173,6 +175,7 @@ void main() {
         ('Muster', AppRoutes.muster),
         ('Settings', AppRoutes.settings),
         ('Approvals', AppRoutes.approvals),
+        ('Items', AppRoutes.itemRegister),
         ('Projects', AppRoutes.projectSelection),
       ]) {
         await tester.tap(_bar(label));
@@ -226,6 +229,7 @@ void main() {
         'History',
         'Tracks',
         'Manual Entry',
+        'Items',
         'Settings',
         'Admin',
         'Updates',
