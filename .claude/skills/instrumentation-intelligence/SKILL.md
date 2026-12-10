@@ -58,8 +58,8 @@ for CANoe/CANape but a GL1000 logger can't join an FD bus") and **answer queries
   PT CAN / Body CAN by name; Kvaser (not always connected) and IMU off the schematic, both still
   in the catalog; power drawn as wires (Car 12 V → one PDB → Raptor, GL2000, HUF, Display; VBOX on its own
   `vbox_power` battery); channels listed INSIDE the Raptor, GL2000 and OBD cards (`PortBlock`), wires
-  ending at the border; 120 Ω chips at EVERY CAN connection from the OBD on (owner, 2026-12-09;
-  `Termination`), none on bus cards; "Before flashing the Raptor" notes on the canvas.
+  ending at the border; ONE 120 Ω chip per CAN line, at the end it starts from (owner, 2026-12-09
+  / 2026-12-10 "only one side 120 ohms is enough"; `Termination`), none on bus cards; "Before flashing the Raptor" notes on the canvas.
 - **Raptor CAN channels** (Dhrupad 2026-12-08): CAN 1 = PT CAN in AND the Raptor's output CAN to
   the GL2000 (a Raptor → GL2000 "Output · CAN 1" wire in PT CAN's colour); CAN 2 = HUF TMS_CAN;
   CAN 3 = Display; CAN 4 = Body CAN. Stored on the wire as `SchematicConnection.toPort` /

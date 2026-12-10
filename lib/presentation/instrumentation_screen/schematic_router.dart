@@ -24,9 +24,9 @@
 //    channel's row (the reviewer: "CAN channels should be denoted inside the
 //    raptor block and the connections lines to be terminated at the block
 //    borders");
-//  • every CAN connection has a 120 Ω terminator at both ends, from the
-//    vehicle OBD on ([Termination]); a bus card, being the bus itself,
-//    carries none.
+//  • every CAN line has ONE 120 Ω terminator, at the end it starts from
+//    (the vehicle OBD for PT / Body CAN) ([Termination]); a bus card,
+//    being the bus itself, carries none.
 
 import 'dart:math' as math;
 import 'dart:ui';
@@ -120,7 +120,7 @@ class PortBlock {
           .firstOrNull;
 }
 
-/// One end of a CAN connection, where a 120 Ω terminating resistor
+/// The end of a CAN line where its one 120 Ω terminating resistor
 /// belongs. [channel] is the row on a [PortBlock] card; null on a plain card.
 class Termination {
   final String nodeId;
@@ -141,7 +141,7 @@ class SchematicRoutes {
   /// Cards that list their channels, by node id.
   final Map<String, PortBlock> blocks;
 
-  /// Where each device CAN line needs its 120 Ω terminators.
+  /// Where each device CAN line has its one 120 Ω terminator.
   final List<Termination> terminations;
 
   const SchematicRoutes(this.trunks, this.crossings,
@@ -504,11 +504,13 @@ SchematicRoutes routeSchematic({
       blocks: blocks, terminations: _terminations(order, connections, byId, blocks));
 }
 
-/// A 120 Ω terminator at every CAN connection, both ends, starting at the
-/// vehicle OBD (the owner, 9 Dec 2026: "for all different connections there
-/// should be 120 ohms. starting from vehicle OBD"). A bus card is the bus
-/// itself, not a device on it, so it carries none. On a card that lists its
-/// channels, each terminator sits on its channel's row.
+/// One 120 Ω terminator per CAN line, at the end it starts from (the owner,
+/// 9 Dec 2026: "for all different connections there should be 120 ohms.
+/// starting from vehicle OBD"; 10 Dec 2026: "only one side 120 ohms is
+/// enough"). A bus card is the bus itself, not a device on it, so it carries
+/// none: a wire leaving one is the line the OBD already terminates. A line
+/// that splits to two devices (TMS_CAN) still has one. On a card that lists
+/// its channels, the terminator sits on its channel's row.
 List<Termination> _terminations(List<_Build> order, List<SchematicConnection> connections,
     Map<String, SchematicNode> byId, Map<String, PortBlock> blocks) {
   bool isBusCard(String id) =>
@@ -542,7 +544,6 @@ List<Termination> _terminations(List<_Build> order, List<SchematicConnection> co
           : c.label.trim();
       final stacked = t.kind == _Kind.vertical;
       add(c.fromNodeId, c.fromPort, network, rightEdge: stacked ? null : t.srcRight);
-      add(c.toNodeId, c.toPort, network, rightEdge: stacked ? null : !t.tgtLeft);
     }
   }
   return out;

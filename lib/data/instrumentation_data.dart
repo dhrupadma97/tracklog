@@ -1012,7 +1012,8 @@ final VehicleProfile tataBetaProfile = VehicleProfile(
   // the schematic — both stay in the instrument list. CANoe is off it too
   // (8 Dec 2026). The owner the same evening: one common distribution box,
   // 12 V from the car, powers everything except the VBOX, which has its own
-  // battery; and 120 Ω at every CAN connection, starting at the vehicle OBD.
+  // battery; and 120 Ω on every CAN line, starting at the vehicle OBD. On
+  // 10 Dec 2026: one side only, at the end the line starts from.
   schematicNodes: [
     // ── Vehicle, buses ──
     // Its CAN pins are its channels (pinout above): PT CAN 7/15, Body 8/9.

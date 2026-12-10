@@ -1520,9 +1520,9 @@ class _SchematicTabState extends State<_SchematicTab>
               'line means it only crosses. The Raptor and the GL2000 list '
               'their channels inside the box; each wire ends at its channel. '
               'Red = 12 V power: the car feeds one distribution box, which '
-              'powers everything but the VBOX (own battery). 120 Ω = a '
-              'terminating resistor at that CAN connection, from the vehicle '
-              'OBD on. Tap a box to light up its wires.',
+              'powers everything but the VBOX (own battery). 120 Ω = the '
+              'one terminating resistor on that CAN line, at the end it '
+              'starts from. Tap a box to light up its wires.',
               style: GoogleFonts.spaceGrotesk(
                 fontSize: 10,
                 height: 1.35,
@@ -1662,8 +1662,8 @@ class _SchematicTabState extends State<_SchematicTab>
 
   /// One card on the canvas. A bus card takes its bus colour, so the card and
   /// its wires read as one thing; the Raptor and the GL2000 list their
-  /// channels inside ([PortBlock]); a "120 Ω" chip marks the end of a CAN line
-  /// that needs its terminator there; while a card is selected, cards it is
+  /// channels inside ([PortBlock]); a "120 Ω" chip marks the one end of a CAN
+  /// line that carries its terminator; while a card is selected, cards it is
   /// not wired to fade back.
   Widget _schematicCard(SchematicNode node, Offset c, SchematicRoutes routes) {
     final block = routes.blocks[node.id];
@@ -3783,7 +3783,7 @@ class _TerminatorChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Tooltip(
-        message: '120 Ω terminating resistor: one end of the $network line',
+        message: '120 Ω terminating resistor: the only one on the $network line',
         child: Container(
           key: const ValueKey('terminator-120'),
           padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
@@ -3808,7 +3808,7 @@ class _FlashingNotes extends StatelessWidget {
   static const List<String> points = [
     'Remove all Raptor CAN connections (CAN 1–4) before flashing.',
     'Connect the flashing interface (Kvaser) to the Raptor alone, and check '
-        'that line has 120 Ω termination: about 60 Ω across CAN H and CAN L, '
+        'that line has 120 Ω termination: about 120 Ω across CAN H and CAN L, '
         'power off.',
     'Keep the Raptor on a steady 12 V from the PDB during the flash; then '
         'reconnect CAN 1–4 and check each channel.',

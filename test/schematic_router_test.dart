@@ -4,7 +4,7 @@
 // notes (9 Dec 2026): PT CAN / Body CAN by name, the loggers' channels listed
 // inside their boxes with each wire ending at the border, power wires drawn,
 // the car feeding one distribution box that powers all but the VBOX (own
-// battery), 120 Ω at every CAN connection from the vehicle OBD on,
+// battery), one 120 Ω per CAN line at the end it starts from (OBD first),
 // no Kvaser or IMU, and the flashing notes on the canvas.
 
 import 'dart:math' as math;
@@ -272,15 +272,25 @@ void main() {
             {'TMS_CAN', 'Output · CAN 1'});
       });
 
-      test('120 Ω at every CAN connection, from the vehicle OBD on; none on power', () {
-        expect({for (final t in routes.terminations) (t.nodeId, t.channel)}, {
-          ('obd_port', 'Pin 7/15'), ('obd_port', 'Pin 8/9'),
-          ('raptor', 'CAN 1'), ('raptor', 'CAN 2'), ('raptor', 'CAN 3'), ('raptor', 'CAN 4'),
-          ('gl2000', 'CAN 1'), ('gl2000', 'CAN 2'), ('gl2000', 'CAN 3'), ('gl2000', 'CAN 4'),
-          ('huf', null), ('display', null), ('vbox', null),
+      test('one 120 Ω per CAN line, at the end it starts from; none on power', () {
+        // The owner, 10 Dec 2026: "only one side 120 ohms is enough".
+        final ends = [for (final t in routes.terminations) (t.nodeId, t.channel)];
+        expect(ends.toSet(), {
+          ('obd_port', 'Pin 7/15'), // PT CAN → Raptor CAN 1, GL2000 CAN 1
+          ('obd_port', 'Pin 8/9'), // Body CAN → Raptor CAN 4, GL2000 CAN 2
+          ('huf', null), // TMS_CAN → Raptor CAN 2, GL2000 CAN 3
+          ('raptor', 'CAN 3'), // Display CAN → Display
+          ('raptor', 'CAN 1'), // Output · CAN 1 → GL2000 CAN 1
+          ('vbox', null), // VBOX CAN → GL2000 CAN 4
         });
-        expect(routes.terminationAt('gl2000', 'CAN 3')!.network, 'TMS_CAN');
+        expect(ends.length, ends.toSet().length, reason: 'one chip per end');
+        expect(routes.terminationAt('huf')!.network, 'TMS_CAN');
+        expect(routes.terminationAt('raptor', 'CAN 3')!.network, 'Display CAN');
         expect(routes.terminationAt('obd_port', 'Pin 7/15')!.network, 'PT CAN');
+        for (final ch in ['CAN 1', 'CAN 2', 'CAN 3', 'CAN 4']) {
+          expect(routes.terminationAt('gl2000', ch), isNull, reason: 'far end of $ch');
+        }
+        expect(routes.terminationAt('display'), isNull, reason: 'far end');
         expect(routes.terminationAt('raptor', '12 V'), isNull, reason: 'power');
         expect(routes.terminationAt('can1_bus'), isNull, reason: 'the bus itself');
       });
