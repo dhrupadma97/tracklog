@@ -616,15 +616,21 @@ class PoCard extends StatelessWidget {
     // Spent POs are stated as spent: "we don't know" would be wrong, there
     // is nothing left.
     if (poIsClosed(po)) {
+      // Cancelled (10 Dec 2026) is closed too, but not "used up": it was
+      // stopped with value left on it, and is said so.
+      final cancelled =
+          (po['po_status'] as String? ?? '').toLowerCase().trim() == 'cancelled';
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const SizedBox(height: 4),
         head(
-            Icons.check_circle_outline_rounded,
+            cancelled ? Icons.cancel_outlined : Icons.check_circle_outline_rounded,
             kPoMuted,
-            total > 0
-                ? 'Used up: nothing left to book against'
-                : 'Used up: nothing left to book against. No PO value '
-                    'recorded, so its spend cannot be totalled.',
+            cancelled
+                ? 'Cancelled: nothing more is booked on it'
+                : total > 0
+                    ? 'Used up: nothing left to book against'
+                    : 'Used up: nothing left to book against. No PO value '
+                        'recorded, so its spend cannot be totalled.',
             kPoSoft),
         if (list.isNotEmpty) ...[
           const SizedBox(height: 6),

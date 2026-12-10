@@ -1,7 +1,7 @@
 name: tracklog
 description: A new Flutter project.
 publish_to: none
-version: 1.72.0+88
+version: 1.73.0+89
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -57,7 +57,9 @@ flutter:
   assets:
     - assets/
     - assets/images/
-    - assets/documents/
+    # assets/documents/ is no longer shipped (10 Dec 2026): it held real PO and
+    # invoice PDFs for the old attachments card, public in the web bundle.
+    # The files stay in the repo for test/natrax_invoice_parser_test.dart.
   # CRITICAL ASSET MANAGEMENT RULES:
   # - DO NOT ADD NEW ASSET DIRECTORIES (assets/svg/, assets/icons/, etc.)
   # - ONLY USE EXISTING AND ITEMS AVAILABLE IN THE DIRECTORIES LISTED ABOVE (assets/, assets/images/)

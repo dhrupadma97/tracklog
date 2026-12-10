@@ -337,6 +337,10 @@ class _MusterScreenState extends State<_MusterScreenBody> {
             (p) => (p['po_number'] as String? ?? '').trim() == next);
         if (stillOffered) return next;
       }
+      // The positions are read, and no PO has days left (or all are closed
+      // or cancelled): the day waits for a PO rather than overrunning a
+      // full one (the owner, 10 Dec 2026).
+      if (_positions.isNotEmpty && next == null) return kWaitingForPo;
     }
     final active = list.firstWhere(
       (p) => (p['po_status'] as String? ?? '') == 'active',
@@ -412,6 +416,9 @@ class _MusterScreenState extends State<_MusterScreenBody> {
         workshopPos: options(_workshopPos),
         defaultWorkshopPo: _defaultPoFor(MusterKind.workshop),
         manpowerPoStanding: (po) {
+          if (po == kWaitingForPo) {
+            return 'No manpower PO has days left: these days wait for the next PO.';
+          }
           final p = _positionFor(po);
           if (p == null || !p.isComplete) return 'Days not set on PO $po yet.';
           final left = p.daysLeft;
@@ -629,6 +636,7 @@ class _MusterScreenState extends State<_MusterScreenBody> {
       // PO figure the next booking needs — days left on the manpower PO it
       // draws — with the way to the tracker beside it.
       EntranceReveal(child: _monthStrip(scans)),
+      if (_waitingDays.isNotEmpty) _waitingCard(),
       if (MusterService.instance.entriesTableMissing) _entriesMissingNote(),
       const SizedBox(height: 8),
       if (all.isEmpty) _emptyRegister() else _registerSummary(all),
@@ -686,6 +694,117 @@ class _MusterScreenState extends State<_MusterScreenBody> {
           const SliverPadding(padding: EdgeInsets.only(bottom: 110)),
       ],
     );
+  }
+
+  /// Manpower and dead-weight days booked while no PO had days left
+  /// ([kWaitingForPo]), oldest first.
+  List<MusterDay> get _waitingDays => [
+        for (final d in _days)
+          if (d.poNumber.trim() == kWaitingForPo) d,
+      ]..sort((a, b) => a.date.compareTo(b.date));
+
+  bool _movingWaiting = false;
+
+  /// The days waiting for a PO, said plainly, with the way to put them on
+  /// the new PO once it is in the PO Tracker (the owner, 10 Dec 2026: "dont
+  /// book the days consider as a pending and waiting for PO").
+  Widget _waitingCard() {
+    final days = _waitingDays;
+    final manDays = days
+        .where((d) => d.kind == MusterKind.manpower)
+        .fold<int>(0, (s, d) => s + d.headCount);
+    final d = DateFormat('d MMM yyyy');
+    final span = days.length == 1
+        ? d.format(days.first.date)
+        : '${d.format(days.first.date)} – ${d.format(days.last.date)}';
+    final next = MusterService.instance.nextManpowerPo(_positions);
+    final nextPos = next == null ? null : _positionFor(next);
+    return Container(
+      key: const ValueKey('muster-waiting-card'),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: _amber.withAlpha(18),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _amber.withAlpha(110)),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(Icons.hourglass_top_rounded, size: 18, color: _amber),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('$manDays man-day${manDays == 1 ? '' : 's'} waiting for a PO',
+                style: GoogleFonts.spaceGrotesk(
+                    color: _mc.text, fontSize: 13.5, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 3),
+            Text(
+                '$span. Kept in the muster, not booked on any PO. '
+                '${next == null ? 'Add the new manpower PO in the PO Tracker, then move them onto it here.' : 'PO $next has days left now.'}',
+                style: GoogleFonts.spaceGrotesk(
+                    color: _mc.textSoft, fontSize: 11.5, height: 1.4)),
+          ]),
+        ),
+        if (next != null) ...[
+          const SizedBox(width: 10),
+          TextButton(
+            onPressed: _movingWaiting
+                ? null
+                : () => _moveWaitingOnto(next, nextPos, manDays),
+            style: TextButton.styleFrom(foregroundColor: _teal),
+            child: Text(_movingWaiting ? 'Moving…' : 'Move onto PO $next',
+                style: GoogleFonts.spaceGrotesk(fontWeight: FontWeight.w800, fontSize: 12.5)),
+          ),
+        ],
+      ]),
+    );
+  }
+
+  Future<void> _moveWaitingOnto(String po, ManpowerPosition? p, int manDays) async {
+    final left = p == null || !p.isComplete ? null : p.daysLeft;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _mc.panel,
+        title: Text('Move $manDays man-day${manDays == 1 ? '' : 's'} onto PO $po?',
+            style: GoogleFonts.spaceGrotesk(
+                color: _mc.text, fontSize: 16, fontWeight: FontWeight.w800)),
+        content: Text(
+            '${left == null ? 'Its contracted days are not set yet.' : 'It has ${left.toStringAsFixed(0)} day${left.round() == 1 ? '' : 's'} left'
+                '${left < manDays ? ', fewer than these: it will go over by ${(manDays - left).toStringAsFixed(0)}.' : '.'}'}'
+            ' A day it already has is left where it is.',
+            style: GoogleFonts.spaceGrotesk(color: _mc.textSoft, fontSize: 13, height: 1.5)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text('Cancel', style: GoogleFonts.spaceGrotesk(color: _muted))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('Move',
+                  style: GoogleFonts.spaceGrotesk(color: _teal, fontWeight: FontWeight.w800))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _movingWaiting = true);
+    String message;
+    try {
+      var moved = 0;
+      final skipped = <String>[];
+      for (final kind in const [MusterKind.manpower, MusterKind.deadweight]) {
+        final r = await MusterService.instance
+            .moveDays(from: kWaitingForPo, to: po, kind: kind);
+        moved += r.moved;
+        skipped.addAll(r.skipped);
+      }
+      message = 'Moved $moved day${moved == 1 ? '' : 's'} onto PO $po.'
+          '${skipped.isEmpty ? '' : ' ${skipped.length} left waiting: PO $po already has those dates.'}';
+    } catch (e) {
+      message = "Couldn't move the days. Check the connection and try again.";
+    }
+    if (!mounted) return;
+    setState(() => _movingWaiting = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    await _load();
   }
 
   Widget _monthStrip(Map<String, FillScan>? scans) {
@@ -1042,12 +1161,12 @@ class _MusterScreenState extends State<_MusterScreenBody> {
                 : (emptyManpowerDay ? _amber : _teal);
     final what = switch (d.kind) {
       MusterKind.workshop => 'Workshop · PO ${d.poNumber}',
-      MusterKind.deadweight => 'Dead weight 250 kg · PO ${d.poNumber}',
+      MusterKind.deadweight => 'Dead weight 250 kg · ${musterPoLabel(d.poNumber)}',
       MusterKind.other => '${d.item}'
           '${d.quantity == 1 ? '' : ' × ${_qty(d.quantity)}'}'
           '${d.amount == null ? '' : ' · ${_inr.format(d.amount)}'}'
-          '${d.poNumber.isEmpty ? '' : ' · PO ${d.poNumber}'}',
-      _ => '${d.headCount} on site · PO ${d.poNumber}',
+          '${d.poNumber.isEmpty ? '' : ' · ${musterPoLabel(d.poNumber)}'}',
+      _ => '${d.headCount} on site · ${musterPoLabel(d.poNumber)}',
     };
     return GestureDetector(
       onTap: onTap,
@@ -1493,7 +1612,10 @@ class _MusterScreenState extends State<_MusterScreenBody> {
                     final st = (p['po_status'] as String? ?? '');
                     return DropdownMenuItem(
                       value: n,
-                      child: Text('PO $n${st == 'active' ? '' : ' ($st)'}',
+                      child: Text(
+                          n == kWaitingForPo
+                              ? 'Waiting for PO'
+                              : 'PO $n${st == 'active' ? '' : ' ($st)'}',
                           style: GoogleFonts.spaceGrotesk(
                               color: _mc.text, fontSize: 13)),
                     );
@@ -2321,12 +2443,18 @@ class _MusterScreenState extends State<_MusterScreenBody> {
     final colour = isWorkshop ? _amber : _teal;
     // Matches the card headings verbatim, so the hint names something the
     // eye can actually find on the page behind the sheet.
-    final title = isWorkshop ? 'Workshop · PO $po' : 'PO $po';
+    final waiting = po == kWaitingForPo;
+    final title = isWorkshop
+        ? 'Workshop · PO $po'
+        : (waiting ? 'Waiting for PO' : 'PO $po');
 
     // Read off the same position lists the cards are built from, so this
     // cannot disagree with the number the card shows.
     String standing = 'Nothing recorded there yet — this starts its count.';
-    if (isWorkshop) {
+    if (waiting) {
+      standing = 'No manpower PO has days left. The day is kept, and moves '
+          'onto the new PO once it is added.';
+    } else if (isWorkshop) {
       for (final w in _workshopPositions) {
         if (w.poNumber != po) continue;
         if (w.daysRecorded > 0) {
@@ -2500,8 +2628,11 @@ class _MusterScreenState extends State<_MusterScreenBody> {
     final first = {...split.again, ...split.fits};
     final rest = split.rest.toSet();
     final left = p.daysLeft < 0 ? 0 : p.daysLeft;
-    final next = _nextAfter(po);
-    final nextPos = next == null ? null : _positionFor(next);
+    // No next PO: the rest wait for one ([kWaitingForPo]) rather than
+    // overrunning this one (the owner, 10 Dec 2026).
+    final realNext = _nextAfter(po);
+    final next = realNext ?? kWaitingForPo;
+    final nextPos = realNext == null ? null : _positionFor(realNext);
     final nextUnset = nextPos != null && !nextPos.isComplete;
     String d(int n) => '$n day${n == 1 ? '' : 's'}';
 
@@ -2517,7 +2648,7 @@ class _MusterScreenState extends State<_MusterScreenBody> {
             '${headCount > 1 ? ' × $headCount people' : ''}.\n'
             '${fit == 0 ? 'None fit on PO $po.' : 'Fit on PO $po: ${_span(split.fits)} (${d(fit)}).'}\n'
             'Past its last day: ${_span(split.rest)} (${d(rest.length)}).\n\n'
-            '${next == null ? 'There is no next manpower PO with days left. Add it in the PO Tracker, or set its days there, and the rest can go on it.' : 'The rest can go on PO $next, the next one in force.${nextUnset ? ' Its contracted days are not set yet: set them in the PO Tracker (Edit on its card).' : ''}'}',
+            '${realNext == null ? 'There is no next manpower PO with days left. The rest can wait for a PO: they stay in the muster, and move onto the new PO once it is added.' : 'The rest can go on PO $next, the next one in force.${nextUnset ? ' Its contracted days are not set yet: set them in the PO Tracker (Edit on its card).' : ''}'}',
             style: GoogleFonts.spaceGrotesk(color: _mc.textSoft, fontSize: 13, height: 1.5)),
         actions: [
           TextButton(
@@ -2527,24 +2658,25 @@ class _MusterScreenState extends State<_MusterScreenBody> {
               onPressed: () => Navigator.pop(ctx, 'all'),
               child: Text('All on $po anyway',
                   style: GoogleFonts.spaceGrotesk(color: _amber))),
-          if (next != null)
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, 'split'),
-                child: Text('${fit == 0 ? 'All' : '${d(fit)} on $po, rest'} on $next',
-                    style: GoogleFonts.spaceGrotesk(
-                        color: _teal, fontWeight: FontWeight.w800)))
-          else if (fit > 0)
+          if (realNext == null && fit > 0)
             TextButton(
                 onPressed: () => Navigator.pop(ctx, 'fit'),
                 child: Text('Only the ${d(fit)} that fit',
-                    style: GoogleFonts.spaceGrotesk(
-                        color: _teal, fontWeight: FontWeight.w800))),
+                    style: GoogleFonts.spaceGrotesk(color: _muted))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'split'),
+              child: Text(
+                  realNext == null
+                      ? '${fit == 0 ? 'All' : '${d(fit)} on $po, rest'} waiting for PO'
+                      : '${fit == 0 ? 'All' : '${d(fit)} on $po, rest'} on $next',
+                  style: GoogleFonts.spaceGrotesk(
+                      color: _teal, fontWeight: FontWeight.w800))),
         ],
       ),
     );
     return switch (choice) {
       'all' => [(po, days)],
-      'split' => [(po, first), (next!, rest)],
+      'split' => [(po, first), (next, rest)],
       'fit' => [(po, first)],
       _ => null,
     };

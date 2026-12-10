@@ -70,7 +70,7 @@ class ManagementReportService {
     // A PO that is spent, or has no value recorded, is not funding.
     bool bookable(Map<String, dynamic> p) {
       final s = (p['po_status'] as String? ?? '').toLowerCase();
-      if (s == 'used' || s == 'closed') return false;
+      if (isClosedPoStatus(s)) return false;
       return ((p['total_po_value'] as num?)?.toDouble() ?? 0) +
               ((p['tax_amount'] as num?)?.toDouble() ?? 0) >
           0;
@@ -370,7 +370,7 @@ class ManagementReportService {
             contracted: contracted,
             used: used,
             left: contracted - used,
-            closed: status == 'used' || status == 'closed',
+            closed: isClosedPoStatus(status),
           );
         })
         .where((m) => m.contracted > 0)
@@ -648,7 +648,7 @@ class ManagementReportService {
         final b = (p['total_po_value'] as num?)?.toDouble() ?? 0;
         final t = b + ((p['tax_amount'] as num?)?.toDouble() ?? 0);
         final status = (p['po_status'] as String? ?? '').toLowerCase();
-        final spent = status == 'used' || status == 'closed';
+        final spent = isClosedPoStatus(status);
         if (t <= 0) anyPending = true;
         if (!spent && t > 0) {
           funded += t;
@@ -684,7 +684,7 @@ class ManagementReportService {
       final leftExcl = base - drawnExcl;
       final pct = total <= 0 ? 0 : (drawn / total * 100);
       final status = (p['po_status'] as String? ?? '').toLowerCase();
-      final spent = status == 'used' || status == 'closed';
+      final spent = isClosedPoStatus(status);
       final issuer = (p['issued_by'] as String? ?? '').trim();
 
       // Manpower is contracted in days, so a rupee balance on its own does not

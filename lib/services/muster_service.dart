@@ -3,6 +3,33 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'supabase_service.dart';
 
+/// The stand-in "PO" a manpower day is booked on while there is no manpower
+/// PO with days left: the owner, 10 Dec 2026, on cancelling MOICARS PO
+/// 8242443273: "dont book the days consider as a pending and waiting for PO".
+///
+/// manpower_muster.po_number is NOT NULL and the row key is (muster_date,
+/// po_number, kind), so a day cannot be left without a PO; this value keeps
+/// the day recorded (and re-recording it still corrects it rather than
+/// adding a second row) without drawing down any real PO. It matches no
+/// po_trackers row, so no position counts it. When the next PO arrives,
+/// [MusterService.moveDays] puts the waiting days on it.
+const String kWaitingForPo = 'WAITING-FOR-PO';
+
+/// A muster day's PO in words: "PO 8242399275", or "Waiting for PO".
+String musterPoLabel(String po) {
+  final p = po.trim();
+  if (p == kWaitingForPo) return 'Waiting for PO';
+  return p.isEmpty ? 'no PO' : 'PO $p';
+}
+
+/// A PO marked finished, whatever its numbers say: used, closed, exhausted,
+/// or cancelled (added 10 Dec 2026). Nothing more is booked on it. Shared
+/// with the PO budget and the PO Tracker so no two screens disagree.
+bool isClosedPoStatus(String? status) {
+  final s = (status ?? '').toLowerCase().trim();
+  return s == 'used' || s == 'closed' || s == 'exhausted' || s == 'cancelled';
+}
+
 /// What a muster row records.
 ///
 /// The two are counted differently and funded differently, which is why they
@@ -226,6 +253,10 @@ class ManpowerPosition {
   final int manDaysMustered;
   final double manDaysInvoiced;
 
+  /// po_trackers.po_status. A closed one ([isClosedPoStatus]: used, closed,
+  /// cancelled) is never the next PO, whatever days it has left.
+  final String status;
+
   const ManpowerPosition({
     required this.poNumber,
     required this.daysContracted,
@@ -234,7 +265,11 @@ class ManpowerPosition {
     required this.manDaysMustered,
     required this.manDaysInvoiced,
     this.validFrom,
+    this.status = 'active',
   });
+
+  /// Marked finished or cancelled: nothing more books on it.
+  bool get isClosed => isClosedPoStatus(status);
 
   /// No contracted days left. A further day booked here has no budget behind
   /// it, so the next day belongs on the next PO.
@@ -655,6 +690,10 @@ class MusterService extends ChangeNotifier {
       final d = (p['manpower_days'] as num?)?.toDouble() ?? 0;
       rate[n] = d > 0 ? v / d : 0.0;
     }
+    // A day waiting for a PO is still work done: priced at the latest
+    // manpower PO's day rate (every MOICARS PO so far: Rs 1,800), so the
+    // spend does not drop when the PO it would have gone on is cancelled.
+    rate[kWaitingForPo] = waitingDayRate(rate);
 
     double manpowerCost = 0, workshopCost = 0, deadCost = 0;
     int manDays = 0, workshopDays = 0, deadDays = 0, unpriced = 0;
@@ -840,7 +879,7 @@ class MusterService extends ChangeNotifier {
     final pos = await _client
         .from('po_trackers')
         .select('po_number, total_po_value, manpower_days, '
-            'manpower_days_opening, category, valid_from')
+            'manpower_days_opening, category, valid_from, po_status')
         .eq('category', 'manpower');
 
     final mustered = await manDaysByPo();
@@ -860,23 +899,38 @@ class MusterService extends ChangeNotifier {
         manDaysMustered: mustered[number] ?? 0,
         manDaysInvoiced: rate > 0 ? invoiced / rate : 0,
         validFrom: DateTime.tryParse((p['valid_from'] ?? '').toString()),
+        status: (p['po_status'] as String?) ?? 'active',
       );
     }).toList()
       ..sort((a, b) => a.poNumber.compareTo(b.poNumber));
   }
 
-  /// The manpower POs a muster day can be booked against.
+  /// The manpower POs a muster day can be booked against: every one not
+  /// closed or cancelled, then "Waiting for PO" ([kWaitingForPo]) last, for
+  /// a day with no PO to go on yet.
   Future<List<Map<String, dynamic>>> activeManpowerPos() async {
     final rows = await _client
         .from('po_trackers')
         .select('po_number, po_status, total_po_value, manpower_days, valid_from')
         .eq('category', 'manpower')
         .order('po_status');
-    return (rows as List)
-        .cast<Map<String, dynamic>>()
-        .where((r) => (r['po_status'] as String? ?? '') != 'closed')
-        .toList();
+    return [
+      ...(rows as List).cast<Map<String, dynamic>>().where((r) {
+        final s = (r['po_status'] as String? ?? '').toLowerCase().trim();
+        return s != 'closed' && s != 'cancelled';
+      }),
+      waitingPoRow,
+    ];
   }
+
+  /// [kWaitingForPo] as a row of the PO list, for pickers.
+  static const Map<String, dynamic> waitingPoRow = {
+    'po_number': kWaitingForPo,
+    'po_status': 'waiting',
+    'total_po_value': 0,
+    'manpower_days': 0,
+    'valid_from': null,
+  };
 
   /// The manpower PO a new day should book against.
   ///
@@ -917,8 +971,62 @@ class MusterService extends ChangeNotifier {
     return (again: again, fits: fresh.take(fit).toList(), rest: fresh.skip(fit).toList());
   }
 
+  /// What a [kWaitingForPo] day is priced at: the day rate of the latest
+  /// manpower PO that has one (PO numbers rise with time). 0 with none.
+  static double waitingDayRate(Map<String, double> rateByPo) {
+    final priced = rateByPo.entries
+        .where((e) => e.key != kWaitingForPo && e.value > 0)
+        .toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    return priced.isEmpty ? 0 : priced.last.value;
+  }
+
+  /// Moves every [kind] day on PO [from] onto PO [to]: the waiting days onto
+  /// the new PO once it arrives. A day [to] already has is left where it is,
+  /// so no count is overwritten; those dates are returned for the caller to
+  /// say. Returns (moved, skipped).
+  Future<({int moved, List<String> skipped})> moveDays({
+    required String from,
+    required String to,
+    MusterKind kind = MusterKind.manpower,
+  }) async {
+    final src = from.trim(), dst = to.trim();
+    if (src.isEmpty || dst.isEmpty || src == dst) return (moved: 0, skipped: const <String>[]);
+    final rows = (await _client
+            .from('manpower_muster')
+            .select('id, muster_date')
+            .eq('po_number', src)
+            .eq('kind', kind.dbValue) as List)
+        .cast<Map<String, dynamic>>();
+    final taken = ((await _client
+                .from('manpower_muster')
+                .select('muster_date')
+                .eq('po_number', dst)
+                .eq('kind', kind.dbValue)) as List)
+        .map((r) => '${r['muster_date']}')
+        .toSet();
+    var moved = 0;
+    final skipped = <String>[];
+    for (final r in rows) {
+      final date = '${r['muster_date']}';
+      if (taken.contains(date)) {
+        skipped.add(date);
+        continue;
+      }
+      await _client.from('manpower_muster').update({'po_number': dst}).eq('id', r['id']);
+      moved++;
+    }
+    skipped.sort();
+    return (moved: moved, skipped: skipped);
+  }
+
+  /// The manpower PO a new day should book against (see above): never a
+  /// closed or cancelled one — MOICARS PO 8242443273 was cancelled on 10 Dec
+  /// 2026 with 46 days unused, and status was not read here before, so the
+  /// next day would have gone straight back onto it. Null: book the day as
+  /// [kWaitingForPo].
   String? nextManpowerPo(List<ManpowerPosition> positions) {
-    final usable = positions.where((p) => !p.isExhausted).toList()
+    final usable = positions.where((p) => !p.isExhausted && !p.isClosed).toList()
       ..sort((a, b) {
         // A PO with a start date comes before one without, and earlier before
         // later. Ties fall back to the number so the choice is deterministic.

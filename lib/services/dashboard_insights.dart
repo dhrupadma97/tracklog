@@ -8,7 +8,7 @@
 /// its total are one calculation.
 library;
 
-import 'muster_service.dart' show ManpowerPosition;
+import 'muster_service.dart' show ManpowerPosition, isClosedPoStatus;
 import 'project_catalog.dart';
 
 // ─── Months ──────────────────────────────────────────────────────────────────
@@ -455,10 +455,7 @@ class PoBudget {
 
   /// A PO marked finished, whatever its numbers say. Shared with the PO
   /// Tracker so the two screens can't disagree about which POs are open.
-  static bool isClosedStatus(String? status) {
-    final s = (status ?? '').toLowerCase().trim();
-    return s == 'used' || s == 'closed' || s == 'exhausted';
-  }
+  static bool isClosedStatus(String? status) => isClosedPoStatus(status);
 
   /// 'manpower', 'track' (track booking and workshop) or 'other'. Shared
   /// with the PO Tracker.

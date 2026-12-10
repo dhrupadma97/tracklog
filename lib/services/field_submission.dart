@@ -9,7 +9,8 @@
 import 'package:intl/intl.dart';
 
 import 'muster_service.dart'
-    show MusterDay, MusterKind, MusterKindX, MusterService, kDeadWeightRatePerDay, kWorkshopRatePerDay;
+    show MusterDay, MusterKind, MusterKindX, MusterService, kDeadWeightRatePerDay, kWorkshopRatePerDay,
+        kWaitingForPo, musterPoLabel;
 import 'natrax_service_catalog.dart';
 
 /// "Rims rental" is a record of the day, never a cost (the owner, 9 Dec
@@ -390,7 +391,14 @@ class FieldMergePlan {
     if (p.people.isNotEmpty) {
       const key = 'manpower';
       final n = p.people.length;
-      final po = manpowerPo?.trim() ?? '';
+      // No manpower PO with days left: the day is kept, waiting for a PO,
+      // rather than refused (the owner, 10 Dec 2026, on cancelling MOICARS
+      // PO 8242443273: "consider as a pending and waiting for PO").
+      final po = (manpowerPo?.trim() ?? '').isEmpty ? kWaitingForPo : manpowerPo!.trim();
+      if (po == kWaitingForPo) {
+        warnings.add('No manpower PO has days left: the manpower is kept as waiting for a PO, '
+            'and moves onto the new PO from the Muster once it is added.');
+      }
       // The muster holds ONE manpower row per day and PO, so a second
       // programme's entry for the same day must not overwrite the first's
       // count. People already recorded that day (attendance_log, written by
@@ -402,7 +410,7 @@ class FieldMergePlan {
       };
       final dayTotal = mine.length + others.length;
       final added = others.isEmpty ? n : mine.where((k) => !alreadyPresent.containsKey(k)).length;
-      var detail = po.isEmpty ? 'No manpower PO with days left' : 'PO $po';
+      var detail = musterPoLabel(po);
       if (po.isNotEmpty) {
         if (others.isNotEmpty) {
           final progs = {for (final v in others.values) if ((v ?? '').trim().isNotEmpty) v!.trim()};
@@ -434,9 +442,7 @@ class FieldMergePlan {
           amount: manpowerRatePerDay == null ? null : manpowerRatePerDay * added,
           leftOut: !kept(key)));
       if (kept(key)) {
-        if (po.isEmpty) {
-          blockers.add('There is no manpower PO with days left to book the attendance on.');
-        } else if (dayTotal > 50) {
+        if (dayTotal > 50) {
           blockers.add('$dayTotal people is more than the muster allows for one day (50).');
         } else {
           muster.add({
@@ -484,27 +490,22 @@ class FieldMergePlan {
     // a man-day.
     if (p.moicarsDeadWeight) {
       const key = 'deadweight';
-      final po = manpowerPo?.trim() ?? '';
-      final had = po.isEmpty ? null : already(MusterKind.deadweight, po);
+      // Waiting for a PO, as the manpower is, when no PO has days left.
+      final po = (manpowerPo?.trim() ?? '').isEmpty ? kWaitingForPo : manpowerPo!.trim();
+      final had = already(MusterKind.deadweight, po);
       lines.add(PlanLine(key, 'Dead weight (MOICARS block)',
-          po.isEmpty
-              ? 'No manpower PO with days left'
-              : 'PO $po${had != null ? ' · already in the muster, no change' : ''}',
+          '${musterPoLabel(po)}${had != null ? ' · already in the muster, no change' : ''}',
           amount: had != null ? 0 : kDeadWeightRatePerDay,
           leftOut: !kept(key)));
       if (kept(key)) {
-        if (po.isEmpty) {
-          blockers.add('There is no manpower PO to book the MOICARS dead weight on.');
-        } else {
-          muster.add({
-            'muster_date': date,
-            'po_number': po,
-            'kind': MusterKind.deadweight.dbValue,
-            'head_count': 0,
-            'project_name': project,
-            'notes': stamp,
-          });
-        }
+        muster.add({
+          'muster_date': date,
+          'po_number': po,
+          'kind': MusterKind.deadweight.dbValue,
+          'head_count': 0,
+          'project_name': project,
+          'notes': stamp,
+        });
       }
     }
 

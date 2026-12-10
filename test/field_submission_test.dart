@@ -192,11 +192,25 @@ void main() {
     expect(plan.total, closeTo(3600 + 203.40, 0.001));
   });
 
-  test('what has to be put right before approving', () {
-    // No manpower PO with days left.
+  // The owner, 10 Dec 2026: "dont book the days consider as a pending and
+  // waiting for PO" (MOICARS PO 8242443273 cancelled).
+  test('no manpower PO with days left: kept as waiting for a PO, not refused', () {
+    final plan = FieldMergePlan.build(sub: sub(usualDay), manpowerPo: null, today: day);
+    expect(plan.blockers, isEmpty);
+    expect(plan.warnings, contains(contains('kept as waiting for a PO')));
+    final manpower = plan.muster.where((m) => m['kind'] == 'manpower').single;
+    expect(manpower['po_number'], kWaitingForPo);
+    expect(plan.lines.firstWhere((l) => l.key == 'manpower').detail, startsWith('Waiting for PO'));
+    // A blank PO is no PO too.
     expect(
-        FieldMergePlan.build(sub: sub(usualDay), manpowerPo: null, today: day).blockers,
-        [contains('no manpower PO')]);
+        FieldMergePlan.build(sub: sub(usualDay), manpowerPo: '  ', today: day)
+            .muster
+            .where((m) => m['kind'] == 'manpower')
+            .single['po_number'],
+        kWaitingForPo);
+  });
+
+  test('what has to be put right before approving', () {
     // A future day.
     expect(
         FieldMergePlan.build(

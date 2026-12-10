@@ -40,12 +40,12 @@ String _qty(double v) => v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2
 String musterEntryLine(MusterDay d) {
   final what = switch (d.kind) {
     MusterKind.workshop => 'Workshop · PO ${d.poNumber}',
-    MusterKind.deadweight => 'Dead weight 250 kg · PO ${d.poNumber}',
+    MusterKind.deadweight => 'Dead weight 250 kg · ${musterPoLabel(d.poNumber)}',
     MusterKind.other => '${d.item}'
         '${d.quantity == 1 ? '' : ' × ${_qty(d.quantity)}'}'
         '${d.amount == null ? '' : ' · ${inrFull(d.amount!)}'}'
-        '${d.poNumber.isEmpty ? '' : ' · PO ${d.poNumber}'}',
-    _ => '${d.headCount} on site · PO ${d.poNumber}',
+        '${d.poNumber.isEmpty ? '' : ' · ${musterPoLabel(d.poNumber)}'}',
+    _ => '${d.headCount} on site · ${musterPoLabel(d.poNumber)}',
   };
   return '$what · ${ProjectCatalog.displayName(d.projectName)}'
       '${(d.notes ?? '').isEmpty ? '' : ' · ${d.notes}'}';
@@ -384,7 +384,7 @@ class _MonthDetails extends StatelessWidget {
     }
 
     final mc = MusterColours.of(context);
-    String po(MusterDay e) => e.poNumber.trim().isEmpty ? 'no PO' : 'PO ${e.poNumber.trim()}';
+    String po(MusterDay e) => musterPoLabel(e.poNumber);
     String prog(MusterDay e) => ProjectCatalog.displayName(e.projectName);
     String plural(int n, String one, [String? many]) => '$n ${n == 1 ? one : (many ?? '${one}s')}';
 

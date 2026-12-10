@@ -172,7 +172,11 @@ and drawn by `dashboard_panels.dart`:
   rate less 3 weeks (the owner, 9 Dec 2026: a PO "will take minimum 2-3
   weeks"), now if already short. Each open PO's balance is listed under
   "Left on open POs" (`PoBudget.openPoBalances`) and in the copied working.
-  `po_trackers` has no end-of-validity column, so expiry is not forecast.
+  **No PO expiry/validity dates** (the owner, 10 Dec 2026): these POs have
+  no end date; the SAP "Delivery Date" (`po_trackers.delivery_date`) is NOT
+  an expiry, only a date to check. "so dont add validity dates": a PO
+  expiry tile/panel was built and removed the same day; don't bring it back
+  unasked (kept as build/po-validity-feature.patch, not committed).
   "Copy" puts the working on the clipboard for a PO request email
   (`nextPoRequestText`); the PO tile names the next PO once one is needed.
 - `SpendBreakdownService.load()` calls `then` on the dynamic `_db`: give it its
@@ -323,6 +327,38 @@ technician's app; **admin** = `lib/main.dart`, the full app with Approvals.
   `ANDROID_KEYSTORE_PASSWORD`; the key lives in
   `%LOCALAPPDATA%\TrackLog\android-signing`, never in the repo).
 
+## Cancelled POs and "Waiting for PO" (10 Dec 2026)
+
+The owner cancelled MOICARS manpower PO 8242443273 ("cancel the running
+manpower PO moi cars - and put comments"; "dont book the days consider as a
+pending and waiting for PO"). Data change: `supabase/migrations/
+20261210120000_cancel_moicars_8242443273.sql`, to apply only once v1.73.0 is
+live on the website AND the phone apps (older versions ignore po_status when
+picking the next manpower PO).
+- **"Cancelled" status** (`cancelled`) in the PO Tracker's status lists.
+  `isClosedPoStatus` (muster_service.dart) is the one check for closed
+  (used / closed / exhausted / cancelled); `PoBudget.isClosedStatus` and the
+  manager report use it. A cancelled PO card says "Cancelled: nothing more is
+  booked on it", not "Used up".
+- **`nextManpowerPo` skips closed POs** (`ManpowerPosition.status`, read in
+  `positions()`); before, it ignored status entirely.
+  `activeManpowerPos()` drops closed and cancelled, and appends
+  `MusterService.waitingPoRow`.
+- **`kWaitingForPo` = 'WAITING-FOR-PO'**: the stand-in a manpower or dead
+  weight day books on when no manpower PO has days left
+  (manpower_muster.po_number is NOT NULL; the row key still dedupes). It
+  matches no po_trackers row, so no position counts it; spend prices it at
+  the latest manpower PO's day rate (`waitingDayRate`, ₹1,800). The Muster
+  defaults to it, offers "rest waiting for PO" when a PO runs out, and shows
+  a "N man-days waiting for a PO" card with "Move onto PO X"
+  (`MusterService.moveDays`, which leaves a date the target already has).
+  Phone approvals book on it with a warning instead of refusing.
+  `musterPoLabel` says "Waiting for PO" wherever a PO is named.
+- The PO Tracker's old "PO Documents & Attachments" card is gone (fixed demo
+  entries; opening failed on the website: getTemporaryDirectory has no web
+  version). `assets/documents/` is no longer bundled; the files stay for
+  `natrax_invoice_parser_test.dart`.
+
 ## Instruments → Schematic (8 Dec 2026; reviewer's rework 9 Dec 2026)
 Reads left → right: Vehicle → Vehicle Buses → Sensors → Loggers & ECU →
 Display & Power. Wiring geometry lives in `schematic_router.dart` (pure
@@ -352,12 +388,13 @@ A reviewer's notes (9 Dec 2026), all done:
   distribution box (top right) → the HUF (one straight line over the
   Raptor), the Display (below it) and the Raptor's and GL2000's "12 V in"
   rows; the VBOX has its own battery (`vbox_power`, under it).
-- **120 Ω at every CAN connection, from the vehicle OBD on** (the owner,
-  9 Dec 2026), as a chip on each end (`Termination`): the OBD's two pin
-  rows (7/15 PT CAN, 8/9 Body CAN), every Raptor and GL2000 CAN row, the
-  HUF, the Display and the VBOX. A bus card is the bus itself: none.
-  Note to the owner: a CAN line normally reads ~60 Ω (two terminators);
-  more on one line reads lower.
+- **One 120 Ω per CAN line, at the end it starts from** (the owner, 9 Dec
+  2026 "starting from vehicle OBD"; 10 Dec 2026 "only one side 120 ohms is
+  enough"), as a chip (`Termination`): the OBD's two pin rows (7/15 PT CAN,
+  8/9 Body CAN), the HUF (TMS_CAN, even though it splits), Raptor CAN 3
+  (Display CAN), Raptor CAN 1 (Output · CAN 1) and the VBOX. None on the
+  GL2000 or the Display (far ends). A bus card is the bus itself: none.
+  The flashing note says ~120 Ω across CAN H/L to match (one terminator).
 - **Before flashing the Raptor**: three points in a box at the foot of the
   two left columns (`schematicNotesRect`), kept clear of cards and wires.
 - Crossings: 5 — one per pair of feeds into both loggers, one more because

@@ -460,7 +460,7 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
               for (final p in list)
                 DropdownMenuItem(
                   value: p.number,
-                  child: Text('PO ${p.number}${p.status == 'active' ? '' : ' (${p.status})'}',
+                  child: Text(p.number == kWaitingForPo ? 'Waiting for PO' : 'PO ${p.number}${p.status == 'active' ? '' : ' (${p.status})'}',
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(12.5)),
                 ),
             ],
@@ -700,7 +700,7 @@ class _FillFromSessionsDialogState extends State<FillFromSessionsDialog> {
           '${fillDayRuns(plan.manpowerDays)}\n'
               '${plan.manpowerDays.length} day${plan.manpowerDays.length == 1 ? '' : 's'}'
               ' = ${plan.manDays(_heads)} man-day${plan.manDays(_heads) == 1 ? '' : 's'}',
-          'PO $_manpowerPo',
+          musterPoLabel(_manpowerPo),
         ],
       if (plan.workshopDays.isNotEmpty)
         [

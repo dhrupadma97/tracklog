@@ -444,17 +444,31 @@ void main() {
   });
 
   testWidgets('a blocker turns Approve off and says why', (t) async {
+    final b = FakeApprovals()..waitingList = [_sub(day: DateTime(2099, 1, 5))];
+    await _pump(t, b, const Size(412, 915));
+    expect(await _reveal(t, find.textContaining('is in the future')), findsOneWidget);
+    await _reveal(t, find.byKey(const Key('approve')));
+    expect(t.widget<FilledButton>(find.byKey(const Key('approve'))).onPressed, isNull);
+  });
+
+  // The owner, 10 Dec 2026, on cancelling MOICARS PO 8242443273: "dont book
+  // the days consider as a pending and waiting for PO". No manpower PO with
+  // days left no longer refuses the entry: the day is kept, waiting.
+  testWidgets('no manpower PO with days left: the day is kept as waiting for a PO', (t) async {
     final b = FakeApprovals()
       ..ctx = (manpowerPo: null, manpowerRatePerDay: null, existing: <MusterDay>[], alreadyPresent: const <String, String?>{});
     await _pump(t, b, const Size(412, 915));
-    expect(await _reveal(t, find.text('There is no manpower PO with days left to book the attendance on.')),
-        findsOneWidget);
-    await _reveal(t, find.byKey(const Key('approve')));
-    expect(t.widget<FilledButton>(find.byKey(const Key('approve'))).onPressed, isNull);
-    // Leaving the manpower out clears it.
-    await _tap(t, find.byKey(const Key('tick-manpower')));
+    expect(find.text('There is no manpower PO with days left to book the attendance on.'), findsNothing);
+    expect(await _reveal(t, find.textContaining('kept as waiting for a PO')), findsOneWidget);
     await _reveal(t, find.byKey(const Key('approve')));
     expect(t.widget<FilledButton>(find.byKey(const Key('approve'))).onPressed, isNotNull);
+    await _tap(t, find.byKey(const Key('approve')));
+    await _tap(t, find.byKey(const Key('approve-confirm')));
+    await _settle(t);
+    // The manpower waits; the workshop day still goes on the track PO.
+    final rows = b.approvals.single.plan.muster;
+    expect(rows.where((r) => r['kind'] == 'manpower').single['po_number'], kWaitingForPo);
+    expect(rows.where((r) => r['kind'] == 'workshop').single['po_number'], '8242390552');
   });
 
   testWidgets('check only: all lines would save, or the database error in plain words', (t) async {
