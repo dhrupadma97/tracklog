@@ -359,6 +359,37 @@ picking the next manpower PO).
   version). `assets/documents/` is no longer bundled; the files stay for
   `natrax_invoice_parser_test.dart`.
 
+## Approvals details, look, and updates by themselves (11 Dec 2026, v1.75.0)
+The owner, after approving Kuldeep's phone: "why he sent approval and its
+description for what - it should be there"; "make the screen more beautiful
+and easy to use"; "even after rejecting or approval im not getting any update
+on the app"; "why im not getting any push notification".
+- **A phone's request says what it is for**: asked date and time, chips for
+  what it would send (`kAccessAsks`), and what approving means
+  (`kAccessNote`). Once decided it is in **Decided** too
+  (`_DecidedAccessRow`, from `field_users.decided_at/by`, last 30 days).
+  Technicians shows who approved and when (`fieldUserDecision`) and what
+  each phone has sent (`fieldActivityText`, from
+  `FieldSubmissionService.fieldActivity()`: days sent, waiting, items).
+- Look: avatars, status chips, icon lines (`apAvatar`, `apInfoLine`), a soft
+  card shadow on light only (`apCard`; the website's dark is unchanged),
+  "All caught up" when nothing waits, Block as a quiet text button.
+- **Updates by themselves, no server:** Approvals reads again every 30 s
+  and on return to the app. Cards are keyed by content (`_cardKey`), so a
+  card being worked on keeps its ticks; a corrected entry gets a new card.
+  The Admin app runs the notification check every minute while open and
+  on every return (`ApprovalsWatch._startForeground`, only after WorkManager
+  registered, so never in tests), plus the 15-min background check. The
+  Field app's waiting/blocked page checks every 10 s and moves on with
+  "Approved!"; its home reads every 30 s and shows a banner for days
+  decided since the last look, also across restarts
+  (`fieldNewsSince`, prefs key `tracklog_field_known_status_v1`). The Field
+  app still never runs in the background (its manifest).
+- **Real push with the app shut needs Firebase Cloud Messaging**: the owner's
+  Firebase console (google-services.json for both package names), a
+  service account as a Supabase secret, an Edge Function and a database
+  webhook. Not set up; no Firebase/Supabase CLI on this PC.
+
 ## Item register: tyres, vehicles, tools in / out (10 Dec 2026)
 The owner: "since its a tire company we get tire entries so many … vehicle
 entries … whatever the new items we are receiving we need to log … remarks if

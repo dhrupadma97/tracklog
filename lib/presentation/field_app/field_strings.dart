@@ -114,8 +114,9 @@ class FieldStrings {
   String get waitingTitle =>
       _t('Waiting for Dhrupad to approve your account', 'ध्रुपद की मंज़ूरी का इंतज़ार है');
   String get waitingBody => _t(
-      "You'll be able to send entries once your access is approved. Tap Refresh to check.",
-      'मंज़ूरी मिलते ही आप एंट्री भेज पाएँगे। जाँचने के लिए "फिर से देखें" दबाएँ।');
+      "You'll be able to send entries once your access is approved. This page checks by itself every few seconds.",
+      'मंज़ूरी मिलते ही आप एंट्री भेज पाएँगे। यह पेज हर कुछ सेकंड में अपने आप जाँचता है।');
+  String get accessApproved => _t('Approved! You can send entries now.', 'मंज़ूरी मिल गई! अब आप एंट्री भेज सकते हैं।');
   String get stillWaiting => _t('Still waiting.', 'अभी भी इंतज़ार है।');
   String get blockedTitle =>
       _t("This account can't send entries", 'इस खाते से एंट्री नहीं भेजी जा सकती');
@@ -293,6 +294,13 @@ class FieldStrings {
   String get statusApproved => _t('Approved', 'मंज़ूर');
   String get statusRejected => _t('Not approved', 'मंज़ूर नहीं');
   String get statusWithdrawn => _t('Withdrawn', 'वापस लिया');
+  String newsApproved(String day) =>
+      _t('Dhrupad approved your entry for $day.', 'ध्रुपद ने $day की एंट्री मंज़ूर कर दी।');
+  String newsRejected(String day) =>
+      _t('Dhrupad did not approve your entry for $day.', 'ध्रुपद ने $day की एंट्री मंज़ूर नहीं की।');
+  String newsMany(int approved, int rejected) => _t(
+      'Dhrupad decided ${approved + rejected} of your entries: $approved approved, $rejected not approved.',
+      'ध्रुपद ने आपकी ${approved + rejected} एंट्री देखीं: $approved मंज़ूर, $rejected मंज़ूर नहीं।');
   String get statusOnPhone => _t('On the phone, not sent yet', 'फ़ोन में, अभी भेजी नहीं');
   String reason(String r) => _t('Reason: $r', 'वजह: $r');
   String get correct => _t('Correct it', 'ठीक करें');

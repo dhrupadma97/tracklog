@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' show AuthException, Auth
 import 'package:tracklog/presentation/field_app/field_app.dart';
 import 'package:tracklog/presentation/field_app/field_backend.dart';
 import 'package:tracklog/presentation/field_app/field_draft.dart' show kMainTechnician;
+import 'package:tracklog/presentation/field_app/field_home.dart' show FieldNews, fieldNewsSince;
 import 'package:tracklog/presentation/field_app/field_strings.dart';
 import 'package:tracklog/presentation/field_app/field_widgets.dart' show fieldErrorText;
 import 'package:tracklog/services/field_submission.dart';
@@ -1075,6 +1076,131 @@ void main() {
       await t.tap(find.byKey(const Key('item-delete-yes')));
       await _settle(t, 4);
       expect(b.itemStore.items.map((i) => i.clientId), ['theirs']);
+    });
+  });
+
+  // 11 Dec 2026, the owner: "even after rejecting or approval im not getting
+  // any update on the app". The app now looks again by itself.
+  group('updates by itself', () {
+    for (final lang in FieldLang.values) {
+      final s = FieldStrings(lang);
+
+      testWidgets('the waiting page moves on once approved, without Refresh (${lang.name})', (t) async {
+        final b = FakeBackend(accessValue: FieldAccess.requested);
+        await _pump(t, b, const Size(412, 915), lang);
+        expect(find.byKey(const Key('access-waiting')), findsOneWidget);
+        expect(find.text(s.waitingBody), findsOneWidget);
+        // Still waiting after one check: stays, says nothing.
+        await t.pump(const Duration(seconds: 11));
+        await _settle(t);
+        expect(find.byKey(const Key('access-waiting')), findsOneWidget);
+        expect(find.byKey(const Key('access-approved')), findsNothing);
+        b.accessValue = FieldAccess.technician;
+        await t.pump(const Duration(seconds: 11));
+        await _settle(t);
+        expect(find.byKey(const Key('head-count')), findsOneWidget);
+        expect(find.text(s.accessApproved), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('blocked, then let back in: moves on by itself (${lang.name})', (t) async {
+        final b = FakeBackend(accessValue: FieldAccess.blocked);
+        await _pump(t, b, const Size(360, 780), lang);
+        expect(find.text(s.blockedTitle), findsOneWidget);
+        b.accessValue = FieldAccess.technician;
+        await t.pump(const Duration(seconds: 11));
+        await _settle(t);
+        expect(find.byKey(const Key('head-count')), findsOneWidget);
+      });
+
+      testWidgets('a day approved while the app is open: a banner, then My entries (${lang.name})', (t) async {
+        final b = FakeBackend()..server.add(_row('d8', DateTime(2026, 12, 8), FieldStatus.pending));
+        await _pump(t, b, const Size(412, 915), lang);
+        expect(find.byKey(const Key('news-banner')), findsNothing, reason: 'first look: nothing to compare');
+        b.server[0] = _row('d8', DateTime(2026, 12, 8), FieldStatus.approved);
+        await t.pump(const Duration(seconds: 31));
+        await _settle(t);
+        expect(find.byKey(const Key('news-banner')), findsOneWidget);
+        expect(find.text(s.newsApproved(s.shortDate(DateTime(2026, 12, 8)))), findsOneWidget);
+        // Told once: the next read does not repeat it.
+        await _tap(t, 'news-see');
+        expect(find.byKey(const Key('news-banner')), findsNothing);
+        expect(find.byKey(const Key('mine-list')), findsOneWidget);
+        await t.pump(const Duration(seconds: 31));
+        await _settle(t);
+        expect(find.byKey(const Key('news-banner')), findsNothing);
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('a day turned down: a red banner (${lang.name})', (t) async {
+        final b = FakeBackend()..server.add(_row('d8', DateTime(2026, 12, 8), FieldStatus.pending));
+        await _pump(t, b, const Size(360, 780), lang);
+        b.server[0] = _row('d8', DateTime(2026, 12, 8), FieldStatus.rejected, note: 'Wrong day');
+        await t.pump(const Duration(seconds: 31));
+        await _settle(t);
+        expect(find.text(s.newsRejected(s.shortDate(DateTime(2026, 12, 8)))), findsOneWidget);
+        expect(t.takeException(), isNull);
+      });
+    }
+
+    testWidgets('several decided at once, and decided while the app was shut', (t) async {
+      const s = FieldStrings(FieldLang.en);
+      t.view.physicalSize = const Size(412, 915);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      // Last time the app was open, all three were waiting.
+      SharedPreferences.setMockInitialValues({
+        'tracklog_field_known_status_v1': ['c-a=pending', 'c-b=pending', 'c-c=pending'],
+      });
+      final b = FakeBackend()
+        ..server.addAll([
+          _row('a', DateTime(2026, 12, 6), FieldStatus.approved),
+          _row('b', DateTime(2026, 12, 7), FieldStatus.approved),
+          _row('c', DateTime(2026, 12, 8), FieldStatus.rejected, note: 'No PO'),
+        ]);
+      await t.pumpWidget(FieldApp(backend: b, lang: FieldLangController(FieldLang.en), clock: () => _now));
+      await _settle(t);
+      expect(find.text(s.newsMany(2, 1)), findsOneWidget);
+      // Saved for next time: all three now decided, so no banner again.
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('tracklog_field_known_status_v1'),
+          unorderedEquals(['c-a=approved', 'c-b=approved', 'c-c=rejected']));
+    });
+
+    testWidgets('a refresh by itself keeps what is being typed on Today', (t) async {
+      const s = FieldStrings(FieldLang.en);
+      final b = FakeBackend();
+      await _pump(t, b, const Size(412, 915), FieldLang.en);
+      await _tap(t, 'person-Suresh Patel');
+      expect(find.text(s.headCount(2)), findsOneWidget);
+      b.rosterNames = [...b.rosterNames, 'Mohan Lal']; // the reload brings something new
+      await t.pump(const Duration(seconds: 31));
+      await _settle(t);
+      expect(find.text(s.headCount(2)), findsOneWidget, reason: 'the tick survives the refresh');
+      expect(b.sends, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+
+    test('fieldNewsSince: only waiting → decided counts', () {
+      final day = DateTime(2026, 12, 8);
+      final mine = [
+        _row('a', day, FieldStatus.approved),
+        _row('b', day, FieldStatus.rejected),
+        _row('c', day, FieldStatus.pending),
+        _row('d', day, FieldStatus.approved), // was approved already
+        _row('e', day, FieldStatus.withdrawn),
+        _row('f', day, FieldStatus.approved), // never seen as waiting
+      ];
+      final known = {'c-a': 'pending', 'c-b': 'pending', 'c-c': 'pending', 'c-d': 'approved', 'c-e': 'pending'};
+      final n = fieldNewsSince(known, mine);
+      expect(n.approved.map((s) => s.clientId), ['c-a']);
+      expect(n.rejected.map((s) => s.clientId), ['c-b']);
+      expect(fieldNewsSince(null, mine).isEmpty, isTrue, reason: 'first run');
+      // A later read replaces, never duplicates.
+      final again = n.plus(FieldNews(approved: [mine[0]]));
+      expect(again.approved, hasLength(1));
+      expect(again.rejected, hasLength(1));
     });
   });
 }

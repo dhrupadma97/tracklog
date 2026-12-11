@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
-import '../../services/field_submission_service.dart' show FieldUser;
+import '../../services/field_submission_service.dart' show FieldActivity, FieldUser;
 import 'approvals_backend.dart';
 import 'approvals_style.dart';
 
@@ -10,16 +10,48 @@ import 'approvals_style.dart';
 String fieldUserName(FieldUser u) =>
     u.displayName.trim().isNotEmpty ? u.displayName.trim() : (u.email ?? 'No name given');
 
-/// "98765 43210 · asked on 8 Dec 2026", plus the email only for an older
-/// email account (a name-only sign-in has none).
-String fieldUserFacts(FieldUser u) {
-  final when = u.requestedAt == null ? null : DateFormat('d MMM yyyy').format(u.requestedAt!.toLocal());
+String _at(DateTime t) => DateFormat('d MMM yyyy, HH:mm').format(t.toLocal());
+
+/// "98765 43210 · asked on 8 Dec 2026, 15:41", plus the email only for an
+/// older email account (a name-only sign-in has none).
+String fieldUserFacts(FieldUser u) => [
+      if ((u.phone ?? '').trim().isNotEmpty) u.phone!.trim(),
+      if (u.requestedAt != null) 'asked on ${_at(u.requestedAt!)}',
+      if ((u.email ?? '').trim().isNotEmpty) u.email!.trim(),
+    ].join(' · ');
+
+/// "Approved on 11 Dec 2026, 15:43 by dhrupad_ma@goodyear.com"; empty while
+/// it still asks.
+String fieldUserDecision(FieldUser u) {
+  if (u.status == 'requested') return '';
+  final what = u.status == 'blocked' ? 'Blocked' : 'Approved';
   return [
-    if ((u.phone ?? '').trim().isNotEmpty) u.phone!.trim(),
-    if (when != null) 'asked on $when',
-    if ((u.email ?? '').trim().isNotEmpty) u.email!.trim(),
+    if (u.decidedAt != null) '$what on ${_at(u.decidedAt!)}' else what,
+    if ((u.decidedBy ?? '').trim().isNotEmpty) 'by ${u.decidedBy!.trim()}',
+  ].join(' ');
+}
+
+/// What a technician has sent: "Nothing sent yet", or "3 days sent (1
+/// waiting for you) · 2 items logged · last day sent 10 Dec 2026, 18:20".
+String fieldActivityText(FieldActivity? a) {
+  if (a == null || (a.days == 0 && a.items == 0)) return 'Nothing sent yet';
+  String n(int v, String one, String many) => '$v ${v == 1 ? one : many}';
+  return [
+    if (a.days > 0) '${n(a.days, 'day', 'days')} sent${a.waiting > 0 ? ' (${a.waiting} waiting for you)' : ''}',
+    if (a.items > 0) '${n(a.items, 'item', 'items')} logged',
+    if (a.lastSent != null) 'last day sent ${_at(a.lastSent!)}',
   ].join(' · ');
 }
+
+/// What approving a phone lets it do, for the request card.
+const kAccessAsks = [
+  (Icons.groups_outlined, 'Attendance, in and out times'),
+  (Icons.local_drink_outlined, 'NATRAX services: Bisleri, EV charging, dead weight'),
+  (Icons.inventory_2_outlined, 'Tyres, vehicles, tools in and out'),
+];
+
+const kAccessNote = 'Each day still waits here for your approval; items go straight into the register. '
+    'Block it if you do not know who this is.';
 
 /// What to say once a request is approved or blocked.
 String fieldUserDecidedText(FieldUser u, {required bool approve}) => approve
@@ -63,33 +95,78 @@ class _AccessRequestCardState extends State<AccessRequestCard> {
     final c = ApColors.of(context);
     final u = widget.user;
     final facts = fieldUserFacts(u);
+    final name = fieldUserName(u);
     return Container(
       decoration: apCard(c),
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(Icons.phone_android, color: c.teal, size: 22),
-          const SizedBox(width: 10),
+          apAvatar(name, c.amber, size: 44),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(fieldUserName(u),
-                  style: TextStyle(color: c.text, fontSize: 17, fontWeight: FontWeight.w800)),
-              const SizedBox(height: 2),
-              Text('Wants to send entries from the TrackLog Field app.',
-                  style: TextStyle(color: c.text, fontSize: 13)),
-              if (facts.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(facts, key: Key('ask-facts-${u.id}'), style: TextStyle(color: c.muted, fontSize: 12)),
-              ],
+              Text(name, style: TextStyle(color: c.text, fontSize: 17, fontWeight: FontWeight.w800)),
+              if (facts.isNotEmpty)
+                apInfoLine(c, Icons.schedule, facts, key: Key('ask-facts-${u.id}')),
             ]),
           ),
+          const SizedBox(width: 8),
+          apChip('Asks for access', c.amber),
         ]),
         const SizedBox(height: 12),
-        Wrap(spacing: 10, runSpacing: 10, alignment: WrapAlignment.end, children: [
-          apButton(c, 'Block', c.red, () => _decide(false), Key('ask-block-${u.id}'), busy: _busy),
-          apButton(c, 'Approve', c.teal, () => _decide(true), Key('ask-approve-${u.id}'),
-              filled: true, busy: _busy),
-        ]),
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          decoration: BoxDecoration(color: c.teal.withAlpha(16), borderRadius: BorderRadius.circular(10)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('Signed in to TrackLog Field with this name. Wants to send:',
+                key: Key('ask-what-${u.id}'),
+                style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final (icon, text) in kAccessAsks)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  decoration: BoxDecoration(
+                      color: c.surface,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: c.line)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(icon, size: 15, color: c.teal),
+                    const SizedBox(width: 5),
+                    Flexible(child: Text(text, style: TextStyle(color: c.text, fontSize: 12))),
+                  ]),
+                ),
+            ]),
+          ]),
+        ),
+        const SizedBox(height: 6),
+        apInfoLine(c, Icons.info_outline, kAccessNote),
+        const SizedBox(height: 14),
+        Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Row(children: [
+              Expanded(
+                child: apButton(c, 'Block', c.red, () => _decide(false), Key('ask-block-${u.id}'), busy: _busy),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: FilledButton.icon(
+                  key: Key('ask-approve-${u.id}'),
+                  onPressed: _busy ? null : () => _decide(true),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: c.teal, foregroundColor: c.onAccent, minimumSize: const Size(48, 46)),
+                  icon: _busy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.check, size: 20),
+                  label: const Text('Approve'),
+                ),
+              ),
+            ]),
+          ),
+        ),
       ]),
     );
   }
@@ -113,6 +190,9 @@ class ApprovalsTechnicians extends StatefulWidget {
 class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
   List<FieldUser>? _users;
   List<String>? _roster;
+  /// Days and items sent per sign-in. Empty when it could not be read: the
+  /// rows then just leave it out.
+  Map<String, FieldActivity> _activity = const {};
   Object? _usersError;
   Object? _rosterError;
   final Set<String> _busy = {};
@@ -133,14 +213,18 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
   Future<void> _load() async {
     // Both at once, each with its own error, so one failing does not hide
     // the other.
-    final (users, roster) =
-        await (_attempt(widget.backend.fieldUsers()), _attempt(widget.backend.roster())).wait;
+    final (users, roster, activity) = await (
+      _attempt(widget.backend.fieldUsers()),
+      _attempt(widget.backend.roster()),
+      _attempt(widget.backend.fieldActivity()),
+    ).wait;
     if (!mounted) return;
     setState(() {
       if (users.$1 != null) _users = users.$1;
       _usersError = users.$2;
       if (roster.$1 != null) _roster = roster.$1;
       _rosterError = roster.$2;
+      if (activity.$1 != null) _activity = activity.$1!;
     });
   }
 
@@ -197,31 +281,47 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 60),
         children: [
           _centre(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(
-                'Technicians sign in to the TrackLog Field app with just their name. '
-                'Each phone asks here, and can send entries only once you approve it.',
-                style: TextStyle(color: c.muted, fontSize: 13)),
-            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: c.teal.withAlpha(16), borderRadius: BorderRadius.circular(12)),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(Icons.phone_android, size: 20, color: c.teal),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                      'Technicians sign in to the TrackLog Field app with just their name. '
+                      'A phone can send entries only after you approve it here.',
+                      style: TextStyle(color: c.text, fontSize: 13, height: 1.35)),
+                ),
+              ]),
+            ),
+            const SizedBox(height: 12),
             if (_usersError != null)
               apNotice(approvalsErrorText(_usersError!), c.red, Icons.error_outline)
             else if (_users == null)
               Center(child: CircularProgressIndicator(color: c.teal))
             else ...[
-              _section(c, 'ASKING FOR ACCESS (${asking.length})', [
-                if (asking.isEmpty) _empty(c, 'Nobody is waiting.'),
-                for (final u in asking)
-                  _userRow(c, u, [
-                    apButton(c, 'Approve', c.teal, () => _decide(u, true), Key('approve-${u.id}'),
-                        filled: true, busy: _busy.contains('u:${u.id}')),
-                    apButton(c, 'Block', c.red, () => _decide(u, false), Key('block-${u.id}'),
-                        busy: _busy.contains('u:${u.id}')),
-                  ]),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                apChip('${approved.length} can send', c.green),
+                apChip('${asking.length} asking', asking.isEmpty ? c.muted : c.amber),
+                if (blocked.isNotEmpty) apChip('${blocked.length} blocked', c.red),
               ]),
+              const SizedBox(height: 12),
+              if (asking.isNotEmpty)
+                _section(c, 'ASKING FOR ACCESS (${asking.length})', [
+                  for (final u in asking)
+                    _userRow(c, u, [
+                      apButton(c, 'Block', c.red, () => _decide(u, false), Key('block-${u.id}'),
+                          busy: _busy.contains('u:${u.id}')),
+                      apButton(c, 'Approve', c.teal, () => _decide(u, true), Key('approve-${u.id}'),
+                          filled: true, busy: _busy.contains('u:${u.id}')),
+                    ]),
+                ]),
               _section(c, 'CAN SEND ENTRIES (${approved.length})', [
-                if (approved.isEmpty) _empty(c, 'No technicians yet.'),
+                if (approved.isEmpty) _empty(c, 'No technicians yet. Approve a phone to add one.'),
                 for (final u in approved)
                   _userRow(c, u, [
-                    apButton(c, 'Block', c.red, () => _decide(u, false), Key('block-${u.id}'),
+                    _quietButton(c, 'Block', Icons.block, c.red, () => _decide(u, false), Key('block-${u.id}'),
                         busy: _busy.contains('u:${u.id}')),
                   ]),
               ]),
@@ -229,16 +329,17 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
                 _section(c, 'BLOCKED (${blocked.length})', [
                   for (final u in blocked)
                     _userRow(c, u, [
-                      apButton(c, 'Let back in', c.teal, () => _decide(u, true), Key('unblock-${u.id}'),
+                      _quietButton(c, 'Let back in', Icons.undo, c.teal, () => _decide(u, true),
+                          Key('unblock-${u.id}'),
                           busy: _busy.contains('u:${u.id}')),
                     ]),
                 ]),
             ],
-            const SizedBox(height: 8),
+            const SizedBox(height: 4),
             _section(c, 'NAMES ON THE ATTENDANCE LIST', [
-              Text(
-                  'The field app shows these names to tick. A new name typed on the phone joins the list when you approve that entry.',
-                  style: TextStyle(color: c.muted, fontSize: 12)),
+              Text('The field app shows these names to tick. A new name typed on the phone joins the list '
+                  'when you approve that entry.',
+                  style: TextStyle(color: c.muted, fontSize: 12, height: 1.35)),
               const SizedBox(height: 10),
               if (_rosterError != null)
                 apNotice(approvalsErrorText(_rosterError!), c.red, Icons.error_outline)
@@ -251,6 +352,7 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
                   for (final n in _roster!)
                     InputChip(
                       key: Key('roster-$n'),
+                      avatar: apAvatar(n, c.teal, size: 24),
                       label: Text(n, style: TextStyle(color: c.text)),
                       backgroundColor: c.bg,
                       side: BorderSide(color: c.line),
@@ -291,7 +393,7 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
 
   Widget _section(ApColors c, String title, List<Widget> children) => Container(
         margin: const EdgeInsets.only(bottom: 14),
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
         decoration: apCard(c),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           apLabel(c, title),
@@ -300,30 +402,67 @@ class _ApprovalsTechniciansState extends State<ApprovalsTechnicians> {
         ]),
       );
 
-  Widget _empty(ApColors c, String t) => Text(t, style: TextStyle(color: c.muted, fontSize: 13));
+  Widget _empty(ApColors c, String t) =>
+      Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: TextStyle(color: c.muted, fontSize: 13)));
 
-  /// Name, then phone if given, "asked on 8 Dec 2026", and the email only for
-  /// an older email account (a name-only sign-in has none).
+  /// A small text button (Block, Let back in), so the one on every row does
+  /// not shout.
+  Widget _quietButton(ApColors c, String label, IconData icon, Color colour, VoidCallback onTap, Key key,
+          {bool busy = false}) =>
+      TextButton.icon(
+        key: key,
+        onPressed: busy ? null : onTap,
+        style: TextButton.styleFrom(foregroundColor: colour, minimumSize: const Size(48, 40)),
+        icon: busy
+            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+            : Icon(icon, size: 18),
+        label: Text(label),
+      );
+
+  /// Name and status, then phone if given, "asked on 8 Dec 2026, 15:41", and
+  /// the email only for an older email account (a name-only sign-in has
+  /// none). Then who decided and when, and what has been sent since. The
+  /// buttons are always at the right, under the facts.
   Widget _userRow(ApColors c, FieldUser u, List<Widget> buttons) {
-    return Padding(
+    final decision = fieldUserDecision(u);
+    final asking = u.status == 'requested';
+    final blocked = u.status == 'blocked';
+    final colour = asking ? c.amber : (blocked ? c.red : c.green);
+    final sent = u.userId == null ? null : fieldActivityText(_activity[u.userId]);
+    final facts = fieldUserFacts(u);
+    return Container(
       key: Key('user-${u.id}'),
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Wrap(
-        spacing: 12,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        alignment: WrapAlignment.spaceBetween,
-        children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 200, maxWidth: 520),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 12, 8, 4),
+      decoration: BoxDecoration(color: c.bg, borderRadius: BorderRadius.circular(12)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          apAvatar(fieldUserName(u), colour),
+          const SizedBox(width: 12),
+          Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(fieldUserName(u), style: TextStyle(color: c.text, fontSize: 15, fontWeight: FontWeight.w700)),
-              Text(fieldUserFacts(u), style: TextStyle(color: c.muted, fontSize: 12)),
+              Text(fieldUserName(u), style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w800)),
+              if (facts.isNotEmpty) apInfoLine(c, Icons.schedule, facts),
+              if (asking)
+                apInfoLine(c, Icons.outbox_outlined,
+                    'Asks to send attendance, NATRAX services and items from TrackLog Field.',
+                    strong: true),
+              if (decision.isNotEmpty)
+                apInfoLine(c, blocked ? Icons.block : Icons.verified_outlined, decision,
+                    key: Key('user-decision-${u.id}'), colour: blocked ? c.red : c.green),
+              if (!asking && sent != null)
+                apInfoLine(c, Icons.send_outlined, sent, key: Key('user-sent-${u.id}'), strong: true),
             ]),
           ),
-          Wrap(spacing: 8, runSpacing: 8, children: buttons),
-        ],
-      ),
+        ]),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 4),
+            child: Wrap(spacing: 8, runSpacing: 8, children: buttons),
+          ),
+        ),
+      ]),
     );
   }
 }

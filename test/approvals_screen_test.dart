@@ -12,9 +12,10 @@ import 'package:tracklog/presentation/approvals_screen/approval_card.dart';
 import 'package:tracklog/presentation/approvals_screen/approvals_backend.dart';
 import 'package:tracklog/presentation/approvals_screen/approvals_screen.dart';
 import 'package:tracklog/presentation/approvals_screen/approvals_style.dart';
+import 'package:tracklog/presentation/approvals_screen/approvals_technicians.dart' show kAccessAsks, kAccessNote;
 import 'package:tracklog/presentation/approvals_screen/field_account_guard.dart';
 import 'package:tracklog/services/field_submission.dart';
-import 'package:tracklog/services/field_submission_service.dart' show ApprovalContext, FieldUser;
+import 'package:tracklog/services/field_submission_service.dart' show ApprovalContext, FieldActivity, FieldUser;
 import 'package:tracklog/services/muster_service.dart';
 import 'package:tracklog/theme/app_theme.dart';
 
@@ -124,6 +125,10 @@ class FakeApprovals implements ApprovalsBackend {
     return users;
   }
 
+  Map<String, FieldActivity> activity = {};
+  @override
+  Future<Map<String, FieldActivity>> fieldActivity() async => activity;
+
   Object? usersError;
   @override
   Future<void> decideFieldUser(String id, {required bool approve}) async {
@@ -139,7 +144,9 @@ class FakeApprovals implements ApprovalsBackend {
           displayName: u.displayName,
           phone: u.phone,
           status: approve ? 'approved' : 'blocked',
-          requestedAt: u.requestedAt);
+          requestedAt: u.requestedAt,
+          decidedBy: 'owner@example.com',
+          decidedAt: DateTime(2026, 12, 9, 10, 5));
   }
   @override
   Future<List<String>> roster() async => rosterNames;
@@ -230,7 +237,7 @@ void main() {
     );
     final b = FakeApprovals()..waitingList = [trial];
     await _pump(t, b, const Size(390, 844));
-    expect(find.byKey(const Key('card-trial')), findsOneWidget);
+    expect(await _reveal(t, find.byKey(const Key('card-trial'))), findsOneWidget);
     await _tap(t, find.byKey(const Key('approve')));
     expect(find.textContaining('Trial entry: nothing is added to the records'), findsOneWidget);
     await _tap(t, find.byKey(const Key('approve-confirm')));
@@ -264,7 +271,8 @@ void main() {
       // One entry and Mohan Lal's phone asking for access: both wait for the owner.
       expect(find.text('Waiting (2)'), findsOneWidget);
       expect(find.text('Technicians (1)'), findsOneWidget);
-      expect(find.text('Head count 2'), findsOneWidget);
+      // On a phone the request card is on top; the entry is below it.
+      expect(await _reveal(t, find.text('Head count 2')), findsOneWidget);
       expect(find.text('Ravi Kumar'), findsOneWidget);
       expect(find.text('09:00 – 17:00'), findsOneWidget);
 
@@ -337,17 +345,20 @@ void main() {
       expect(find.text('Waiting (2)'), findsOneWidget);
       expect(find.text('Technicians (1)'), findsOneWidget);
       expect(find.text('PHONES ASKING TO JOIN (1)'), findsOneWidget);
-      expect(find.text('ENTRIES (1)'), findsOneWidget);
       expect(find.byKey(const Key('waiting-empty')), findsNothing);
+      // The request is the first thing on the list; the entries come after it.
+      final listTop = t.getTopLeft(find.byKey(const Key('waiting-list'))).dy;
+      expect(t.getTopLeft(find.byKey(const Key('ask-u-dhrupad'))).dy, lessThan(listTop + 60));
 
       Finder inCard(Finder f) => find.descendant(of: find.byKey(const Key('ask-u-dhrupad')), matching: f);
       expect(inCard(find.text('Dhrupad')), findsOneWidget);
-      expect(inCard(find.text('asked on 9 Dec 2026')), findsOneWidget);
+      expect(inCard(find.text('asked on 9 Dec 2026, 09:00')), findsOneWidget);
       expect(inCard(find.textContaining('@')), findsNothing);
       expect(inCard(find.textContaining('₹')), findsNothing);
-      // Above the entry.
-      expect(t.getTopLeft(find.byKey(const Key('ask-u-dhrupad'))).dy,
-          lessThan(t.getTopLeft(find.byType(ApprovalCard)).dy));
+      // Below it, the entry.
+      final entries = await _reveal(t, find.text('ENTRIES (1)'));
+      expect(entries, findsOneWidget);
+      expect(await _reveal(t, find.byType(ApprovalCard)), findsOneWidget);
 
       await _tap(t, inCard(find.byKey(const Key('ask-approve-u-dhrupad'))));
       expect(b.decisions, [('u-dhrupad', true)]);
@@ -369,12 +380,95 @@ void main() {
     expect(find.text('Waiting (1)'), findsOneWidget);
     expect(find.byKey(const Key('waiting-empty')), findsNothing);
     expect(find.text('ENTRIES (0)'), findsNothing);
-    expect(find.text('98765 43210 · asked on 9 Dec 2026'), findsOneWidget);
+    expect(find.text('98765 43210 · asked on 9 Dec 2026, 00:00'), findsOneWidget);
     await _tap(t, find.byKey(const Key('ask-block-u-x')));
     expect(b.decisions, [('u-x', false)]);
     expect(find.text('Dhrupad is blocked from the field app.'), findsOneWidget);
     expect(find.text('Waiting (0)'), findsOneWidget);
     expect(find.byKey(const Key('waiting-empty')), findsOneWidget);
+  });
+
+  // 11 Dec 2026, the owner: "why he sent approval and its description for
+  // what - it should be there". Kuldeep's phone asked; the card said only
+  // "wants to send entries", and once approved it was on no list but a name.
+  for (final size in const [Size(360, 780), Size(1280, 900)]) {
+    testWidgets('a phone request says what it is for; once approved it is in Decided, '
+        'and Technicians says who approved and what was sent (${size.width.toInt()}×${size.height.toInt()})',
+        (t) async {
+      final b = FakeApprovals()
+        ..waitingList = []
+        ..users = [
+          FieldUser(id: 'u-k', userId: 'auth-k', displayName: 'Kuldeep', requestedAt: DateTime(2026, 12, 9, 9, 41)),
+        ];
+      await _pump(t, b, size);
+      Finder inCard(Finder f) => find.descendant(of: find.byKey(const Key('ask-u-k')), matching: f);
+      expect(inCard(find.text('asked on 9 Dec 2026, 09:41')), findsOneWidget);
+      expect(inCard(find.byKey(const Key('ask-what-u-k'))), findsOneWidget);
+      for (final (_, text) in kAccessAsks) {
+        expect(inCard(find.text(text)), findsOneWidget);
+      }
+      expect(inCard(find.text(kAccessNote)), findsOneWidget);
+      expect(inCard(find.textContaining('₹')), findsNothing);
+
+      await _tap(t, inCard(find.byKey(const Key('ask-approve-u-k'))));
+      expect(b.decisions, [('u-k', true)]);
+
+      await _tap(t, find.byKey(const Key('tab-decided')));
+      await _settle(t);
+      final row = find.byKey(const Key('decided-access-u-k'));
+      expect(row, findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text("Kuldeep's phone")), findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text('Access approved')), findsOneWidget);
+      expect(
+          find.descendant(
+              of: row,
+              matching: find.text(
+                  'asked on 9 Dec 2026, 09:41 · Approved on 9 Dec 2026, 10:05 by owner@example.com')),
+          findsOneWidget);
+
+      // Nothing sent yet, then two days (one waiting) and three items.
+      await _tap(t, find.byKey(const Key('tab-technicians')));
+      await _settle(t);
+      expect(_text(t, 'user-decision-u-k'), 'Approved on 9 Dec 2026, 10:05 by owner@example.com');
+      expect(_text(t, 'user-sent-u-k'), 'Nothing sent yet');
+      b.activity = {
+        'auth-k': FieldActivity(days: 2, waiting: 1, items: 3, lastSent: DateTime(2026, 12, 9, 18, 20)),
+      };
+      await t.fling(find.byKey(const Key('technicians-list')), const Offset(0, 400), 1000);
+      await _settle(t, 20);
+      expect(_text(t, 'user-sent-u-k'),
+          '2 days sent (1 waiting for you) · 3 items logged · last day sent 9 Dec 2026, 18:20');
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  // 11 Dec 2026: the list now reads again by itself every 30 s.
+  testWidgets('a new entry shows by itself; the card being worked on keeps its ticks', (t) async {
+    final b = FakeApprovals();
+    await _pump(t, b, const Size(1280, 900));
+    await _tap(t, find.byKey(const Key('tick-workshop')));
+    await _reveal(t, find.byKey(const Key('plan-total')));
+    expect(_text(t, 'plan-total'), '₹4,866');
+    b.waitingList = [...b.waitingList, _sub(id: 's2', day: DateTime(2026, 12, 8))];
+    await t.pump(const Duration(seconds: 31));
+    await _settle(t);
+    expect(find.text('Waiting (3)'), findsOneWidget); // 2 entries + Mohan Lal's phone
+    expect(find.byType(ApprovalCard), findsNWidgets(2));
+    await _reveal(t, find.byKey(const Key('plan-total')).first);
+    expect(find.text('₹4,866'), findsOneWidget, reason: 'the workshop stays left out on the first card');
+    expect(find.byKey(const Key('updated-at')), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a phone asking shows by itself, without Reload', (t) async {
+    final b = FakeApprovals()..users = [];
+    await _pump(t, b, const Size(390, 844));
+    expect(find.text('Waiting (1)'), findsOneWidget);
+    b.users = [FieldUser(id: 'u-k', userId: 'auth-k', displayName: 'Kuldeep', requestedAt: DateTime(2026, 12, 9, 9, 41))];
+    await t.pump(const Duration(seconds: 31));
+    await _settle(t);
+    expect(find.text('Waiting (2)'), findsOneWidget);
+    expect(find.byKey(const Key('ask-u-k')), findsOneWidget);
   });
 
   testWidgets('nothing at all waiting: says so', (t) async {
@@ -425,6 +519,7 @@ void main() {
       await _tap(t, find.byKey(Key(tab)));
       await _settle(t);
       await _scrollThrough(t);
+      await _settle(t); // cards that scrolled into view finish loading
       expect(t.takeException(), isNull, reason: 'no overflow on $tab');
       _expectReadable(t, on: c.surface, tab: tab);
     }
@@ -540,11 +635,11 @@ void main() {
 
       Finder inRow(String id, Finder f) => find.descendant(of: find.byKey(Key('user-$id')), matching: f);
       expect(inRow('u-mohan', find.text('Mohan Lal')), findsOneWidget);
-      expect(inRow('u-mohan', find.text('98765 43210 · asked on 8 Dec 2026')), findsOneWidget);
-      expect(inRow('u-mohan-2', find.text('asked on 9 Dec 2026')), findsOneWidget);
+      expect(inRow('u-mohan', find.text('98765 43210 · asked on 8 Dec 2026, 00:00')), findsOneWidget);
+      expect(inRow('u-mohan-2', find.text('asked on 9 Dec 2026, 00:00')), findsOneWidget);
       // No email for a name-only sign-in; shown for an older email account.
       expect(inRow('u-mohan', find.textContaining('@')), findsNothing);
-      expect(inRow('u-ravi', find.text('asked on 1 Dec 2026 · ravi@example.com')), findsOneWidget);
+      expect(inRow('u-ravi', find.text('asked on 1 Dec 2026, 00:00 · ravi@example.com')), findsOneWidget);
 
       // Approve acts on that one request only, by its id.
       await _tap(t, find.byKey(const Key('approve-u-mohan-2')));

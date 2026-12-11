@@ -91,6 +91,44 @@ BoxDecoration apCard(ApColors c) => BoxDecoration(
       color: c.surface,
       borderRadius: BorderRadius.circular(14),
       border: Border.all(color: c.line),
+      // A soft lift on the light Admin app only; the website (dark) is unchanged.
+      boxShadow: identical(c, ApColors.light)
+          ? const [BoxShadow(color: Color(0x140A1025), blurRadius: 12, offset: Offset(0, 3))]
+          : null,
+    );
+
+/// A round badge with the person's first letter, in [colour].
+Widget apAvatar(String name, Color colour, {double size = 40}) {
+  final t = name.trim();
+  return Container(
+    width: size,
+    height: size,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(color: colour.withAlpha(36), shape: BoxShape.circle),
+    child: Text(t.isEmpty ? '?' : t.characters.first.toUpperCase(),
+        style: TextStyle(color: colour, fontSize: size * 0.42, fontWeight: FontWeight.w800)),
+  );
+}
+
+/// A small icon, then [text]: one fact on a card.
+Widget apInfoLine(ApColors c, IconData icon, String text, {Key? key, Color? colour, bool strong = false}) =>
+    Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 15, color: colour ?? c.muted)),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(text,
+              key: key,
+              style: TextStyle(
+                  color: colour ?? (strong ? c.text : c.muted),
+                  fontSize: 12.5,
+                  height: 1.3,
+                  fontWeight: strong ? FontWeight.w600 : FontWeight.w400)),
+        ),
+      ]),
     );
 
 Widget apLabel(ApColors c, String text) => Text(text,

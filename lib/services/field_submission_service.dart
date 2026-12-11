@@ -28,6 +28,21 @@ enum FieldAccess {
   none,
 }
 
+/// What one technician has sent so far (see `fieldActivity()`).
+class FieldActivity {
+  /// Days sent from the field app (any status), and how many still wait.
+  final int days;
+  final int waiting;
+
+  /// Items logged in the register from the field app.
+  final int items;
+
+  /// When the latest day was sent.
+  final DateTime? lastSent;
+
+  const FieldActivity({this.days = 0, this.waiting = 0, this.items = 0, this.lastSent});
+}
+
 /// One technician's access request (a row in `field_users`), as the owner
 /// sees it. A name-only sign-in (9 Dec 2026) has no email; older accounts
 /// made with an email and password do.
@@ -44,6 +59,10 @@ class FieldUser {
   final String status;
   final DateTime? requestedAt;
 
+  /// Who approved or blocked it (their email) and when; null while it asks.
+  final String? decidedBy;
+  final DateTime? decidedAt;
+
   const FieldUser({
     required this.id,
     this.userId,
@@ -52,6 +71,8 @@ class FieldUser {
     this.phone,
     this.status = 'requested',
     this.requestedAt,
+    this.decidedBy,
+    this.decidedAt,
   });
 
   factory FieldUser.fromJson(Map<String, dynamic> j) {
@@ -68,6 +89,8 @@ class FieldUser {
       phone: text(j['phone']),
       status: text(j['status']) ?? 'requested',
       requestedAt: DateTime.tryParse(text(j['requested_at']) ?? ''),
+      decidedBy: text(j['decided_by']),
+      decidedAt: DateTime.tryParse(text(j['decided_at']) ?? ''),
     );
   }
 }
@@ -638,6 +661,38 @@ class FieldSubmissionService {
     _phonesAsking = list.where((u) => u.status == 'requested').length;
     _publishPending();
     return list;
+  }
+
+  /// What each technician has sent, keyed by their sign-in
+  /// ([FieldUser.userId]): days sent from the field app and items logged in
+  /// the register. So the owner can see, after approving a phone, whether
+  /// anything has come from it yet. The item count is left at 0 if the
+  /// register is not set up.
+  Future<Map<String, FieldActivity>> fieldActivity() async {
+    final subs = await _db.from('field_submissions').select('submitted_by, status, submitted_at');
+    List<dynamic> items = const [];
+    try {
+      items = await _db.from('item_register').select('created_by').eq('source', 'field');
+    } catch (_) {}
+    final sent = <String, int>{}, waiting = <String, int>{}, logged = <String, int>{};
+    final last = <String, DateTime>{};
+    for (final r in (subs as List)) {
+      final by = '${r['submitted_by'] ?? ''}';
+      if (by.isEmpty) continue;
+      sent[by] = (sent[by] ?? 0) + 1;
+      if (r['status'] == 'pending') waiting[by] = (waiting[by] ?? 0) + 1;
+      final at = DateTime.tryParse('${r['submitted_at'] ?? ''}');
+      if (at != null && (last[by] == null || at.isAfter(last[by]!))) last[by] = at;
+    }
+    for (final r in items) {
+      final by = '${r['created_by'] ?? ''}';
+      if (by.isNotEmpty) logged[by] = (logged[by] ?? 0) + 1;
+    }
+    return {
+      for (final by in {...sent.keys, ...logged.keys})
+        by: FieldActivity(
+            days: sent[by] ?? 0, waiting: waiting[by] ?? 0, items: logged[by] ?? 0, lastSent: last[by]),
+    };
   }
 
   /// Approves or blocks the request with row id [id]. By id, not email: a

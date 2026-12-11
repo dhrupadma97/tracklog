@@ -28,6 +28,9 @@ abstract class ApprovalsBackend {
 
   Future<List<FieldUser>> fieldUsers();
 
+  /// Days sent and items logged per technician, keyed by [FieldUser.userId].
+  Future<Map<String, FieldActivity>> fieldActivity();
+
   /// Approves or blocks one request, by its row id ([FieldUser.id]): a
   /// name-only sign-in has no email to go by.
   Future<void> decideFieldUser(String id, {required bool approve});
@@ -66,6 +69,9 @@ class LiveApprovalsBackend implements ApprovalsBackend {
 
   @override
   Future<List<FieldUser>> fieldUsers() => _svc.fieldUsers();
+
+  @override
+  Future<Map<String, FieldActivity>> fieldActivity() => _svc.fieldActivity();
 
   @override
   Future<void> decideFieldUser(String id, {required bool approve}) =>

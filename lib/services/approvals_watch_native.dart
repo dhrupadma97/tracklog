@@ -16,6 +16,7 @@
 // The field app (lib/main_field.dart) never starts this: start() is called
 // from AppScaffold, and only for accounts that can write.
 
+import 'dart:async';
 import 'dart:isolate';
 import 'dart:ui';
 
@@ -27,6 +28,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:workmanager/workmanager.dart';
 
+import 'field_submission_service.dart';
 import 'notification_service_native.dart';
 import 'supabase_service.dart';
 
@@ -77,6 +79,36 @@ class ApprovalsWatch {
   static ReceivePort? _port;
   static bool _registered = false;
 
+  /// While the app is open: a check every minute and on every return to
+  /// the app, so a new entry or phone notifies within a minute instead of
+  /// the background's 15 (11 Dec 2026, the owner: "why im not getting any
+  /// push notification" — Kuldeep asked and was approved within 2 minutes).
+  static Timer? _foreground;
+  static _ResumeWatch? _resume;
+  static const foregroundEvery = Duration(minutes: 1);
+
+  static void _startForeground() {
+    if (_foreground != null) return;
+    _foreground = Timer.periodic(foregroundEvery, (_) {
+      final life = WidgetsBinding.instance.lifecycleState;
+      if (life == null || life == AppLifecycleState.resumed) _foregroundCheck();
+    });
+    _resume = _ResumeWatch(_foregroundCheck);
+    WidgetsBinding.instance.addObserver(_resume!);
+    _foregroundCheck(); // and once now
+  }
+
+  static Future<void> _foregroundCheck() async {
+    try {
+      await checkNow();
+    } catch (e) {
+      debugPrint('Approvals check (open app) failed: $e');
+    }
+    try {
+      await FieldSubmissionService.instance.refreshPendingCount(); // the badge
+    } catch (_) {}
+  }
+
   /// Starts the 15-minute check on Android. Safe to call more than once.
   static Future<void> start() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
@@ -95,6 +127,9 @@ class ApprovalsWatch {
         existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
         constraints: Constraints(networkType: NetworkType.connected),
       );
+      // Only once the background check is set up, i.e. on a real phone (in a
+      // test the plugin is missing and this is never reached).
+      _startForeground();
     } catch (e) {
       _registered = false;
       debugPrint('Approvals check could not be scheduled: $e');
@@ -196,7 +231,8 @@ class ApprovalsWatch {
     if (n <= 1) {
       return (
         title: newest.isEmpty ? 'TrackLog · A phone is asking for access' : "TrackLog · $newest's phone is asking for access",
-        body: 'It signed in to TrackLog Field. Open Approvals → Waiting to approve or block it.',
+        body: 'It signed in to TrackLog Field and asks to send attendance, NATRAX services and items. '
+            'Open Approvals → Waiting to see the details and approve or block it.',
       );
     }
     final named = [for (final s in names) if (s.isNotEmpty) s];
@@ -204,7 +240,8 @@ class ApprovalsWatch {
     final more = named.length > 3 ? ' and ${named.length - 3} more' : '';
     return (
       title: 'TrackLog · $n phones asking for access',
-      body: '${shown.isEmpty ? '' : '$shown$more. '}Open Approvals → Waiting to approve or block them.',
+      body: '${shown.isEmpty ? '' : '$shown$more. '}They ask to send attendance, NATRAX services and items. '
+          'Open Approvals → Waiting to approve or block them.',
     );
   }
 
@@ -215,6 +252,8 @@ class ApprovalsWatch {
   static bool _pluginReady = false;
 
   static Future<void> _show({required int id, required String title, required String body}) async {
+    // The whole text when pulled down, not one cut-off line.
+    final big = BigTextStyleInformation(body, contentTitle: title);
     if (!_pluginReady) {
       // No permission request here: the background has no screen to ask
       // from. start() asked already, in the app.
@@ -227,7 +266,7 @@ class ApprovalsWatch {
       id,
       title,
       body,
-      const NotificationDetails(
+      NotificationDetails(
         android: AndroidNotificationDetails(
           'tracklog_approvals_channel',
           'Approvals',
@@ -235,9 +274,21 @@ class ApprovalsWatch {
           importance: Importance.high,
           priority: Priority.high,
           icon: '@mipmap/ic_launcher',
-          color: Color(0xFFFFB547),
+          color: const Color(0xFFFFB547),
+          styleInformation: big,
         ),
       ),
     );
+  }
+}
+
+/// Runs [onResume] each time the owner comes back to the app.
+class _ResumeWatch with WidgetsBindingObserver {
+  final Future<void> Function() onResume;
+  _ResumeWatch(this.onResume);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) onResume();
   }
 }

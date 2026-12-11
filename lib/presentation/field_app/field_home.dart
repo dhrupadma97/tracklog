@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/field_submission.dart';
 import '../../services/field_submission_service.dart' show FieldRefusal;
@@ -11,6 +12,36 @@ import 'field_my_entries.dart';
 import 'field_scope.dart';
 import 'field_week.dart';
 import 'field_widgets.dart';
+
+/// Days Dhrupad approved or turned down since the phone last looked.
+class FieldNews {
+  final List<FieldSubmission> approved;
+  final List<FieldSubmission> rejected;
+  const FieldNews({this.approved = const [], this.rejected = const []});
+
+  bool get isEmpty => approved.isEmpty && rejected.isEmpty;
+
+  /// Adds [other], one line per entry (a later read replaces an earlier one).
+  FieldNews plus(FieldNews other) {
+    final ids = {for (final s in [...other.approved, ...other.rejected]) s.clientId};
+    return FieldNews(
+      approved: [for (final s in approved) if (!ids.contains(s.clientId)) s, ...other.approved],
+      rejected: [for (final s in rejected) if (!ids.contains(s.clientId)) s, ...other.rejected],
+    );
+  }
+}
+
+/// The entries in [mine] that were waiting at the last read ([known]:
+/// client id → status name) and are now approved or not approved. Nothing
+/// on the first read ([known] null): there is nothing to compare with.
+FieldNews fieldNewsSince(Map<String, String>? known, List<FieldSubmission> mine) {
+  if (known == null) return const FieldNews();
+  bool was(FieldSubmission s) => known[s.clientId] == FieldStatus.pending.name;
+  return FieldNews(
+    approved: [for (final s in mine) if (s.status == FieldStatus.approved && was(s)) s],
+    rejected: [for (final s in mine) if (s.status == FieldStatus.rejected && was(s)) s],
+  );
+}
 
 /// Four tabs: Today (the day's entry), Week, My entries and Items (the
 /// tyre / vehicle / tool register, 10 Dec 2026). Holds what they read,
@@ -40,6 +71,19 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
   bool _started = false;
   StreamSubscription<void>? _online;
 
+  /// Reads again every [pollEvery] while the app is open, so a day Dhrupad
+  /// approves or turns down shows without a pull (11 Dec 2026).
+  Timer? _poll;
+  static const pollEvery = Duration(seconds: 30);
+
+  /// Each entry's status at the last read (client id → status), saved on
+  /// the phone so a decision made while the app was shut is told on opening.
+  Map<String, String>? _known;
+  static const _knownKey = 'tracklog_field_known_status_v1';
+
+  /// Entries decided since the last read, for the banner, until dismissed.
+  FieldNews _news = const FieldNews();
+
   late FieldBackend _backend;
 
   @override
@@ -56,12 +100,17 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
     _backend = context.fieldBackend;
     _online = _backend.backOnline.listen((_) => _sync());
     _sync();
+    _poll = Timer.periodic(pollEvery, (_) {
+      final life = WidgetsBinding.instance.lifecycleState;
+      if (mounted && (life == null || life == AppLifecycleState.resumed)) _sync();
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _online?.cancel();
+    _poll?.cancel();
     super.dispose();
   }
 
@@ -105,6 +154,35 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
       if (refused != null) _refused = refused;
       _loaded = true;
     });
+    if (mine != null) await _noteDecisions(mine, out ?? _outbox);
+  }
+
+  /// Compares what the database says with the last read, and puts any day
+  /// Dhrupad decided since on the banner.
+  Future<void> _noteDecisions(List<FieldSubmission> mine, List<FieldSubmission> out) async {
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+      _known ??= _decodeKnown(prefs.getStringList(_knownKey));
+    } catch (_) {}
+    final news = fieldNewsSince(_known, mine);
+    _known = {
+      for (final o in out) o.clientId: FieldStatus.pending.name,
+      for (final m in mine) m.clientId: m.status.name,
+    };
+    try {
+      await prefs?.setStringList(_knownKey, [for (final e in _known!.entries) '${e.key}=${e.value}']);
+    } catch (_) {}
+    if (!mounted || news.isEmpty) return;
+    setState(() => _news = _news.plus(news));
+  }
+
+  static Map<String, String>? _decodeKnown(List<String>? saved) {
+    if (saved == null) return null; // first run on this phone: nothing to compare
+    return {
+      for (final s in saved)
+        if (s.contains('=')) s.substring(0, s.lastIndexOf('=')): s.substring(s.lastIndexOf('=') + 1),
+    };
   }
 
   Set<String> get _outboxIds => {for (final o in _outbox) o.clientId};
@@ -191,6 +269,30 @@ class _FieldHomeState extends State<FieldHome> with WidgetsBindingObserver {
                     ),
                   ),
           ),
+          // Decided by Dhrupad since the last look: stays until seen.
+          if (!_news.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: Notice(
+                key: const Key('news-banner'),
+                icon: _news.rejected.isEmpty ? Icons.check_circle_outline : Icons.info_outline,
+                text: _news.approved.length + _news.rejected.length > 1
+                    ? s.newsMany(_news.approved.length, _news.rejected.length)
+                    : _news.approved.isNotEmpty
+                        ? s.newsApproved(s.shortDate(_news.approved.single.entryDate))
+                        : s.newsRejected(s.shortDate(_news.rejected.single.entryDate)),
+                fg: _news.rejected.isEmpty ? FieldColors.green : FieldColors.red,
+                bg: _news.rejected.isEmpty ? FieldColors.greenSoft : FieldColors.redSoft,
+                action: TextButton(
+                  key: const Key('news-see'),
+                  onPressed: () => setState(() {
+                    _news = const FieldNews();
+                    _tab = 2; // My entries
+                  }),
+                  child: Text(s.tabMine),
+                ),
+              ),
+            ),
           // Turned down for good: says why, stays until removed.
           for (final r in _refused)
             Padding(

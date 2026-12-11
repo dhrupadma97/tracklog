@@ -79,8 +79,14 @@ class FieldGate extends StatefulWidget {
   State<FieldGate> createState() => _FieldGateState();
 }
 
-class _FieldGateState extends State<FieldGate> {
+class _FieldGateState extends State<FieldGate> with WidgetsBindingObserver {
   _Stage _stage = _Stage.checking;
+
+  /// While the account waits (or is blocked), the gate checks again by
+  /// itself, so an approval shows without tapping Refresh (11 Dec 2026, the
+  /// owner: "even after approval im not getting any update on the app").
+  Timer? _poll;
+  static const pollEvery = Duration(seconds: 10);
   FieldAccess _access = FieldAccess.none;
   Object? _error;
   StreamSubscription<bool>? _auth;
@@ -91,6 +97,7 @@ class _FieldGateState extends State<FieldGate> {
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
+    WidgetsBinding.instance.addObserver(this);
     final backend = context.fieldBackend;
     _auth = backend.signedInChanges.listen((signedIn) {
       if (!signedIn && mounted && _stage != _Stage.signedOut) {
@@ -107,8 +114,31 @@ class _FieldGateState extends State<FieldGate> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _poll?.cancel();
     _auth?.cancel();
     super.dispose();
+  }
+
+  bool get _waiting => _stage == _Stage.requested || _stage == _Stage.blocked;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _waiting) _check(quiet: true);
+  }
+
+  /// Runs while the page says "waiting" or "blocked"; stops otherwise.
+  void _keepChecking() {
+    if (!_waiting) {
+      _poll?.cancel();
+      _poll = null;
+      return;
+    }
+    _poll ??= Timer.periodic(pollEvery, (_) {
+      if (!mounted) return;
+      final life = WidgetsBinding.instance.lifecycleState;
+      if (life == null || life == AppLifecycleState.resumed) _check(quiet: true);
+    });
   }
 
   Future<_Stage> _check({bool quiet = false}) async {
@@ -127,7 +157,14 @@ class _FieldGateState extends State<FieldGate> {
       _error = e;
       next = _Stage.error;
     }
-    if (mounted) setState(() => _stage = next);
+    if (!mounted) return next;
+    final was = _stage;
+    setState(() => _stage = next);
+    _keepChecking();
+    if (next == _Stage.ready && (was == _Stage.requested || was == _Stage.blocked)) {
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(key: const Key('access-approved'), content: Text(context.fs.accessApproved)));
+    }
     return next;
   }
 

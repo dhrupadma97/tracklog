@@ -8,6 +8,9 @@
 // the field app), then the entries; n counts both, as the nav badge does.
 // Prices are shown here and only here; the field app shows quantities.
 
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -28,7 +31,7 @@ class ApprovalsScreen extends StatefulWidget {
   State<ApprovalsScreen> createState() => _ApprovalsScreenState();
 }
 
-class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProviderStateMixin {
+class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final ApprovalsBackend _backend = widget.backend ?? const LiveApprovalsBackend();
   late final TabController _tabs = TabController(length: 3, vsync: this);
   DateTime _now() => (widget.clock ?? DateTime.now)();
@@ -47,19 +50,34 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProv
   /// entry for the same day now sees what was just written).
   int _epoch = 0;
 
+  /// Reads again by itself every [refreshEvery] while the app is open, and
+  /// on every return to it, so a new entry or phone shows without a tap
+  /// (11 Dec 2026). Cards being worked on keep their ticks: see [_cardKey].
+  Timer? _poll;
+  static const refreshEvery = Duration(seconds: 30);
+  DateTime? _updatedAt;
+
   List<FieldUser>? get _asking =>
       _users == null ? null : [for (final u in _users!) if (u.status == 'requested') u];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _start();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _poll?.cancel();
     _tabs.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _canWrite == true) _reload(keepCards: true);
   }
 
   Future<void> _start() async {
@@ -71,10 +89,17 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProv
     }
     if (!mounted) return;
     setState(() => _canWrite = ok);
-    if (ok) await _reload();
+    if (!ok) return;
+    await _reload();
+    _poll ??= Timer.periodic(refreshEvery, (_) {
+      final life = WidgetsBinding.instance.lifecycleState;
+      if (mounted && (life == null || life == AppLifecycleState.resumed)) _reload(keepCards: true);
+    });
   }
 
-  Future<void> _reload() async {
+  /// [keepCards]: a refresh by itself. A card stays as the owner left it
+  /// unless its entry changed; after a decision every card starts afresh.
+  Future<void> _reload({bool keepCards = false}) async {
     final (w, d, u) =
         await (_attempt(_backend.waiting()), _attempt(_backend.decided()), _attempt(_backend.fieldUsers())).wait;
     if (!mounted) return;
@@ -85,9 +110,15 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProv
       _decidedError = d.$2;
       if (u.$1 != null) _users = u.$1;
       _usersError = u.$2;
-      _epoch++;
+      if (!keepCards) _epoch++;
+      if (w.$2 == null) _updatedAt = _now();
     });
   }
+
+  /// Same entry, same content, same key: its ticks and notes stay. A day
+  /// the technician corrected gets a fresh card.
+  String _cardKey(FieldSubmission s) =>
+      '${s.id ?? s.clientId}-${jsonEncode(s.payload.toJson()).hashCode}-$_epoch';
 
   /// After a request is decided on the Technicians tab: only the requests
   /// changed, so the entry cards keep their ticks.
@@ -194,7 +225,11 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProv
             Text('APPROVALS',
                 style: TextStyle(
                     color: c.teal, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.6)),
-            Text('Entries from the TrackLog Field app', style: TextStyle(color: c.muted, fontSize: 12)),
+            Text('Entries and phone sign-ins from the TrackLog Field app',
+                style: TextStyle(color: c.muted, fontSize: 12)),
+            if (_updatedAt != null)
+              Text('Updated ${DateFormat('HH:mm').format(_updatedAt!)} · refreshes by itself',
+                  key: const Key('updated-at'), style: TextStyle(color: c.muted, fontSize: 11)),
           ]),
         ),
         if (_canWrite == true)
@@ -268,16 +303,31 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProv
       ],
       if (nothing)
         Padding(
-          padding: const EdgeInsets.only(top: 40),
-          child: Text(
-              'Nothing waiting. Entries sent from the field app, and phones asking to join, appear here.',
-              key: const Key('waiting-empty'),
-              textAlign: TextAlign.center,
-              style: TextStyle(color: c.muted, fontSize: 14)),
+          padding: const EdgeInsets.only(top: 36),
+          child: Column(children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(color: c.green.withAlpha(30), shape: BoxShape.circle),
+              child: Icon(Icons.task_alt, size: 38, color: c.green),
+            ),
+            const SizedBox(height: 14),
+            Text('All caught up',
+                style: TextStyle(color: c.text, fontSize: 18, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 6),
+            Text(
+                'Nothing waiting. Entries sent from the field app, and phones asking to join, appear here.',
+                key: const Key('waiting-empty'),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.muted, fontSize: 14, height: 1.35)),
+            const SizedBox(height: 4),
+            Text('This page checks by itself every 30 seconds.',
+                textAlign: TextAlign.center, style: TextStyle(color: c.muted, fontSize: 12)),
+          ]),
         ),
       for (final s in entries)
         ApprovalCard(
-          key: ValueKey('${s.id ?? s.clientId}-$_epoch'),
+          key: ValueKey(_cardKey(s)),
           sub: s,
           backend: _backend,
           clock: _now,
@@ -309,15 +359,60 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> with SingleTickerProv
       ]);
     }
     if (list == null) return Center(child: CircularProgressIndicator(color: c.teal));
+    // Phones approved or blocked in the same 30 days, in among the entries,
+    // newest decision first.
+    final since = _now().subtract(const Duration(days: 30));
+    final rows = <(DateTime?, Widget)>[
+      for (final s in list) (s.reviewedAt, _DecidedRow(sub: s)),
+      for (final u in _users ?? const <FieldUser>[])
+        if (u.status != 'requested' && u.decidedAt != null && u.decidedAt!.isAfter(since))
+          (u.decidedAt, _DecidedAccessRow(user: u)),
+    ]..sort((a, b) => (b.$1 ?? DateTime(0)).compareTo(a.$1 ?? DateTime(0)));
     return _list(key: const Key('decided-list'), children: [
-      if (list.isEmpty)
+      if (rows.isEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 40),
           child: Text('Nothing decided in the last 30 days.',
               textAlign: TextAlign.center, style: TextStyle(color: c.muted, fontSize: 14)),
         ),
-      for (final s in list) _DecidedRow(sub: s),
+      for (final r in rows) r.$2,
     ]);
+  }
+}
+
+/// A phone's access request, once approved or blocked.
+class _DecidedAccessRow extends StatelessWidget {
+  final FieldUser user;
+  const _DecidedAccessRow({required this.user});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = ApColors.of(context);
+    final blocked = user.status == 'blocked';
+    final facts = fieldUserFacts(user);
+    return Container(
+      key: Key('decided-access-${user.id}'),
+      decoration: apCard(c),
+      padding: const EdgeInsets.all(14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Wrap(spacing: 10, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Icon(Icons.phone_android, size: 18, color: c.teal),
+          Text("${fieldUserName(user)}'s phone",
+              style: TextStyle(color: c.text, fontSize: 15, fontWeight: FontWeight.w800)),
+          apChip(blocked ? 'Access blocked' : 'Access approved', blocked ? c.red : c.green),
+        ]),
+        const SizedBox(height: 6),
+        Text(
+            blocked
+                ? 'Asked to use the TrackLog Field app. Blocked: it cannot send anything.'
+                : 'Asked to use the TrackLog Field app. It can now send attendance, '
+                    'NATRAX services and items.',
+            style: TextStyle(color: c.text, fontSize: 13)),
+        const SizedBox(height: 4),
+        Text([if (facts.isNotEmpty) facts, fieldUserDecision(user)].join(' · '),
+            style: TextStyle(color: c.muted, fontSize: 12)),
+      ]),
+    );
   }
 }
 
