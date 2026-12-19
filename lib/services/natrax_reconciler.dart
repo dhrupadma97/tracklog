@@ -168,6 +168,30 @@ class ReconOption {
   });
 }
 
+/// One day — or a stretch of days that read the same — of a line that is
+/// judged over the whole month (a service, EV charging), as each side has
+/// it. The "why the figures differ" table lists them so a line's gap can be
+/// pointed at a date, not just a total.
+class ReconDay {
+  /// Null when NATRAX's sheet gives the line no date.
+  final DateTime? date;
+
+  /// The last day of a stretch; null for a single day.
+  final DateTime? to;
+  final double theirs;
+  final double ours;
+
+  /// Our cost over the day(s), as logged.
+  final double oursMoney;
+  const ReconDay({
+    this.date,
+    this.to,
+    this.theirs = 0,
+    this.ours = 0,
+    this.oursMoney = 0,
+  });
+}
+
 class ReconItem {
   final String key;
   final ReconKind kind;
@@ -212,6 +236,10 @@ class ReconItem {
   final double theirsMoney;
   final double oursMoney;
 
+  /// Day by day, for a month-long line (services, EV). Empty for a track or
+  /// exclusive line, which is one day already ([date]).
+  final List<ReconDay> days;
+
   const ReconItem({
     required this.key,
     required this.kind,
@@ -241,6 +269,7 @@ class ReconItem {
     this.stale = false,
     this.theirsMoney = 0,
     this.oursMoney = 0,
+    this.days = const [],
   });
 
   bool get isOpen => needsAnswer && (answer == null || stale);
@@ -298,6 +327,7 @@ class ReconItem {
         stale: a != null && a.snapshot.isNotEmpty && a.snapshot != snapshot,
         theirsMoney: theirsMoney,
         oursMoney: oursMoney,
+        days: days,
       );
 }
 
@@ -326,6 +356,51 @@ class ReconTrackLine {
   double get disputedMoney => natraxMoney - agreedMoney;
 }
 
+/// One day (or stretch) inside a [ReconBridgeRow]: what NATRAX's sheet and
+/// our record each have, with the in/out times behind a track day.
+class ReconBridgeDay {
+  /// Null when NATRAX's sheet gives no date.
+  final DateTime? date;
+
+  /// The last day of a stretch; null for a single day.
+  final DateTime? to;
+
+  /// Programme display name; empty for a service line, which has none.
+  final String project;
+
+  /// "h", "days", "units", "Nos".
+  final String unit;
+  final double theirsQty;
+  final double oursQty;
+  final double sheet;
+  final double ours;
+
+  /// What the day was settled at. Null for a service or EV day: those are
+  /// answered for the month as a whole.
+  final double? agreed;
+
+  /// NATRAX's gate-log in/out times and ours, "09:10–11:40".
+  final List<String> theirTimes;
+  final List<String> ourTimes;
+
+  const ReconBridgeDay({
+    this.date,
+    this.to,
+    this.project = '',
+    this.unit = '',
+    this.theirsQty = 0,
+    this.oursQty = 0,
+    this.sheet = 0,
+    this.ours = 0,
+    this.agreed,
+    this.theirTimes = const [],
+    this.ourTimes = const [],
+  });
+
+  bool get differs =>
+      (sheet - ours).abs() >= 1 || (theirsQty - oursQty).abs() >= 0.05;
+}
+
 /// One line of the month in four figures — see [NatraxReconciler.bridge].
 class ReconBridgeRow {
   final String key;
@@ -344,7 +419,14 @@ class ReconBridgeRow {
   /// What a disputed invoice line is to be paid at.
   double? payAt;
 
+  /// The days this line is made of, oldest first (undated last). Their
+  /// money adds up to [sheet] and [ours].
+  final List<ReconBridgeDay> days = [];
+
   ReconBridgeRow(this.key, this.name);
+
+  /// The days on which NATRAX's sheet and our record differ.
+  Iterable<ReconBridgeDay> get differingDays => days.where((d) => d.differs);
 
   /// What this line adds to "to pay": the invoice figure, unless it is
   /// disputed, when it is what was agreed. Summed, the rows give exactly
@@ -1202,6 +1284,11 @@ class NatraxReconciler {
     final theirSvc = <String, double>{};
     final theirSvcNames = <String, Set<String>>{};
     final notOursSvc = <String, List<NatraxServiceLine>>{};
+    // Day by day, for the "why the figures differ" table.
+    final theirSvcDays = <String, _DayTotals>{};
+    final mySvcDays = <String, _DayTotals>{};
+    final theirEvDays = _DayTotals();
+    final myEvDays = _DayTotals();
     for (final s in sheet.services) {
       final vk = serviceVehicle(s);
       if (vk != null && notOurs(vk)) {
@@ -1213,6 +1300,8 @@ class NatraxReconciler {
       final k = cat?.id ?? 'OTHER:${s.name}';
       theirSvc[k] = (theirSvc[k] ?? 0) + s.quantity;
       (theirSvcNames[k] ??= {}).add(s.name);
+      (theirSvcDays[k] ??= _DayTotals())
+          .addLine(s.date ?? s.from, s.to, s.quantity);
     }
     final mySvc = <String, double>{};
     final mySvcCost = <String, double>{};
@@ -1221,6 +1310,7 @@ class NatraxReconciler {
       if (ServiceCategory.isEv(s.name)) {
         myEvUnits += s.quantity;
         myEvCost += s.cost;
+        myEvDays.add(s.date, s.quantity, s.cost);
         continue;
       }
       final cat = ServiceCategory.of(s.name);
@@ -1229,15 +1319,23 @@ class NatraxReconciler {
       if (cat == null || cat.id == 'ACCOM') continue;
       mySvc[cat.id] = (mySvc[cat.id] ?? 0) + s.quantity;
       mySvcCost[cat.id] = (mySvcCost[cat.id] ?? 0) + s.cost;
+      (mySvcDays[cat.id] ??= _DayTotals()).add(s.date, s.quantity, s.cost);
     }
     final accomDays = ours.workshopDays
         .where((d) => d.year == sheet.month.year && d.month == sheet.month.month)
         .toList()
       ..sort();
     if (accomDays.isNotEmpty || theirSvc.containsKey('ACCOM')) {
+      final bayRate = ServiceCategory.byId('ACCOM')!.rate;
       mySvc['ACCOM'] = accomDays.length.toDouble();
-      mySvcCost['ACCOM'] = accomDays.length * ServiceCategory.byId('ACCOM')!.rate;
+      mySvcCost['ACCOM'] = accomDays.length * bayRate;
+      final bay = mySvcDays['ACCOM'] = _DayTotals();
+      for (final d in accomDays) {
+        bay.add(d, 1, bayRate);
+      }
     }
+    List<ReconDay> svcDays(String k) => _DayTotals.merge(
+        theirSvcDays[k] ?? _DayTotals(), mySvcDays[k] ?? _DayTotals());
 
     final monthEnd = DateTime(sheet.month.year, sheet.month.month + 1, 0);
     final registerStopsEarly =
@@ -1287,6 +1385,7 @@ class NatraxReconciler {
                 agreed: 0),
           ],
           snapshot: snapshot,
+          days: svcDays(k),
         ));
         continue;
       }
@@ -1305,6 +1404,7 @@ class NatraxReconciler {
           snapshot: snapshot,
           theirsMoney: tMoney,
           oursMoney: oMoney,
+          days: svcDays(k),
         ));
         continue;
       }
@@ -1330,6 +1430,7 @@ class NatraxReconciler {
           snapshot: snapshot,
           theirsMoney: tMoney,
           oursMoney: oMoney,
+          days: svcDays(k),
         ));
         continue;
       }
@@ -1392,6 +1493,7 @@ class NatraxReconciler {
         snapshot: snapshot,
         theirsMoney: tMoney,
         oursMoney: oMoney,
+        days: svcDays(k),
       ));
     }
 
@@ -1407,6 +1509,7 @@ class NatraxReconciler {
         continue;
       }
       theirEv += e.units;
+      theirEvDays.add(e.date, e.units);
       if (e.date != null) evDates.add(e.date!);
     }
     if (theirEv > 0 || myEvUnits > 0) {
@@ -1466,6 +1569,7 @@ class NatraxReconciler {
         snapshot: 't=${_h(tq)}|o=${_h(oq)}',
         theirsMoney: tq * rate,
         oursMoney: myEvCost,
+        days: _DayTotals.merge(theirEvDays, myEvDays),
       ));
     }
 
@@ -1582,6 +1686,13 @@ class NatraxReconciler {
       if (i.kind == ReconKind.track || i.kind == ReconKind.exclusive) {
         k = i.code;
         if (k != null) name = '$k  ${NatraxRateCard.nameFor(k)}';
+        // November 2026's "(After 2 Hrs WET)(BTT-004)" names no T-number,
+        // so the line had no code and showed with a blank name.
+        if (k != null && k.isEmpty) {
+          name = i.kind == ReconKind.exclusive
+              ? 'Exclusive — track not read from the sheet'
+              : 'Track not read from the sheet';
+        }
       } else if (i.kind == ReconKind.service) {
         k = i.key.substring('svc|'.length);
       } else if (i.kind == ReconKind.ev) {
@@ -1593,6 +1704,41 @@ class NatraxReconciler {
       r.sheet += i.theirsMoney;
       r.ours += i.oursMoney;
       r.agreed += i.agreedMoney;
+      if (i.kind == ReconKind.track || i.kind == ReconKind.exclusive) {
+        r.days.add(ReconBridgeDay(
+          date: i.date,
+          project: i.project ?? '',
+          unit: i.unit,
+          theirsQty: i.theirs ?? 0,
+          oursQty: i.ours ?? 0,
+          sheet: i.theirsMoney,
+          ours: i.oursMoney,
+          agreed: i.agreedMoney,
+          theirTimes: [for (final t in i.theirRuns) t.label],
+          ourTimes: [for (final o in i.ourRuns) o.label],
+        ));
+      } else {
+        for (final d in i.days) {
+          r.days.add(ReconBridgeDay(
+            date: d.date,
+            to: d.to,
+            unit: i.unit,
+            theirsQty: d.theirs,
+            oursQty: d.ours,
+            sheet: d.theirs * i.rate,
+            ours: d.oursMoney,
+          ));
+        }
+      }
+    }
+    for (final r in rows.values) {
+      r.days.sort((a, b) {
+        if (a.date == null || b.date == null) {
+          return (a.date == null ? 1 : 0) - (b.date == null ? 1 : 0);
+        }
+        final c = a.date!.compareTo(b.date!);
+        return c != 0 ? c : a.project.compareTo(b.project);
+      });
     }
     if (invoice != null) {
       for (final l in invoice.lines) {
@@ -1825,4 +1971,90 @@ class _Line {
   double natrax = 0, ours = 0, agreed = 0;
   double natraxMoney = 0, oursMoney = 0, agreedMoney = 0;
   _Line(this.code);
+}
+
+/// One side's quantities day by day for a month-long line, on the way to
+/// the [ReconDay]s the "why the figures differ" table lists.
+class _DayTotals {
+  final qty = <DateTime?, double>{};
+  final cost = <DateTime?, double>{};
+
+  /// Sheet lines over a stretch that cannot be spread one a day.
+  final stretches = <ReconDay>[];
+
+  static DateTime? _day(DateTime? d) =>
+      d == null ? null : DateTime(d.year, d.month, d.day);
+  static DateTime _next(DateTime d) => DateTime(d.year, d.month, d.day + 1);
+
+  void add(DateTime? date, double q, [double c = 0]) {
+    final d = _day(date);
+    qty[d] = (qty[d] ?? 0) + q;
+    cost[d] = (cost[d] ?? 0) + c;
+  }
+
+  /// A sheet line, which may cover a stretch: "Right office B-1", 14 to
+  /// 31 October, 18 days. One a day is spread over the days, so it can be
+  /// set against the muster day by day; anything else stays a stretch.
+  void addLine(DateTime? from, DateTime? to, double q) {
+    final a = _day(from), b = _day(to);
+    if (a != null && b != null && b.isAfter(a)) {
+      final days = <DateTime>[];
+      for (var d = a; !d.isAfter(b) && days.length <= 62; d = _next(d)) {
+        days.add(d);
+      }
+      if (days.length <= 62 && q == days.length) {
+        for (final d in days) {
+          add(d, 1);
+        }
+      } else {
+        stretches.add(ReconDay(date: a, to: b, theirs: q));
+      }
+      return;
+    }
+    add(a, q);
+  }
+
+  /// Both sides, day by day, oldest first and undated last. Days in a row
+  /// that read the same on both sides become one stretch — "1–13 Oct, 13
+  /// days each" — so a month of workshop days is a few lines, not thirty.
+  static List<ReconDay> merge(_DayTotals theirs, _DayTotals ours) {
+    final dated = {...theirs.qty.keys, ...ours.qty.keys}
+        .whereType<DateTime>()
+        .toList()
+      ..sort();
+    final out = <ReconDay>[];
+    ({double t, double o, double c})? last;
+    for (final d in dated) {
+      final t = theirs.qty[d] ?? 0;
+      final o = ours.qty[d] ?? 0;
+      final c = ours.cost[d] ?? 0;
+      final prev = out.isEmpty ? null : out.last;
+      final sameAsLast = last != null &&
+          last.t == t &&
+          last.o == o &&
+          (last.c - c).abs() < 0.005;
+      if (prev != null && sameAsLast && _next(prev.to ?? prev.date!) == d) {
+        out[out.length - 1] = ReconDay(
+          date: prev.date,
+          to: d,
+          theirs: prev.theirs + t,
+          ours: prev.ours + o,
+          oursMoney: prev.oursMoney + c,
+        );
+      } else {
+        out.add(ReconDay(date: d, theirs: t, ours: o, oursMoney: c));
+      }
+      last = (t: t, o: o, c: c);
+    }
+    out
+      ..addAll(theirs.stretches)
+      ..sort((a, b) => a.date!.compareTo(b.date!));
+    final t0 = theirs.qty[null] ?? 0;
+    final o0 = ours.qty[null] ?? 0;
+    final c0 = ours.cost[null] ?? 0;
+    if (t0 != 0 || o0 != 0 || c0 != 0) {
+      out.add(ReconDay(theirs: t0, ours: o0, oursMoney: c0));
+    }
+    return out;
+  }
 }

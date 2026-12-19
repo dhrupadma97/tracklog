@@ -467,4 +467,138 @@ void _wrongTrackExclusive() {
     expect(fair.dispute, isTrue);
     expect(it.autoComment, contains('1,50,000'));
   });
+
+  // "Why no date is mentioned, without date how will I understand?" (19 Dec
+  // 2026): each line of the table carries the days it is made of.
+  group('the line-by-line table names its days', () {
+    double sum(Iterable<ReconBridgeDay> ds, double Function(ReconBridgeDay) f) =>
+        ds.fold<double>(0, (s, d) => s + f(d));
+
+    test('a track line lists each day, with both sides\' hours and times', () {
+      final sheet = NatraxUtilisationSheet.fromGrid(_grid(track: [
+        _row(1, DateTime(2026, 10, 1), 'BUK/26-27/01181', 'XUV-7X0',
+            '(GVW<3.5T)(T3wet-002)', '10:31', '11:18', 2),
+        _row(2, DateTime(2026, 10, 8), 'BUK/26-27/01181', 'XUV-7X0',
+            '(GVW<3.5T)(T3wet-002)', '09:00', '09:50', 2),
+      ]));
+      final o = NatraxReconciler.run(
+        sheet: sheet,
+        ours: OurMonth(runs: [
+          _ours(1, '10:31', 47, 'T3W', cost: 42000),
+          _ours(8, '09:00', 50, 'T3W', cost: 42000),
+          _ours(15, '14:00', 90, 'T3W', cost: 42000),
+        ]),
+        vehicles: _ice,
+      );
+      final t3w = NatraxReconciler.bridge(outcome: o)
+          .firstWhere((r) => r.key == 'T3W');
+      expect([for (final d in t3w.days) d.date],
+          [DateTime(2026, 10, 1), DateTime(2026, 10, 8), DateTime(2026, 10, 15)]);
+      // The days add up to the line.
+      expect(sum(t3w.days, (d) => d.sheet), t3w.sheet);
+      expect(sum(t3w.days, (d) => d.ours), t3w.ours);
+      expect(sum(t3w.days, (d) => d.agreed!), t3w.agreed);
+      final first = t3w.days.first;
+      expect(first.theirTimes, ['10:31–11:18']);
+      expect(first.ourTimes, ['10:31–11:18']);
+      expect((first.theirsQty, first.oursQty), (2.0, 2.0));
+      expect(first.project, 'Mahindra ICE PoC');
+      expect(first.differs, isFalse);
+      // Only the 15th — on our record, not on NATRAX's sheet — differs.
+      final gap = t3w.differingDays.single;
+      expect(gap.date, DateTime(2026, 10, 15));
+      expect((gap.theirsQty, gap.oursQty), (0.0, 2.0));
+      expect(gap.theirTimes, isEmpty);
+      expect(gap.ourTimes, ['14:00–15:30']);
+    });
+
+    test('a month of workshop days reads as a few stretches, not thirty lines',
+        () {
+      final sheet = NatraxUtilisationSheet.fromGrid(_grid(track: [
+        _row(1, DateTime(2026, 10, 1), 'BUK/26-27/01181', 'XUV-7X0',
+            '(GVW<3.5T)(T3wet-002)', '10:31', '11:18', 2),
+      ], services: [
+        ['-', '-', '-', DateTime(2026, 10, 14), DateTime(2026, 10, 31), '-', '-',
+            18, 18, '-', 'Right office B-1'],
+        ['-', '-', '-', DateTime(2026, 10, 1), DateTime(2026, 10, 13), '-', '-',
+            13, 13, '-', 'Porta Cabin-02'],
+      ]));
+      final o = NatraxReconciler.run(
+        sheet: sheet,
+        ours: OurMonth(workshopDays: {
+          for (var d = 1; d <= 19; d++) DateTime(2026, 10, d),
+        }),
+        vehicles: _ice,
+      );
+      final bay = NatraxReconciler.bridge(outcome: o)
+          .firstWhere((r) => r.key == 'ACCOM');
+      expect(bay.days, hasLength(2));
+      final both = bay.days[0], theirsOnly = bay.days[1];
+      expect((both.date, both.to), (DateTime(2026, 10, 1), DateTime(2026, 10, 19)));
+      expect((both.theirsQty, both.oursQty), (19.0, 19.0));
+      expect(both.differs, isFalse);
+      expect((theirsOnly.date, theirsOnly.to),
+          (DateTime(2026, 10, 20), DateTime(2026, 10, 31)));
+      expect((theirsOnly.theirsQty, theirsOnly.oursQty), (12.0, 0.0));
+      expect(sum(bay.days, (d) => d.sheet), bay.sheet);
+      expect(sum(bay.days, (d) => d.ours), bay.ours);
+      // A month-long line is answered as a whole, so a day has no "agreed".
+      expect(both.agreed, isNull);
+    });
+
+    test('a stretch that is not one a day stays one line', () {
+      final sheet = NatraxUtilisationSheet.fromGrid(_grid(track: [
+        _row(1, DateTime(2026, 10, 1), 'BUK/26-27/01181', 'XUV-7X0',
+            '(GVW<3.5T)(T3wet-002)', '10:31', '11:18', 2),
+      ], services: [
+        ['-', '-', '-', DateTime(2026, 10, 14), DateTime(2026, 10, 31), '-', '-',
+            10, 10, '-', 'Right office B-1'],
+      ]));
+      final o = NatraxReconciler.run(
+          sheet: sheet, ours: const OurMonth(), vehicles: _ice);
+      final bay = NatraxReconciler.bridge(outcome: o)
+          .firstWhere((r) => r.key == 'ACCOM');
+      final d = bay.days.single;
+      expect((d.date, d.to), (DateTime(2026, 10, 14), DateTime(2026, 10, 31)));
+      expect(d.theirsQty, 10);
+      expect(sum(bay.days, (d) => d.sheet), bay.sheet);
+    });
+
+    test('EV charging lists each day\'s units on both sides', () {
+      final sheet = NatraxUtilisationSheet.fromGrid(_grid(track: [
+        _row(1, DateTime(2026, 10, 1), 'BUK/26-27/01181', 'XUV-7X0',
+            '(GVW<3.5T)(T3wet-002)', '10:31', '11:18', 2),
+      ], ev: [
+        [DateTime(2026, 10, 22), 'EP09349', '10:12', '11:19', null, 46, null],
+        [DateTime(2026, 10, 23), 'EP09349', '09:00', '09:40', null, 20, null],
+      ]));
+      final o = NatraxReconciler.run(
+        sheet: sheet,
+        ours: OurMonth(services: [
+          OurService(
+              name: 'EV Charging',
+              quantity: 46,
+              cost: 1150,
+              project: 'Tata Harrier EV PoC',
+              date: DateTime(2026, 10, 22)),
+        ]),
+        vehicles: {
+          ..._ice,
+          'EP09349': const VehicleDecision(
+              vehicleKey: 'EP09349',
+              label: 'EP09349',
+              project: 'Tata Harrier EV PoC'),
+        },
+      );
+      final ev = NatraxReconciler.bridge(outcome: o)
+          .firstWhere((r) => r.key == 'EV');
+      expect([for (final d in ev.days) (d.date, d.theirsQty, d.oursQty)], [
+        (DateTime(2026, 10, 22), 46.0, 46.0),
+        (DateTime(2026, 10, 23), 20.0, 0.0),
+      ]);
+      expect(ev.differingDays.single.date, DateTime(2026, 10, 23));
+      expect(sum(ev.days, (d) => d.sheet), closeTo(ev.sheet, 0.01));
+      expect(sum(ev.days, (d) => d.ours), ev.ours);
+    });
+  });
 }

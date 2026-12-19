@@ -102,6 +102,10 @@ class _ReconcileScreenState extends State<ReconcileScreen> {
   String _filter = 'ask';
   final _comments = <String, TextEditingController>{};
   final _expanded = <String>{};
+
+  /// Lines of the "why the figures differ" table opened or closed by hand,
+  /// keyed "month|line". Unset, a line that differs starts open.
+  final _bridgeOpen = <String, bool>{};
   final _busy = <String>{};
   final _noteCtrl = TextEditingController();
   bool _working = false;
@@ -1868,9 +1872,126 @@ class _ReconcileScreenState extends State<ReconcileScreen> {
       if (over <= -1) return (text: 'Invoice ${_inr.format(-over)} below — in your favour', tone: 3);
     }
     final rec = r.ours - r.sheet;
-    if (rec >= 1) return (text: 'Our record ${_inr.format(rec)} more than NATRAX\'s sheet', tone: 0);
-    if (rec <= -1) return (text: 'Our record ${_inr.format(-rec)} less than NATRAX\'s sheet', tone: 0);
+    // "Why no date is mentioned, without date how will I understand?"
+    // (19 Dec 2026): the gap says which days it comes from.
+    final on = _datesOf(r.differingDays);
+    final when = on.isEmpty ? '' : ' — on $on';
+    if (rec >= 1) return (text: 'Our record ${_inr.format(rec)} more than NATRAX\'s sheet$when', tone: 0);
+    if (rec <= -1) return (text: 'Our record ${_inr.format(-rec)} less than NATRAX\'s sheet$when', tone: 0);
     return null;
+  }
+
+  /// "4, 11, 18 Nov" — or "30 Oct, 2 Nov" across months — for the dated
+  /// days given, at most six then "and N more".
+  static String _datesOf(Iterable<ReconBridgeDay> days) {
+    // Spans, oldest first, with back-to-back ones joined: 1–19 and 20–31
+    // Oct read as 1–31 Oct.
+    final spans = <(DateTime, DateTime)>[
+      for (final d in days)
+        if (d.date != null) (d.date!, d.to ?? d.date!)
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    final ds = <(DateTime, DateTime)>[];
+    for (final s in spans) {
+      if (ds.isNotEmpty) {
+        final last = ds.last;
+        final next = DateTime(last.$2.year, last.$2.month, last.$2.day + 1);
+        if (!s.$1.isAfter(next)) {
+          if (s.$2.isAfter(last.$2)) ds[ds.length - 1] = (last.$1, s.$2);
+          continue;
+        }
+      }
+      ds.add(s);
+    }
+    if (ds.isEmpty) return '';
+    final shown = ds.take(6).toList();
+    final m = shown.first.$1;
+    bool inM(DateTime x) => x.year == m.year && x.month == m.month;
+    final oneMonth = shown.every((d) => inM(d.$1) && inM(d.$2));
+    final dm = DateFormat('d MMM');
+    String one((DateTime, DateTime) d) {
+      final single = d.$1 == d.$2;
+      return oneMonth
+          ? (single ? '${d.$1.day}' : '${d.$1.day}–${d.$2.day}')
+          : (single ? dm.format(d.$1) : '${dm.format(d.$1)}–${dm.format(d.$2)}');
+    }
+    var s = shown.map(one).join(', ');
+    if (oneMonth) s += ' ${DateFormat('MMM').format(m)}';
+    if (ds.length > shown.length) s += ' and ${ds.length - shown.length} more';
+    return s;
+  }
+
+  /// "Tue 4 Nov", "1–13 Oct", or "No date on the sheet".
+  static String _dayLabel(ReconBridgeDay d) {
+    final a = d.date;
+    if (a == null) return 'No date on the sheet';
+    final b = d.to;
+    if (b == null) return DateFormat('EEE d MMM').format(a);
+    final dm = DateFormat('d MMM');
+    return a.year == b.year && a.month == b.month
+        ? '${a.day}–${dm.format(b)}'
+        : '${dm.format(a)} – ${dm.format(b)}';
+  }
+
+  /// A note for a sheet date outside the month being reconciled. November
+  /// 2026's sheet dates its EV charging 11 Dec and 11 May — most likely
+  /// 12 Nov and 5 Nov typed day-and-month the wrong way round — so the
+  /// swapped date is offered when it falls inside the month. Null when the
+  /// date is in the month.
+  static String? _outsideMonth(DateTime? date, DateTime month) {
+    if (date == null) return null;
+    if (date.year == month.year && date.month == month.month) return null;
+    final name = DateFormat('MMMM').format(month);
+    final swapped = date.day <= 12 ? DateTime(date.year, date.day, date.month) : null;
+    if (swapped != null && swapped.month == month.month && swapped.year == month.year) {
+      return 'Not in $name — probably ${DateFormat('d MMM').format(swapped)}, '
+          'with day and month swapped on the sheet';
+    }
+    return 'Not in $name — check the date on the sheet';
+  }
+
+  /// The short info under every line, open or closed, agreeing or not:
+  /// "26, 27 Nov  ·  NATRAX 4 h  ·  ours 4 h" (19 Dec 2026, "I need small
+  /// info as well"). Null for a line with no days (an invoice-only line).
+  static String? _lineInfo(ReconBridgeRow r) {
+    if (r.days.isEmpty) return null;
+    final unit = r.days.first.unit;
+    final t = r.days.fold<double>(0, (s, d) => s + d.theirsQty);
+    final o = r.days.fold<double>(0, (s, d) => s + d.oursQty);
+    String q(double v) {
+      if (v.abs() < 0.005) return 'none';
+      final u = unit == 'days' && v == 1 ? 'day' : unit;
+      return '${_h(v)}${u.isEmpty ? '' : ' $u'}';
+    }
+    final dated = _datesOf(r.days);
+    final undated = r.days.any((d) => d.date == null);
+    final when = dated.isEmpty
+        ? 'No date on the sheet'
+        : (undated ? '$dated, and some with no date' : dated);
+    return '$when  ·  NATRAX ${q(t)}  ·  ours ${q(o)}';
+  }
+
+  /// How many calendar days a line covers, stretches counted in full.
+  static int _dayCount(ReconBridgeRow r) {
+    final days = <DateTime>{};
+    for (final d in r.days) {
+      final a = d.date;
+      if (a == null) continue;
+      final b = d.to ?? a;
+      for (var x = a; !x.isAfter(b) && days.length < 400;
+          x = DateTime(x.year, x.month, x.day + 1)) {
+        days.add(DateTime(x.year, x.month, x.day));
+      }
+    }
+    return days.length;
+  }
+
+  /// One side of a day in words: "NATRAX 2 h · 09:10–11:40, 13:05–13:30".
+  static String _daySide(String who, double qty, String unit, List<String> times,
+      {required String none}) {
+    if (qty.abs() < 0.005 && times.isEmpty) return none;
+    final u = unit == 'days' && qty == 1 ? 'day' : unit;
+    return '$who ${_h(qty)}${u.isEmpty ? '' : ' $u'}'
+        '${times.isEmpty ? '' : '  ·  ${times.join(', ')}'}';
   }
 
   /// The month as an appealing PDF: header and status, the three figures,
@@ -1989,24 +2110,115 @@ class _ReconcileScreenState extends State<ReconcileScreen> {
     }
 
     Widget c(String s,
-            {bool head = false, bool left = false, Color? col, bool bold = false}) =>
+            {bool head = false,
+            bool left = false,
+            Color? col,
+            bool bold = false,
+            bool small = false}) =>
         Padding(
-          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+          padding: EdgeInsets.symmetric(vertical: small ? 5 : 7, horizontal: 6),
           child: Text(s,
               textAlign: left ? TextAlign.left : TextAlign.right,
               style: head
                   ? _t(9.5, weight: FontWeight.w800, color: _muted).copyWith(letterSpacing: 0.8)
-                  : _t(12, weight: bold ? FontWeight.w800 : FontWeight.w600, color: col ?? Colors.white)),
+                  : small
+                      ? _t(11, weight: FontWeight.w600, color: col ?? Colors.white70)
+                      : _t(12, weight: bold ? FontWeight.w800 : FontWeight.w600, color: col ?? Colors.white)),
         );
+
+    // A line opens to its days. Lines that differ start open — the dates
+    // are the point of the table.
+    String openKey(ReconBridgeRow r) => '$_month|${r.key}';
+    bool isOpen(ReconBridgeRow r) =>
+        r.days.isNotEmpty &&
+        (_bridgeOpen[openKey(r)] ?? r.differingDays.isNotEmpty);
+    final withDays = rows.where((r) => r.days.isNotEmpty).toList();
+    final allOpen = withDays.isNotEmpty && withDays.every(isOpen);
+
+    final monthStart = DateFormat('yyyy-MM').parse(_month);
+    TableRow dayRow(ReconBridgeDay d) {
+      final dim = d.differs ? 255 : 150;
+      final project = d.project.replaceAll(RegExp(r'\s+PoC$'), '');
+      final outside = _outsideMonth(d.date, monthStart);
+      return TableRow(
+        decoration: BoxDecoration(color: Colors.white.withAlpha(6)),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(26, 5, 6, 5),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: d.differs
+                    ? const Icon(Icons.circle, size: 8, color: _amber)
+                    : const Icon(Icons.check, size: 11, color: _green),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text.rich(TextSpan(children: [
+                    TextSpan(
+                        text: _dayLabel(d),
+                        style: _t(11.5, weight: FontWeight.w700, color: Colors.white.withAlpha(dim))),
+                    if (project.isNotEmpty)
+                      TextSpan(text: '  ·  $project', style: _t(10.5, color: _muted)),
+                  ])),
+                  if (outside != null)
+                    Text(outside, style: _t(10.5, weight: FontWeight.w600, color: _purple)),
+                  Text(
+                      _daySide('NATRAX', d.theirsQty, d.unit, d.theirTimes,
+                          none: "Not on NATRAX's sheet"),
+                      style: _t(10.5, weight: FontWeight.w600, color: _amber.withAlpha(dim - 40))),
+                  Text(
+                      _daySide('Ours', d.oursQty, d.unit, d.ourTimes,
+                          none: 'Not in TrackLog'),
+                      style: _t(10.5, weight: FontWeight.w600, color: _teal.withAlpha(dim - 40))),
+                ]),
+              ),
+            ]),
+          ),
+          c(m(d.sheet), col: _amber.withAlpha(dim - 40), small: true),
+          c(m(d.ours), col: _teal.withAlpha(dim - 40), small: true),
+          // With an invoice this column is the invoice, which has no dates.
+          c(hasInvoice || d.agreed == null ? '' : m(d.agreed),
+              col: Colors.white.withAlpha(dim - 60), small: true),
+          if (hasInvoice) c('', small: true),
+        ],
+      );
+    }
 
     return _card(
       title: 'WHY THE FIGURES DIFFER — LINE BY LINE',
       icon: Icons.table_rows_outlined,
+      trailing: withDays.isEmpty
+          ? null
+          : _smallButton(
+              allOpen ? Icons.unfold_less : Icons.unfold_more,
+              allOpen ? 'Hide the days' : 'Show every day',
+              () => setState(() {
+                for (final r in withDays) {
+                  _bridgeOpen[openKey(r)] = !allOpen;
+                }
+              }),
+              colour: _muted),
       children: [
         Text(
             "NATRAX's sheet = their gate log for our vehicles.  Our record = what TrackLog has.  "
             '${hasInvoice ? 'Invoice = what NATRAX billed.  To pay = invoice, less the lines you dispute.' : 'Agreed = what each line was settled at.'}',
             style: _t(11.5, color: Colors.white70, height: 1.45)),
+        const SizedBox(height: 4),
+        Text.rich(
+            TextSpan(children: [
+              const TextSpan(text: 'Click a line to see its days, with in/out times.   '),
+              const WidgetSpan(
+                  alignment: PlaceholderAlignment.middle,
+                  child: Icon(Icons.circle, size: 8, color: _amber)),
+              const TextSpan(text: ' the two differ that day   '),
+              const WidgetSpan(
+                  alignment: PlaceholderAlignment.middle,
+                  child: Icon(Icons.check, size: 11, color: _green)),
+              const TextSpan(text: ' they agree'),
+            ]),
+            style: _t(11, color: _muted, height: 1.45)),
         const SizedBox(height: 10),
         Table(
           columnWidths: {
@@ -2029,21 +2241,37 @@ class _ReconcileScreenState extends State<ReconcileScreen> {
               ],
             ),
             for (final r in rows) ...[
-              TableRow(children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(r.name, style: _t(12, weight: FontWeight.w700)),
-                    if (why(r) != null)
-                      Text(why(r)!.$1, style: _t(10.5, weight: FontWeight.w600, color: why(r)!.$2)),
-                  ]),
-                ),
-                c(m(r.sheet), col: _amber),
-                c(m(r.ours), col: _teal),
-                c(m(hasInvoice ? r.invoice : r.agreed)),
-                if (hasInvoice)
-                  c(m(r.toPay), col: r.disputed ? _red : _green, bold: true),
-              ]),
+              TableRow(
+                decoration: isOpen(r)
+                    ? const BoxDecoration(border: Border(top: BorderSide(color: _line)))
+                    : null,
+                children: [
+                  _bridgeLineCell(
+                    r,
+                    open: isOpen(r),
+                    why: why(r),
+                    onTap: r.days.isEmpty
+                        ? null
+                        : () => setState(() => _bridgeOpen[openKey(r)] = !isOpen(r)),
+                  ),
+                  c(m(r.sheet), col: _amber),
+                  c(m(r.ours), col: _teal),
+                  c(m(hasInvoice ? r.invoice : r.agreed)),
+                  if (hasInvoice)
+                    c(m(r.toPay), col: r.disputed ? _red : _green, bold: true),
+                ],
+              ),
+              if (isOpen(r)) ...[
+                for (final d in r.days) dayRow(d),
+                // A little air before the next line.
+                TableRow(children: [
+                  const SizedBox(height: 6),
+                  const SizedBox(),
+                  const SizedBox(),
+                  const SizedBox(),
+                  if (hasInvoice) const SizedBox(),
+                ]),
+              ],
             ],
             TableRow(
               decoration: const BoxDecoration(border: Border(top: BorderSide(color: _line))),
@@ -2074,6 +2302,46 @@ class _ReconcileScreenState extends State<ReconcileScreen> {
                 style: _t(11, color: _amber)),
           ),
       ],
+    );
+  }
+
+  /// The first cell of a line in the "why the figures differ" table: its
+  /// name, how many days it covers, and the one thing worth saying. Clicking
+  /// anywhere on the row opens or closes its days.
+  Widget _bridgeLineCell(ReconBridgeRow r,
+      {required bool open, (String, Color)? why, VoidCallback? onTap}) {
+    final n = _dayCount(r);
+    final body = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(
+          width: 18,
+          child: onTap == null
+              ? null
+              : Icon(open ? Icons.expand_more : Icons.chevron_right,
+                  size: 17, color: _muted),
+        ),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text.rich(TextSpan(children: [
+              TextSpan(text: r.name, style: _t(12, weight: FontWeight.w700)),
+              if (n > 0)
+                TextSpan(
+                    text: '  ·  $n day${n == 1 ? '' : 's'}',
+                    style: _t(10.5, weight: FontWeight.w600, color: _muted)),
+            ])),
+            if (_lineInfo(r) case final info?)
+              Text(info, style: _t(10.5, color: const Color(0xFF94A3B8))),
+            if (why != null)
+              Text(why.$1, style: _t(10.5, weight: FontWeight.w600, color: why.$2)),
+          ]),
+        ),
+      ]),
+    );
+    if (onTap == null) return body;
+    return TableRowInkWell(
+      onTap: onTap,
+      child: MouseRegion(cursor: SystemMouseCursors.click, child: body),
     );
   }
 

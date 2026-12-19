@@ -290,6 +290,71 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  // "Why no date is mentioned, without date how will I understand?" (19 Dec
+  // 2026): a line that differs opens on its days, with both sides' times.
+  testWidgets('the line-by-line table names the days behind each gap',
+      (tester) async {
+    await _pump(tester, _FakeService(_october()), desktop);
+    // 9 Oct T16: NATRAX 3 h against our 6 h, so the line starts open.
+    final day = find.textContaining('Fri 9 Oct');
+    expect(day, findsWidgets);
+    expect(find.text('NATRAX 3 h  ·  11:03–11:29, 13:10–15:30'), findsOneWidget);
+    expect(find.textContaining('Ours 6 h  ·  11:00–13:05, 13:00–16:20'),
+        findsOneWidget);
+    // The workshop month reads as two stretches, not thirty lines.
+    expect(find.textContaining('1–19 Oct'), findsOneWidget);
+    expect(find.textContaining('20–31 Oct'), findsNWidgets(2)); // row + note
+    expect(find.textContaining('less than NATRAX\'s sheet — on 20–31 Oct'),
+        findsOneWidget);
+    // The gap names its days.
+    expect(find.textContaining("NATRAX's sheet — on "), findsWidgets);
+    // Every line, open or closed, carries a short info line.
+    expect(find.text('1–31 Oct  ·  NATRAX 31 days  ·  ours 19 days'),
+        findsOneWidget);
+
+    final hide = find.textContaining('Hide the days');
+    final show = find.textContaining('Show every day');
+    final toggle = hide.evaluate().isNotEmpty ? hide : show;
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    if (toggle == show) {
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.textContaining('Hide the days'));
+    await tester.pumpAndSettle();
+    expect(find.text('NATRAX 3 h  ·  11:03–11:29, 13:10–15:30'), findsNothing);
+    expect(find.textContaining('Show every day'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  // November 2026's sheet: exclusive time on "(After 2 Hrs WET)(BTT-004)",
+  // a track label with no T-number, and EV charging dated 11 Dec.
+  testWidgets('an unread track and a date outside the month are said plainly',
+      (tester) async {
+    final sheet = NatraxUtilisationSheet.fromGrid(_grid(track: [
+      _row(1, DateTime(2026, 10, 7), 'BUK/26-27/01525', 'XUV-7X0',
+          '(GVW<3.5T)(T16-002)', '12:13', '14:51', 4),
+      _row(2, DateTime(2026, 10, 3), 'Exclusive', 'XUV-7X0',
+          '(After 2 Hrs WET)(BTT-004)', '17:30', '19:30', 2),
+    ], ev: [
+      [DateTime(2026, 12, 10), 'XUV-7X0', '10:12', '11:19', null, 40, null],
+    ]));
+    await _pump(
+        tester,
+        _FakeService(ReconMonthState(month: '2026-10', sheet: sheet)),
+        desktop);
+    expect(find.textContaining('Exclusive — track not read from the sheet'),
+        findsOneWidget);
+    expect(find.text('NATRAX 2 h  ·  17:30–19:30'), findsOneWidget);
+    expect(
+        find.text('Not in October — probably 12 Oct, with day and month '
+            'swapped on the sheet'),
+        findsOneWidget);
+    await _scrollAll(tester);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a picked option stays on screen, shown as chosen', (tester) async {
     final svc = _FakeService(_october());
     await _pump(tester, svc, desktop);
